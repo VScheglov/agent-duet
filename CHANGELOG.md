@@ -2,6 +2,16 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.15.1 (2026-12-02)
+
+Fixes for the three most serious findings of an independent Codex audit of 0.15.0.
+
+### Fixed
+
+- **A failed build keeps its work.** A failed build in the `/duet` pane now gets **Hide** instead of Dismiss. Hide removes the failure from the pane, the band and the footer of your Claude session and changes nothing on disk: the branch, the worktree and the session stay, and the task comes back when it is retried. Since 0.14.0, Dismiss on a failed build ran `discard`, which deletes the build's branch and worktree. Audits and reviews keep Dismiss, which closes the session and keeps its files.
+- **An unsettled request gap blocks approval.** In a build, an ordinary approval needs `matches` from both the implementer and Claude; `narrowed` or `unclear` from either side comes to you. In a review, a reported `narrowed` holds the session until a later check reports `matches` or you rule on it, and an `unclear` in between no longer clears it. Your ruling settles what was reported up to and including its round, so a new gap in a later round comes to you again. Before, one ruling switched the check off for the rest of the session.
+- **Heavy checks run on the reviewed code.** In a code review with a writable sandbox, each round's prompt carries a command that copies that round's snapshot into a temporary directory, new files included, without writing to the repository. The earlier hint, `git worktree add`, checked out `HEAD`, so a test could pass on code that was not under review.
+
 ## 0.15.0 (2026-12-01)
 
 A redesigned `/duet` pane: what is happening and whether anything is asked of you is visible at a glance.
