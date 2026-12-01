@@ -1,18 +1,134 @@
-[English](README.md) | [Русский](README.ru.md)
+<p align="center"><img src="assets/banner.svg" alt="agent-duet：第二个模型逐条检查 Claude 的工作" width="830"></p>
 
-# agent-duet
+<p align="center">
+  <b>让 Codex 或 agy 与 Claude 一起审查、实现和审计。</b><br>
+  每个问题由它们自行协商解决，只有陷入僵局时才需要你出面。
+</p>
 
-Claude 与受委托的引擎（默认 **Codex**，也可以是 **agy**，即 Antigravity CLI）自行完成审查、实现或审计，不用在聊天窗口之间复制内容：
+<p align="center">
+  <a href="https://github.com/VScheglov/agent-duet/actions/workflows/tests.yml"><img src="https://github.com/VScheglov/agent-duet/actions/workflows/tests.yml/badge.svg?branch=main" alt="测试"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVScheglov%2Fagent-duet%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=1f6feb" alt="版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT 许可证"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="macOS 和 Linux">
+</p>
 
-- **审查**（`plan`、`code`、`file`）：引擎审查计划、你的 git 改动或任意文件。Claude 对每个问题要么修复，要么用证据提出异议，要么留给你裁决。循环会一直进行，直到双方达成一致、陷入僵局或用完轮次。
-- **构建**（`build`）：引擎在独立的 git worktree 中实现 Claude 编写的规格，Claude 以架构师身份审查每一轮。大部分工作消耗的是所选引擎的额度，而不是 Claude 的额度。
-- **审计**（`audit`）：引擎检查代码、数据或文档，不做任何修改，给出一次性的发现报告。不进行协商。
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#一分钟上手">一分钟上手</a> ·
+  <a href="#功能一览">功能一览</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="#为什么结果可信">可信度</a> ·
+  <a href="#参考">参考</a>
+</p>
 
-全部五种模式都支持两个引擎。可以用 `/agent-duet` 或自然语言开始；`/duet` 打开实时面板查看进度。插件由两部分组成：**运行器**（`scripts/duet.mjs`）负责运行引擎的每一轮并记录每个会话；Claude Code **模块**（`hooks/register.tsx`）负责绘制面板、状态条和通知，并添加循环钩子和提交保护钩子。运行器由 Claude 代你执行。
+<p align="center"><a href="README.md">English</a> · <a href="README.ru.md">Русский</a> · <b>简体中文</b></p>
 
-> 0.12.0 及更早版本名为 **codex-duet**。会话、偏好、环境变量和 `codex-duet/` 分支会自动沿用；详见[从 codex-duet 升级](#从-codex-duet-升级)。
+<p align="center"><img src="assets/duet-pane.zh.svg" alt="/duet 面板的三个时刻：Codex 正在审查改动；三个问题等待 Claude 回应；一个僵局等待你用两个按钮裁决" width="830"></p>
+
+<p align="center"><sub><code>/duet</code> 面板中的一次演示审查：Codex 发现三个问题，Claude 修复两个并对一个提出异议，僵局交给你裁决。<br>图像由插件自身的面板代码根据一次脚本化会话绘制，<a href="assets/capture/pane.mjs">查看做法</a>。</sub></p>
+
+## 为什么需要它
+
+第二个模型能发现第一个模型漏掉的问题。但要得到这份第二意见，通常得把改动复制到另一个聊天窗口，再把回答粘贴回来，还要自己充当裁判。agent-duet 把整个循环放在 Claude Code 里完成：
+
+- **不用复制粘贴。** Claude 把你的计划、改动或文件交给引擎（Codex 或 agy），拿回结构化的问题列表。
+- **每个问题都有结论。** Claude 要么修复，要么用证据提出异议，要么留给你裁决，引擎再核对它的回应。不会有问题被悄悄丢掉。
+- **你只裁决它们解决不了的事。** 僵局或轮次用尽时，双方的立场会并排交到你面前。
+- **用上第二份额度。** 在 build 模式下，引擎负责阅读代码、编写和测试，Claude 负责写规格和审查。繁重的工作消耗的是另一份订阅。
 
 ## 安装
+
+在 Claude Code 中运行：
+
+```
+/plugin install agent-duet --marketplace VScheglov/agent-duet
+```
+
+或者在 shell 中运行：
+
+```bash
+claude plugin install agent-duet --marketplace VScheglov/agent-duet
+```
+
+需要 Claude Code 2.1.275 或更新版本、Node.js 22 或更新版本、git，以及一个已登录的引擎：[Codex CLI](https://github.com/openai/codex) 或 agy（Antigravity CLI）。支持 macOS 和 Linux。
+
+引擎的一轮可能持续数小时，建议用一项设置[允许后台命令运行 12 小时](#将后台命令时限设为-12-小时推荐)。其他安装方式和平台说明见[安装详情](#安装详情)。从 codex-duet 升级？[一切自动沿用](#从-codex-duet-升级)。
+
+## 一分钟上手
+
+1. 在一个 git 仓库里做些改动，然后对 Claude Code 说：
+
+   ```
+   /agent-duet code
+   ```
+
+   也可以直接说：“让 Codex 审查代码”。
+2. Claude 会说明要交给引擎的内容，并在后台启动这一轮。`/duet` 打开实时面板。
+3. 一轮结束后，Claude 逐条回应问题并把回应发回去。如此反复，直到双方达成一致。出现僵局时，双方的立场和两个按钮会交到你面前。
+4. 最后你会得到结果：改了什么、引擎在哪些问题上让步、还有什么未解决，以及一份报告文件。
+
+还可以试试：
+
+```
+/agent-duet plan     在写代码之前审查计划
+/agent-duet build    引擎在独立 worktree 中实现任务，Claude 审查
+/agent-duet audit    只读审计，输出发现报告
+/agent-duet code --engine agy    同样的审查，用 agy 代替 Codex
+```
+
+全部命令和选项见[使用](#使用)。
+
+## 功能一览
+
+| | |
+|---|---|
+| **审查**计划、git 改动或任意文件，逐条协商 | [协商过程](#协商过程) |
+| **Build**：引擎在独立的 worktree 和分支中实现 Claude 写的规格 | [build 模式](#build-模式引擎编写claude-审查) |
+| **审计**：一次性只读报告，附带证据 | [audit 模式](#audit-模式引擎只检查不修改) |
+| **两个引擎**，Codex 或 agy，按会话选择 | [引擎差异](#引擎差异) |
+| **实时面板**、输入框上方状态条、通知和声音 | [`/duet` 面板](#duet-面板与保护措施) |
+| **长时间运行**：每轮可达数小时，中断后可恢复，多个任务排队 | [长时间运行、重试与并行任务](#长时间运行重试与并行任务) |
+| **核对双方的说法**：你的要求、已批准的内容、引文、测试运行 | [验证与完整性检查](#验证与完整性检查) |
+| **提交保护**：审查进行中 Claude 无法提交 | [提交保护](#提交保护) |
+| **三种界面语言**：英语、俄语、简体中文 | [语言](#语言) |
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    you(["你"]) -->|"/agent-duet code"| review["引擎审查：<br/>问题 C1…Cn"]
+    review --> answer["Claude 逐条回应：<br/>已修复 · 有异议 · 需要你"]
+    answer --> recheck{"引擎<br/>复核"}
+    recheck -->|"仍未解决"| answer
+    recheck -->|"全部解决"| done(["完成：结果与报告"])
+    recheck -->|"僵局或轮次用尽"| decide["由你裁决"]
+    decide --> answer
+```
+
+流程由脚本而不是模型掌控：引擎的轮次、问题记录、快照和[停止规则](#停止策略scriptspolicymjs)。模型只负责判断。在 build 模式下角色互换：引擎编写，Claude 提出问题。
+
+## 为什么结果可信
+
+- **批准与内容绑定。** 每次批准都记录引擎看到的确切目录树。`finish` 和 `verify` 会发现之后的任何变化，包括提交钩子改写的内容。
+- **说法要核对，而不是照单全收。** 运行器把引擎声称运行过的测试与它实际运行的命令对照，并把每处引文与已审查的文件核对。
+- **以你的原话为准。** 你的要求原样传递，双方都必须说明工作是否仍然满足它。要求被缩减时会交给你。
+- **明确说出它不保证什么。** agy 没有强制只读模式，MCP 工具只受提示词约束，提交保护也不是沙箱。所有这类限制都列在[安全](#安全)一节。
+- **有测试，也做过审计。** 每次推送都会在 macOS 和 Linux 上运行 780 多个自动化测试。插件用自己开发自己：Codex 实现，Claude 审查。0.14 之前，Codex 和 agy 分别对整个插件做了独立审计，0.14 修复了它们在重试、批准、agy 引擎、提交保护和验证记录方面发现的问题。详见[更新日志](CHANGELOG.md)。
+- **插件不会把任何东西带出你的机器。** 它自己不发起网络请求，也没有遥测：只启动你已经在用的引擎 CLI，并把会话以普通文件保存在 `~/.local/state/agent-duet`。
+
+报告漏洞请参阅 [SECURITY.md](SECURITY.md)。
+
+## 参考
+
+插件由两部分组成。**运行器**（`scripts/duet.mjs`）负责运行引擎的每一轮并记录每个会话，由 Claude 代你执行。Claude Code **模块**（`hooks/register.tsx`）负责绘制面板、状态条和通知，并添加循环钩子和提交保护钩子。
+
+- 设置：[安装详情](#安装详情) · [语言](#语言) · [环境变量](#环境变量) · [从 codex-duet 升级](#从-codex-duet-升级) · [禁用或卸载](#禁用或卸载)
+- 使用：[使用](#使用) · [协商过程](#协商过程) · [停止策略](#停止策略scriptspolicymjs) · [build 模式](#build-模式引擎编写claude-审查) · [audit 模式](#audit-模式引擎只检查不修改) · [长时间运行、重试与并行任务](#长时间运行重试与并行任务)
+- 检查与显示：[验证与完整性检查](#验证与完整性检查) · [`/duet` 面板与保护措施](#duet-面板与保护措施) · [引擎差异](#引擎差异) · [安全](#安全)
+- 出问题时：[故障排查](#故障排查)
+- 面向贡献者：[文件布局](#文件布局) · [开发](#开发) · [测试](#测试)
+
+## 安装详情
 
 ### 要求
 
@@ -31,19 +147,9 @@ Claude 与受委托的引擎（默认 **Codex**，也可以是 **agy**，即 Ant
 
 如果你的组织通过 managed settings 管理 Claude Code，你自行安装的插件不会运行 `Stop` 钩子，因此 Claude 结束一轮后，模块无法把它带回循环（见[循环不会自行停下](#循环不会自行停下)）。其他功能均可使用。
 
-### 安装插件
+### 安装过程
 
-在 Claude Code 终端会话中运行：
-
-```
-/plugin install agent-duet --marketplace VScheglov/agent-duet
-```
-
-遇到 `Add marketplace?` 时回答 `y`，然后选择作用范围：选择 user 后，插件可用于所有项目。在 shell 中的等效命令：
-
-```bash
-claude plugin install agent-duet --marketplace VScheglov/agent-duet
-```
+`/plugin install` 会询问 `Add marketplace?`：回答 `y`，然后选择作用范围。选择 user 后，插件可用于所有项目。
 
 在不支持 `/plugin` 的 Claude 应用中：点击输入框旁的 **+**，依次选择 **Plugins**、**Add marketplace**，输入 `VScheglov/agent-duet`，再选择 **Add plugin**。
 
@@ -309,6 +415,7 @@ echo '{"language":"ru"}' | claude plugin configure agent-duet --values-stdin
 | `hooks/register.tsx`、`types/index.d.ts` | 模块：面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要 |
 | `hooks/locales/en.ts`、`hooks/locales/ru.ts`、`hooks/locales/zh.ts` | 界面和会话消息的翻译；英语表定义键的集合 |
 | `sounds/` | 没有 Claude 应用时使用的备用声音；运行 `node sounds/make.mjs` 可重新合成 |
+| `assets/` | README 用的图片；`assets/capture/pane.mjs` 根据脚本化的演示审查重新绘制面板图像 |
 | `tests/` | `run.mjs`：运行器和策略；`mod.mjs`：在模拟的 Claude Code 插件运行环境中测试模块；`pane.test.tsx`：通过 Claude Code 自带的插件测试工具渲染面板 |
 | `~/.local/state/agent-duet/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md` |
 
@@ -365,6 +472,8 @@ echo '{"language":"ru"}' | claude plugin configure agent-duet --values-stdin
 ## 开发
 
 Claude Code 会自动加载 `~/.claude/skills/agent-duet` 中的克隆，无需安装。Claude Code 用 `<名称>@<来源>` 表示插件：从本仓库的市场安装时为 `agent-duet@agent-duet`，作为 `~/.claude/skills` 中的克隆时为 `agent-duet@skills-dir`。修改会在新会话中生效。此时不要再从市场安装同一个插件：已安装的插件会覆盖同名的 skills-dir 插件，克隆随后会显示为“Not loaded”。
+
+本 README 中的面板图像是生成的，不是截图：`ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` 通过真实的运行器执行一次脚本化的演示审查，并用真实的面板代码重新绘制 `assets/duet-pane*.svg`。
 
 ## 测试
 

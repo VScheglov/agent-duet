@@ -1,0 +1,68 @@
+# Changelog
+
+Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
+
+## 0.14.1 (2026-11-20)
+
+### Fixed
+
+- The module no longer sets a host status line. The desktop app prefixes a status with the plugin's name, so it read “agent-duet agent-duet …”, and it repeated the footer label.
+- An agy model slug already ends in its level (`gemini-4-neon-xhigh`), so the status band and the task list no longer append the level a second time.
+
+## 0.14.0 (2026-11-20)
+
+This release fixes the findings of two independent audits of the whole plugin, one by Codex and one by agy, and of agy's review of the agy engine and the rename. The fixes were built in batches through agent-duet itself: Codex implemented, Claude reviewed.
+
+### Added
+
+- `discard` closes audits and reviews, not only builds. It deletes nothing and records who closed the session, when and from which phase. A failed task in the `/duet` pane gets a **Dismiss** button.
+- When agy denies an MCP tool in a read-only turn, the error names the tool and lists the ways out: grant it in Antigravity, forbid MCP in the task, or run the task with Codex.
+
+### Fixed
+
+- **Retry.** A retried round resends its full prompt when the delegate never received it, instead of a bare “carry on”. An approval after a resumed turn covers the tree that was submitted, not a later one. Codex recovery handles `retry --fresh`, a missing thread log and compressed logs.
+- **Approval.** A `revise` verdict with no open issues no longer produces an approval.
+- **Finishing a build.** `finish` and `discard` check that the worktree, the branch and its tip are the ones the session created. `finish` keeps edits that a commit hook left unstaged and sends them back for review. `verify` also checks staged content. The runner ignores inherited `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`. A failed or stopped build can be discarded.
+- **agy engine, against agy 1.5.10.** Command lines that agy clips in its event stream are recovered, so long checks can be confirmed. A turn that answered after a soft denial keeps its answer. A family-only model choice shows the model agy actually picked. The runner never opens a browser sign-in window on its own.
+- **Commit guard and pane.** Every active session is guarded, not only the 30 newest. Worktrees reached through a symlink are guarded. The guard reads more shell forms: exclusive branches, loops, here-strings, `env -S`, `pushd +N`, repeated `!`. The Stop button verifies that the process is this session's runner before signalling it. A confirmed failing check stays visible when the receipt is `executed`.
+- **Receipts and quotes.** A check is confirmed only by the exact command with its own exit; `sh -c '… || true'` and similar forms stay unconfirmed, and one command event confirms one claim. A quote on a wrong or invented path is marked `MISSING` or `other_file`, and multiline quotes match CRLF files.
+- **Rename.** Empty `AGENT_DUET_ENGINE` and `AGENT_DUET_SANDBOX` clear the old `CODEX_DUET_*` values. An interrupted move of the state directory is repaired on the next run.
+
+## 0.13.0 (2026-11-14)
+
+### Changed
+
+- The plugin is now **agent-duet** (it was codex-duet): the command is `/agent-duet` and the variables are `AGENT_DUET_*`. Old sessions, preferences, `CODEX_DUET_*` variables and `codex-duet/` branches carry over without manual steps.
+- `finish` keeps a Conventional Commits title as the commit subject, and the commit body names the engine that implemented the work.
+
+## 0.12.0 (2026-11-14)
+
+### Added
+
+- **agy (Antigravity CLI) as a second engine**: `start --engine agy`, in all five modes. Models are chosen as a family plus a level. Read-only is a promise in the prompt plus a file check after the turn, since agy has no enforced read-only mode.
+
+## 0.11.2 (2026-11-04)
+
+### Changed
+
+- The verification note is calmer: what the delegate did not check is a plain note, and only a failed or unconfirmed check draws attention. Repeated runs of one command are matched in order.
+
+## 0.11.1 (2026-10-29)
+
+### Fixed
+
+- A script fed to an interpreter through a here-document is confirmed by its exit. A long check is named by what it runs instead of its whole source.
+
+## 0.11.0 (2026-10-26)
+
+### Added
+
+- **Owner brief**: both sides check the work against your own words and report whether it still matches.
+- **Approval bound to content**: an approval names the reviewed tree; `verify` and `finish` catch later changes, and `finish --unreviewed` records an override.
+- **Verification receipts**: the checks a delegate claims are compared with the commands it ran.
+- **Quote checks**: each issue's quote is matched against the snapshot it was raised on.
+- **Commit guard** that reads a command the way the shell runs it.
+
+## 0.10.0 (2026-10-21)
+
+First public release, as codex-duet: reviews of plans, code and files in which Claude and Codex settle each issue between themselves, build mode, audit mode, the `/duet` pane with a status band, toasts and sounds, a stop policy you can edit, and an interface in English, Russian and Simplified Chinese.

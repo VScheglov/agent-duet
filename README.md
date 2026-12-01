@@ -1,18 +1,134 @@
-[Русский](README.ru.md) | [简体中文](README.zh-CN.md)
+<p align="center"><img src="assets/banner.svg" alt="agent-duet: a second model checks Claude's work, issue by issue" width="830"></p>
 
-# agent-duet
+<p align="center">
+  <b>Have Codex or agy review, build and audit alongside Claude.</b><br>
+  The two settle each issue between themselves. You step in only for a deadlock.
+</p>
 
-Claude and a delegate engine, **Codex** (the default) or **agy** (Antigravity CLI), work through a review, an implementation or an audit between themselves. No copying text between chats:
+<p align="center">
+  <a href="https://github.com/VScheglov/agent-duet/actions/workflows/tests.yml"><img src="https://github.com/VScheglov/agent-duet/actions/workflows/tests.yml/badge.svg?branch=main" alt="tests"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVScheglov%2Fagent-duet%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=1f6feb" alt="version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="macOS and Linux">
+</p>
 
-- **Review** (`plan`, `code`, `file`): the delegate reviews a plan, your git changes or any files. Claude fixes each issue, disputes it with evidence, or leaves the decision to you. The loop goes on until they agree, reach a deadlock, or run out of rounds.
-- **Build** (`build`): the delegate implements a specification that Claude wrote, in a git worktree of its own, and Claude reviews every round as the architect. Most of the work uses the selected engine's allowance rather than Claude's.
-- **Audit** (`audit`): the delegate examines code, data or documents without changing anything and returns a one-off report of findings. Nothing is negotiated.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#first-run-in-a-minute">First run</a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#why-you-can-trust-the-result">Trust</a> ·
+  <a href="#reference">Reference</a>
+</p>
 
-All five modes work with both engines. Start with `/agent-duet` or a plain-language request; `/duet` opens a live pane with the progress. The plugin has two parts: the **runner** (`scripts/duet.mjs`), which runs the delegate's turns and keeps each session's record, and a Claude Code **module** (`hooks/register.tsx`), which draws the pane, the status band and notifications and adds the loop and commit hooks. Claude runs the runner for you.
+<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-> Formerly **codex-duet** (up to 0.12.0). Sessions, preferences, environment variables and `codex-duet/` branches carry over automatically; see [Upgrading from codex-duet](#upgrading-from-codex-duet).
+<p align="center"><img src="assets/duet-pane.svg" alt="The /duet pane in three moments: Codex is reviewing a diff; three issues wait for Claude; one deadlock waits for your decision with two buttons" width="830"></p>
 
-## Installation
+<p align="center"><sub>A demo review in the <code>/duet</code> pane: Codex finds three issues, Claude fixes two and disputes one, and the deadlock comes to you.<br>Drawn by the plugin's own pane code from a scripted session; <a href="assets/capture/pane.mjs">see how</a>.</sub></p>
+
+## Why
+
+Another model catches what the first one missed. Getting that second opinion usually means copying a diff into another chat, pasting the answer back, and refereeing the argument yourself. agent-duet runs the whole loop inside Claude Code:
+
+- **No copy-paste.** Claude hands your plan, diff or files to the delegate (Codex or agy) and gets structured issues back.
+- **Every issue ends in a verdict.** Claude fixes it, disputes it with evidence, or parks it for you, and the delegate checks the answer. Nothing is dropped silently.
+- **You decide only what they cannot.** A deadlock or the round limit comes to you with both positions side by side.
+- **A second allowance.** In build mode the delegate explores, codes and tests, while Claude writes the specification and reviews. The heavy work runs on the other subscription.
+
+## Install
+
+In Claude Code:
+
+```
+/plugin install agent-duet --marketplace VScheglov/agent-duet
+```
+
+Or from a shell:
+
+```bash
+claude plugin install agent-duet --marketplace VScheglov/agent-duet
+```
+
+You need Claude Code 2.1.275 or newer, Node.js 22 or newer, git, and one signed-in engine: [Codex CLI](https://github.com/openai/codex) or agy (Antigravity CLI). It runs on macOS and Linux.
+
+A delegate turn can take hours, so [allow 12-hour background commands](#allow-12-hour-background-commands-recommended) with one setting. Other ways to install and the platform notes are in [Installation details](#installation-details). Coming from codex-duet? [Everything carries over](#upgrading-from-codex-duet).
+
+## First run in a minute
+
+1. Change something in a git repository, then tell Claude Code:
+
+   ```
+   /agent-duet code
+   ```
+
+   Plain language works too: “have Codex review this”.
+2. Claude says what goes to the delegate and starts the round in the background. `/duet` opens the live pane.
+3. When the round ends, Claude answers every issue and sends the answers back. This repeats until the two agree. A deadlock comes to you with both positions and two buttons.
+4. You get the outcome: what changed, what the delegate conceded, what stays open, and a report file.
+
+More to try:
+
+```
+/agent-duet plan     review the plan before any code is written
+/agent-duet build    the delegate implements a task in its own worktree, Claude reviews
+/agent-duet audit    a read-only audit with a report of findings
+/agent-duet code --engine agy    the same with agy instead of Codex
+```
+
+Every command and option is in [Usage](#usage).
+
+## What you get
+
+| | |
+|---|---|
+| **Review** of a plan, your git changes or any files, negotiated issue by issue | [How negotiation works](#how-negotiation-works) |
+| **Build**: the delegate implements Claude's specification in its own worktree and branch | [Build mode](#build-mode-the-delegate-writes-claude-reviews) |
+| **Audit**: a one-off read-only report with evidence | [Audit mode](#audit-mode-the-delegate-checks-without-changing-anything) |
+| **Two engines**, Codex or agy, chosen per session | [Engine differences](#engine-differences) |
+| **A live pane**, a status band above the prompt, toasts and sounds | [The `/duet` pane](#the-duet-pane-and-safeguards) |
+| **Long turns**: hours per round, resume after an interruption, several tasks in a queue | [Long turns, retries and parallel tasks](#long-turns-retries-and-parallel-tasks) |
+| **Checks on what both sides claim**: your request, the approved content, quotes, test runs | [Verification and integrity checks](#verification-and-integrity-checks) |
+| **A commit guard** that keeps Claude from committing in the middle of a review | [Git write guard](#git-write-guard) |
+| **Three interface languages**: English, Russian, Simplified Chinese | [Language](#language) |
+
+## How it works
+
+```mermaid
+flowchart LR
+    you(["You"]) -->|"/agent-duet code"| review["Delegate reviews:<br/>issues C1…Cn"]
+    review --> answer["Claude answers each issue:<br/>fixed · disputed · needs you"]
+    answer --> recheck{"Delegate<br/>re-checks"}
+    recheck -->|"still open"| answer
+    recheck -->|"all settled"| done(["Done: outcome and report"])
+    recheck -->|"deadlock or round limit"| decide["You decide"]
+    decide --> answer
+```
+
+A script, not a model, owns the mechanics: the delegate's turns, the issue ledger, the snapshots and the [stop rules](#stop-policy-scriptspolicymjs). The models supply the judgment. In build mode the roles swap: the delegate writes, Claude raises the issues.
+
+## Why you can trust the result
+
+- **Approval is tied to content.** An approval names the exact tree the delegate saw. `finish` and `verify` catch anything that changed afterwards, including what a commit hook rewrote.
+- **Claims are checked, not believed.** The runner compares the tests a delegate says it ran with the commands it actually ran, and checks every quoted line against the reviewed files.
+- **Your words stay the reference.** Your request travels verbatim, and both sides must say whether the work still delivers it. A narrowed request comes to you.
+- **It says what it does not enforce.** agy has no enforced read-only mode, MCP tools are limited by the prompt alone, and the commit guard is not a sandbox. [Security](#security) lists every such limit.
+- **Tested and audited.** More than 780 automated tests run on macOS and Linux on every push. The plugin is built with itself: Codex implements, Claude reviews. Before 0.14 the whole plugin was audited independently by Codex and by agy, and 0.14 fixes what they found in retries, approvals, the agy engine, the commit guard and the receipts. See the [changelog](CHANGELOG.md).
+- **Nothing leaves your machine through the plugin.** It makes no network calls of its own and has no telemetry: it starts the engine CLIs you already use and keeps sessions as plain files under `~/.local/state/agent-duet`.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Reference
+
+The plugin has two parts. The **runner** (`scripts/duet.mjs`) runs the delegate's turns and keeps each session's record; Claude runs it for you. A Claude Code **module** (`hooks/register.tsx`) draws the pane, the status band and the notifications, and adds the loop and commit hooks.
+
+- Setup: [Installation details](#installation-details) · [Language](#language) · [Environment variables](#environment-variables) · [Upgrading from codex-duet](#upgrading-from-codex-duet) · [Disable or uninstall](#disable-or-uninstall)
+- Working with it: [Usage](#usage) · [How negotiation works](#how-negotiation-works) · [Stop policy](#stop-policy-scriptspolicymjs) · [Build mode](#build-mode-the-delegate-writes-claude-reviews) · [Audit mode](#audit-mode-the-delegate-checks-without-changing-anything) · [Long turns, retries and parallel tasks](#long-turns-retries-and-parallel-tasks)
+- What it checks and shows: [Verification and integrity checks](#verification-and-integrity-checks) · [The `/duet` pane and safeguards](#the-duet-pane-and-safeguards) · [Engine differences](#engine-differences) · [Security](#security)
+- When something goes wrong: [Troubleshooting](#troubleshooting)
+- For contributors: [File layout](#file-layout) · [Development](#development) · [Tests](#tests)
+
+## Installation details
 
 ### Requirements
 
@@ -31,19 +147,9 @@ All five modes work with both engines. Start with `/agent-duet` or a plain-langu
 
 If your organization manages Claude Code through managed settings, the `Stop` hook does not run for plugins you installed yourself, so the module cannot bring Claude back to the loop after its turn ends (see [Keeping the loop going](#keeping-the-loop-going)). Everything else works.
 
-### Install
+### Installing
 
-In a Claude Code terminal session:
-
-```
-/plugin install agent-duet --marketplace VScheglov/agent-duet
-```
-
-Answer `y` to `Add marketplace?` and choose a scope: user scope makes the plugin available in every project. The same from a shell:
-
-```bash
-claude plugin install agent-duet --marketplace VScheglov/agent-duet
-```
+`/plugin install` asks `Add marketplace?`: answer `y` and choose a scope. User scope makes the plugin available in every project.
 
 In the Claude app, where `/plugin` is not available: click **+** next to the input, then **Plugins**, **Add marketplace** with `VScheglov/agent-duet`, and **Add plugin**.
 
@@ -309,6 +415,7 @@ Replace `ru` with `en`, `zh` or `auto` as needed. `--values-stdin` reads a JSON 
 | `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, toasts, sound, loop reminder, commit guard, context summary |
 | `hooks/locales/en.ts`, `hooks/locales/ru.ts`, `hooks/locales/zh.ts` | Interface and session-message translations; English defines the set of keys |
 | `sounds/` | Fallback sounds for when the Claude app is unavailable; `node sounds/make.mjs` synthesizes them again |
+| `assets/` | README images; `assets/capture/pane.mjs` redraws the pane images from a scripted demo review |
 | `tests/` | `run.mjs`: runner and policy; `mod.mjs`: the module on a stand-in for Claude Code's plugin runtime; `pane.test.tsx`: the pane rendered through Claude Code's own plugin test kit |
 | `~/.local/state/agent-duet/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md` |
 
@@ -365,6 +472,8 @@ The plugin was called codex-duet up to 0.12.0. Everything carries over without m
 ## Development
 
 Claude Code loads a clone in `~/.claude/skills/agent-duet` by itself, without installation. Claude Code names plugins `<name>@<source>`: this one is `agent-duet@agent-duet` when installed from this repository's marketplace, and `agent-duet@skills-dir` as a clone in `~/.claude/skills`. Changes apply to new sessions. Do not also install the plugin from the marketplace: an installed plugin takes precedence over a skills-dir plugin of the same name, and the clone then shows as “Not loaded”.
+
+The pane images in this README are generated, not screenshots: `ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` runs a scripted demo review through the real runner and redraws `assets/duet-pane*.svg` with the real pane code.
 
 ## Tests
 
