@@ -2,6 +2,9 @@
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "agent-duet",
   "version": "0.14.1",
+  "engines": {
+    "claude-code": ">=2.1.300"
+  },
   "description": "agent-duet: Claude ↔ Codex or agy review, build and audit loop with per-issue negotiation and a live pane",
   "types": "./types/index.d.ts",
   "author": {

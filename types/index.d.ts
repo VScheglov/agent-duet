@@ -1,4 +1,10 @@
 export type DuetChoice = 'codex' | 'claude'
+export type DuetEscalation = {
+  round: number
+  openedAt: string // ledger timestamp when the pane first observed this escalation
+  picked: Record<string, DuetChoice>
+  sent: Record<string, DuetChoice> // issue id → side accepted by prompt.submit
+}
 export type DuetEngine = 'codex' | 'agy'
 
 export type DuetPrefs = { band: boolean; toasts: boolean; score: boolean; sound: boolean }
@@ -109,7 +115,8 @@ declare module 'claude-code' {
       list: DuetView[] // this Claude session's tasks in play, newest change first
       focus: string // the task picked in the pane's list
       prefs: DuetPrefs
-      choices: Record<string, DuetChoice>
+      choices: Record<string, DuetChoice> // unscoped picks imported from older pane versions
+      escalations: Record<string, DuetEscalation> // by runner session, retired on phase or round change
       // what the person unfolded in the pane: an issue ('<session>:<issue>'), a session's closed issues
       // ('<session>:closed'), the settings ('settings'); absent is the default
       expanded: Record<string, boolean>

@@ -8,7 +8,36 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { BELOW, boot, compile, lines, nodes } from './mod-engine.mjs';
+import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
+
+// Check every tree this suite draws, including the band, footer and open folds.
+const themeKeys = new Set(['text', 'inverseText', 'inactive', 'subtle', 'suggestion', 'remember', 'success', 'error',
+  'warning', 'merged', 'claude', 'permission', 'planMode', 'autoAccept', 'promptBorder', 'bashBorder', 'ide',
+  'diffAdded', 'diffRemoved', 'diffAddedDimmed', 'diffRemovedDimmed', 'diffAddedWord', 'diffRemovedWord']);
+async function boot(file, options) {
+  const engine = await bootEngine(file, options);
+  const render = engine.render;
+  engine.render = async (...args) => {
+    const tree = await render(...args);
+    for (const { type, props } of nodes(tree)) {
+      for (const key of ['color', 'backgroundColor', 'borderColor']) {
+        if (props[key] != null) assert.ok(themeKeys.has(props[key]), `${type}.${key} = ${props[key]}`);
+      }
+    }
+    return tree;
+  };
+  return engine;
+}
+
+const byKey = (tree, key) => nodes(tree).find((node) => node.props.key === key);
+async function openDetails(engine) {
+  let pane = await engine.render('Pane');
+  if (byKey(pane, 'details')?.props.label.startsWith('▸')) {
+    await engine.press(pane, 'details');
+    pane = await engine.render('Pane');
+  }
+  return pane;
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
@@ -184,10 +213,13 @@ await test('rename: persisted legacy preferences also carry over in a new Claude
 await test('no session: nothing above the prompt or in the footer, the pane says where it looks', async () => {
   assert.equal(await E.render('AbovePrompt'), BELOW);
   assert.equal(await E.render('SessionMode'), BELOW);
+  const tree = await E.render('Pane');
+  await E.press(tree, 'settings');
   const pane = lines(await E.render('Pane'));
   assert.ok(pane.includes('Сессий agent-duet не найдено.'), pane.join('\n'));
   assert.ok(pane.includes('[Звук: вкл]'));
   assert.ok(pane.includes('[▶ Звуки]'));
+  await E.press(await E.render('Pane'), 'settings');
 });
 
 await test("round 1 ends: toast and suggestion, no sound; band and footer show Claude's turn over other mods' rows", async () => {
@@ -626,7 +658,6 @@ await test('escalation: decision cue and toast, footer asks for you, the pane se
   assert.deepEqual(await footer(E), ['[Duet 🙋 нужен ты]']);
   assert.equal((await E.stop()).block, undefined, 'escalated: the owner moves next');
   await E.press(await E.render('Pane'), 'pick-codex-C1');
-  await E.press(await E.render('Pane'), 'send-decisions');
   assert.match(E.submitted.at(-1), new RegExp(`^agent-duet ${id}: мои решения[\\s\\S]*C1: прав Codex`));
 });
 
@@ -636,14 +667,13 @@ await test('the board: a long title wraps whole beside its badge, an issue unfol
   await E.tick();
   let tree = await E.render('Pane');
   let rows = lines(tree);
-  const title = nodes(tree).find((n) => n.type === 'Text' && n.children.join('').endsWith(long));
+  const title = nodes(byKey(tree, 'issue-C1')).find((n) => n.type === 'Text' && n.children.join('').includes(long));
   assert.equal(title?.props.wrap, 'wrap', rows.join('\n'));
   assert.ok(!rows.some((l) => l.endsWith('…')), `the mod cuts no text but the task list's labels:\n${rows.join('\n')}`);
   assert.ok(rows.includes('[▸ закрытые · 1]') && !rows.includes('Issue C2'), `C2 is closed and folds while C1 is open:\n${rows.join('\n')}`);
   await E.press(tree, `fold-${id}:C1`);
-  rows = lines(await E.render('Pane'));
-  const unfolded = rows.slice(rows.indexOf('[▾]'));
-  assert.deepEqual(unfolded.slice(3, 6), ['Codex: Still reachable', 'Claude (возразил): not reachable', 'споров: 1'], rows.join('\n'));
+  const unfolded = lines(byKey(await E.render('Pane'), 'issue-C1'));
+  assert.deepEqual(unfolded.slice(-3), ['Codex: Still reachable', 'Claude (возразил): not reachable', 'споров: 1'], unfolded.join('\n'));
   await E.press(await E.render('Pane'), 'fold-closed');
   assert.ok(lines(await E.render('Pane')).includes('Issue C2'));
 });
@@ -702,7 +732,7 @@ await test('a running turn: the band names its model, the pane shows it and wrap
   fs.writeFileSync(path.join(home, failed, 'lock'), String(process.pid)); // a runner that lives
   await E.tick();
   assert.match(lines(await E.render('AbovePrompt'))[0], /^⏳ Codex gpt-6\.1-sol\/max · r1\/10 · /);
-  const pane = await E.render('Pane');
+  const pane = await openDetails(E);
   assert.ok(lines(pane).includes('Модель: gpt-6.1-sol (из конфига) · max (из конфига)'), lines(pane).join('\n'));
   // markdown, which every surface wraps as it wraps a reply
   const words = nodes(pane).find((n) => n.type === 'Markdown' && n.props.text.startsWith('Codex: I will'));
@@ -825,6 +855,7 @@ await test('a stream past 4 MiB is read from its end: the latest words and the c
     big.push({ type: 'item.started', item: { id: `b${n}`, type: 'command_execution', command: "/bin/zsh -lc 'git log'" } });
     big.push({ type: 'item.completed', item: { id: `b${n}`, type: 'command_execution', command: "/bin/zsh -lc 'git log'", aggregated_output: pad } });
   }
+  big.push({ type: 'item.started', item: { id: 'pending', type: 'command_execution', command: 'still-running' } });
   big.push({ type: 'item.completed', item: { id: 'm9', type: 'agent_message', text: 'The latest words.' } });
   const file = stream(failed, big, 0);
   assert.ok(fs.statSync(file).size > 4_194_304, 'past what $.fs.read takes');
@@ -845,6 +876,10 @@ await test('a runner gone mid-round: error cue and toast once, footer asks for r
   await E.tick();
   assert.equal(E.sounds.length, before + 1, 'once per round');
   assert.deepEqual(await footer(E), ['[Duet ⚠️ retry]']);
+  const pane = await openDetails(E);
+  assert.ok(byKey(pane, 'failure'));
+  assert.equal(byKey(pane, 'now'), undefined, 'a dead runner has no live indicator');
+  assert.ok(lines(pane).includes('Codex: The latest words.'), 'last recorded activity remains in Details');
 });
 
 await test("build: Codex works in a worktree outside the project, yet the hold and the note follow the project", async () => {
@@ -880,7 +915,7 @@ await test("another Claude session's review: no band, footer, toasts, sounds or 
   assert.equal(await E.render('AbovePrompt'), BELOW);
   assert.equal(await E.render('SessionMode'), BELOW);
   assert.deepEqual([E.toasts.length, E.sounds.length, E.opened.length], before, 'nothing announced here');
-  const pane = lines(await E.render('Pane'));
+  const pane = lines(await openDetails(E));
   assert.ok(pane.some((l) => l.includes('ведёт другая сессия Claude')) && pane.some((l) => l.includes(foreign)), pane.join('\n'));
   await E.bash(`${RUNNER} status --session ${foreign}`);
   assert.equal((await E.stop()).block, undefined, 'not this session to keep going');
@@ -925,7 +960,7 @@ await test('the commit guard covers every running review, not only the one this 
   // the build from before runs again, now driven by another Claude session; this one shows its own review
   rewrite(failed, () => ({ phase: 'awaiting-review', owner: 'claude-other' }));
   await E.tick();
-  assert.notEqual(lines(await E.render('Pane'))[1]?.startsWith(failed), true, 'not the review on screen');
+  assert.ok(lines(await openDetails(E)).some((line) => line.includes(foreign)), 'the other owner’s build is not on screen');
   const worktree = path.join(home, failed, 'worktree');
   assert.match((await E.bash(`git -C ${worktree} commit -m x`)).deny ?? '', /идёт ревью/);
 });
@@ -960,8 +995,12 @@ await test('several tasks: the pane lists them, a row opens its details, footer 
   assert.ok(rows.some((l) => l.includes('🙋 task-three · нужно твоё решение: C1')));
   assert.ok(E.toasts.some((t) => t === 'task-two: раунд 1 ждёт в очереди к Codex'), E.toasts.slice(-5).join('\n'));
   await E.press(await E.render('Pane'), `task-${T.two}`);
-  const detail = lines(await E.render('Pane'));
-  assert.ok(detail.some((l) => l.startsWith(`${T.two} · `)) && detail.some((l) => l.startsWith('⏸ ждёт свободного Codex, в очереди 1-я')), detail.join('\n'));
+  const detail = await openDetails(E);
+  assert.ok(lines(detail).some((l) => l.includes(T.two)), lines(detail).join('\n'));
+  assert.match(lines(byKey(detail, 'status')).join(''), /[Оо]череди.*1/);
+  const selected = byKey(detail, `task-${T.two}`);
+  assert.ok(selected.props.label.startsWith('▸'));
+  assert.ok(nodes(selected).some((n) => n.type === 'Text' && n.props.weight === 'semibold'));
   assert.match((await footer(E))[0], /^\[Duet ×\d+ ⏳1 ⏸1 🙋\]$/);
   // The footer label is the one compact indicator; the host status (prefixed with the plugin's name) only gets cleared.
   assert.ok(E.statuses.every((s) => s === undefined), E.statuses.join('\n'));
@@ -999,7 +1038,7 @@ await test('an audit: the list names it by its task; done, the pane shows its re
   assert.ok(lines(await E.render('Pane')).some((l) => l.includes('⏳ Audit the ledger rechecks · раунд 1/1 · 0:2')));
   await E.press(await E.render('Pane'), `task-${sid}`);
   let pane = lines(await E.render('Pane'));
-  assert.ok(pane.some((l) => l.startsWith('⏳ Codex проводит аудит · 0:2')), pane.join('\n'));
+  assert.ok(pane.some((l) => /0:2\d/.test(l)) && pane.some((l) => l.includes('Codex')), pane.join('\n'));
   const before = E.toasts.length;
   craft(sid, {
     ...auditOf, phase: 'done', round: 1,
@@ -1012,11 +1051,14 @@ await test('an audit: the list names it by its task; done, the pane shows its re
     decision: { action: 'done', reason: 'audit finished, findings: 2', issues: [] },
   });
   await E.tick();
-  pane = lines(await E.render('Pane'));
+  const tree = await E.render('Pane');
+  pane = lines(tree);
   assert.ok(pane.some((l) => l.includes('✅ аудит · Audit the ledger rechecks · находок 2')), pane.join('\n'));
   assert.ok(pane.includes('Итог: Two stale outcomes.') && pane.includes('Находки · 2'), pane.join('\n'));
-  const at = pane.findIndex((l) => /^● A1 +high/.test(l));
-  assert.equal(pane[at + 1], 'Stale outcome survives a recheck — ledger.py:38-44', pane.join('\n'));
+  const finding = lines(byKey(tree, 'finding-A1')).join(' ');
+  assert.match(finding, /A1/);
+  assert.match(finding, /Stale outcome survives a recheck/);
+  assert.match(finding, /ledger.py:38-44/);
   assert.ok(!pane.includes('Табло') && !pane.some((l) => l.startsWith('Замечания')), 'nothing to negotiate or score');
   assert.ok(E.toasts.slice(before).some((t) => t.endsWith('agent-duet: аудит готов, находок 2 ✓')), E.toasts.slice(before).join('\n'));
 });
@@ -1052,7 +1094,7 @@ const LANGUAGE_TEXT = {
   },
   zh: {
     empty: /未找到 agent-duet 会话。/,
-    pane: /问题 · 2 个未解决/,
+    pane: /问题[\s\S]*已关闭[\s\S]*0 \/ 2/,
     band: /轮到 Claude：2 个问题/,
     toast: /第 1 轮/,
     footer: /Duet 🙋 等你决定/,
@@ -1065,18 +1107,18 @@ const LANGUAGE_TEXT = {
   },
 };
 let languageFixture = 0;
-async function languageEngine(options, localeEnv = {}, defaultsResult) {
+async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptions = {}) {
   const stateHome = path.join(tmp, `language-${++languageFixture}`);
   fs.mkdirSync(stateHome);
   const engine = await boot(compiled, {
-    options, defaultsResult, cwd: repo,
+    options, defaultsResult, cwd: repo, ...bootOptions,
     env: { HOME: os.homedir(), AGENT_DUET_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME, ...localeEnv },
   });
   const sid = '20991231-123456-abcd';
-  const write = (fields = {}) => {
-    fs.mkdirSync(path.join(stateHome, sid), { recursive: true });
-    fs.writeFileSync(path.join(stateHome, sid, 'state.json'), JSON.stringify({
-      id: sid, kind: 'code', cwd: repo, owner: 'claude-me', subject: { mode: 'diff' },
+  const write = (fields = {}, sessionId = sid) => {
+    fs.mkdirSync(path.join(stateHome, sessionId), { recursive: true });
+    fs.writeFileSync(path.join(stateHome, sessionId, 'state.json'), JSON.stringify({
+      id: sessionId, kind: 'code', cwd: repo, owner: 'claude-me', subject: { mode: 'diff' },
       round: 1, maxRounds: 10, phase: 'awaiting-author', updatedAt: new Date().toISOString(),
       rounds: [{ n: 1, verdict: 'revise', startedAt: ago(10_000), finishedAt: ago(0), open: 2, parked: 0 }],
       codex: { model: null, effort: null },
@@ -1087,6 +1129,332 @@ async function languageEngine(options, localeEnv = {}, defaultsResult) {
   };
   return { engine, sid, write, stateHome };
 }
+
+const paneText = (tree) => lines(tree).join('\n');
+const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
+
+await test('the status chip names every phase, with the timer or queue place when waiting', async () => {
+  const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
+  const pending = { round: 1, startedAt: ago(65_000), queuedAt: ago(65_000) };
+  write();
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  for (const [phase, tones, words] of [
+    ['starting', ['suggestion', 'subtle', 'inactive'], /start/i],
+    ['awaiting-codex', ['suggestion'], /running.*1:0\d/i],
+    ['queued', ['inactive', 'subtle'], /queue.*#?1\b/i],
+    ['awaiting-author', ['suggestion'], /Claude/i],
+    ['awaiting-review', ['suggestion'], /Claude/i],
+    ['escalated', ['warning'], /decision/i],
+    ['codex-failed', ['error'], /fail|did not/i],
+    ['done', ['success'], /done|complete/i],
+    ['finished', ['success'], /ready|finished|merge/i],
+    ['discarded', ['inactive', 'subtle'], /discard/i],
+  ]) {
+    write({ phase, pending });
+    await engine.tick();
+    if (phase === 'discarded') await engine.press(await engine.render('Pane'), `task-${sid}`);
+    const pane = await engine.render('Pane', { bodyColumns: 44 });
+    const status = byKey(pane, 'status');
+    assert.equal(status?.type, 'Text', phase);
+    assert.equal(status.props.color, 'inverseText', phase);
+    assert.ok(tones.includes(status.props.backgroundColor), phase);
+    assert.match(status.children.join(''), /^ .+ $/, phase);
+    assert.match(status.children.join(''), words, phase);
+  }
+});
+
+await test('one disputed issue accepts one ruling per escalation, by button or hotkey', async () => {
+  const { engine, sid, write } = await languageEngine({ language: 'en' });
+  const c1 = issue('C1', 'open', 'high', { disputes: 2, author: { action: 'disputed', note: 'Guarded by the caller' } });
+  write({ ...escalation('C1'), issues: { C1: c1 } });
+  await engine.tick();
+  const single = byKey(await engine.render('Pane'), 'esc-C1');
+  for (const text of ['C1', 'High', 'Issue C1', 'Body of C1', 'Guarded by the caller']) {
+    assert.ok(paneText(single).includes(text), text);
+  }
+  assert.match(paneText(single), /disput.*2/i);
+  for (const [name, color] of [['Codex', 'suggestion'], ['Claude', 'claude']]) {
+    assert.ok(nodes(single).some((n) => n.type === 'Text' && n.props.color === color && paneText(n).includes(name)), name);
+  }
+  let round = 0;
+  let previousPane;
+  for (const [side, name, digit] of [['codex', 'Codex', '1'], ['claude', 'Claude', '2']]) {
+    for (const byHotkey of [false, true]) {
+      write({ ...escalation('C1'), issues: { C1: c1 }, round: ++round });
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      if (previousPane) {
+        const before = engine.submitted.length;
+        await engine.hotkey(previousPane, '1');
+        assert.equal(engine.submitted.length, before, 'a stale hotkey cannot answer a later escalation');
+      }
+      previousPane = pane;
+      const card = byKey(pane, 'esc-C1');
+      assert.equal(card?.props.borderColor, 'warning');
+      assert.equal(byKey(card, `pick-${side}-C1`)?.props.hotkey, digit);
+      assert.equal(byKey(pane, 'send-decisions'), undefined);
+      const before = engine.submitted.length;
+      const toasted = engine.toasts.length;
+      // Other clicks can arrive before the first prompt.submit finishes, even on a different hotkey.
+      const firstPress = byHotkey ? engine.hotkey(pane, digit) : engine.press(pane, `pick-${side}-C1`);
+      await Promise.all([firstPress, engine.hotkey(pane, digit === '1' ? '2' : '1')]);
+      assert.equal(engine.submitted.length, before + 1);
+      assert.ok(engine.submitted.at(-1).startsWith(`agent-duet ${sid}: my decisions`));
+      assert.ok(engine.submitted.at(-1).includes(`C1: ${name} is right`));
+      // The old pane may still have queued click and key events after the submit has completed.
+      await engine.press(pane, `pick-${side}-C1`);
+      await engine.hotkey(pane, digit === '1' ? '2' : '1');
+      assert.equal(engine.submitted.length, before + 1);
+      assert.deepEqual(engine.toasts.slice(toasted), ['Decisions sent to Claude']);
+      const sent = byKey(await engine.render('Pane'), 'esc-C1');
+      assert.ok(lines(sent).includes(`Sent to Claude: ${name} is right`));
+      assert.ok(!nodes(sent).some((n) => n.type === 'Button' || n.props.hotkey));
+    }
+  }
+  write({ phase: 'awaiting-author', round });
+  await engine.tick();
+  await engine.hotkey(previousPane, '2');
+  assert.equal(engine.submitted.length, 4, 'leaving escalation retires its callbacks');
+  write({ ...escalation('C1'), round });
+  await engine.tick();
+  assert.ok(byKey(await engine.render('Pane'), 'pick-codex-C1'), 'a fresh escalation after a phase change is actionable in the same round');
+});
+
+await test('a batch sends its choices once and shows the ruling on each card', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  write(escalation('C1', 'C2'));
+  await engine.tick();
+  const before = engine.submitted.length;
+  for (const [count, key] of [[0, 'pick-claude-C1'], [1, 'pick-codex-C2']]) {
+    const pane = await engine.render('Pane');
+    assert.ok(byKey(pane, 'send-decisions').props.label.includes(`${count}/2`));
+    assert.equal(byKey(pane, key).props.hotkey, undefined);
+    await engine.press(pane, key);
+    assert.equal(engine.submitted.length, before);
+  }
+  let pane = await engine.render('Pane');
+  assert.equal(byKey(pane, 'send-decisions').props.variant, 'primary');
+  assert.match(byKey(pane, 'send-decisions').props.label, /2\/2/);
+  await engine.press(pane, 'send-decisions');
+  assert.equal(engine.submitted.length, before + 1);
+  assert.match(engine.submitted.at(-1), /C1: Claude is right[\s\S]*C2: Codex is right/);
+  await engine.press(pane, 'pick-codex-C1');
+  await engine.press(pane, 'send-decisions');
+  assert.equal(engine.submitted.length, before + 1);
+  pane = await engine.render('Pane');
+  assert.equal(byKey(pane, 'send-decisions'), undefined);
+  for (const [id, name] of [['C1', 'Claude'], ['C2', 'Codex']]) {
+    const card = byKey(pane, `esc-${id}`);
+    assert.ok(lines(card).includes(`Sent to Claude: ${name} is right`));
+    assert.ok(!nodes(card).some((node) => node.type === 'Button'));
+  }
+  write({ ...escalation('C1'), owner: 'another-session', round: 2 });
+  await engine.tick();
+  pane = await engine.render('Pane');
+  assert.ok(byKey(pane, 'esc-C1'));
+  assert.ok(!nodes(byKey(pane, 'esc-C1')).some((node) => node.type === 'Button'));
+});
+
+await test('partial decisions survive switching tasks and reloading the module; only unanswered issues can still be sent', async () => {
+  const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
+  const other = '20991231-123457-abcd';
+  write(escalation('C1', 'C2'));
+  write(escalation('C1'), other);
+  await engine.tick();
+  await engine.press(await engine.render('Pane'), `task-${sid}`);
+  const firstPane = await engine.render('Pane');
+  await engine.press(firstPane, 'pick-codex-C1');
+  await engine.press(await engine.render('Pane'), 'send-decisions');
+  assert.equal(engine.submitted.length, 1);
+  assert.match(engine.submitted[0], /C1: Codex is right/);
+  assert.doesNotMatch(engine.submitted[0], /C2:/);
+  const partialWidget = paneText(await engine.render('Pane', { placement: 'widget' }));
+  assert.match(partialWidget, /Needs your decision: C2/);
+  assert.doesNotMatch(partialWidget, /C1/);
+
+  await engine.press(await engine.render('Pane'), `task-${other}`);
+  const secondPane = await engine.render('Pane');
+  assert.ok(byKey(secondPane, 'pick-claude-C1'), 'same round and issue id, different task');
+  await engine.press(secondPane, 'pick-claude-C1');
+  assert.equal(engine.submitted.length, 2);
+  assert.ok(engine.submitted[1].includes(other));
+  assert.match(engine.submitted[1], /C1: Claude is right/);
+  const sentWidget = await engine.render('Pane', { placement: 'widget' });
+  assert.equal(byKey(sentWidget, 'status').props.backgroundColor, 'success');
+  assert.match(paneText(sentWidget), /C1.*Claude/);
+  assert.doesNotMatch(paneText(sentWidget), /decision needed|needs your decision/i);
+
+  const reloaded = await boot(compiled, { options: { language: 'en' }, cwd: repo, initialState: engine.atoms,
+    env: { HOME: os.homedir(), AGENT_DUET_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME } });
+  await reloaded.press(await reloaded.render('Pane'), `task-${sid}`);
+  let pane = await reloaded.render('Pane');
+  const first = byKey(pane, 'esc-C1');
+  assert.ok(lines(first).includes('Sent to Claude: Codex is right'));
+  assert.equal(byKey(first, 'pick-claude-C1'), undefined);
+  await reloaded.press(pane, 'pick-claude-C2');
+  pane = await reloaded.render('Pane');
+  await reloaded.press(pane, 'send-decisions');
+  assert.equal(reloaded.submitted.length, 1);
+  assert.match(reloaded.submitted[0], /C2: Claude is right/);
+  assert.doesNotMatch(reloaded.submitted[0], /C1:/);
+});
+
+await test('Details folds the session, policy, score and round history; history stays readable with score off', async () => {
+  const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
+  write({ issues: { C1: issue('C1', 'resolved', 'medium', { history: [{ by: 'claude', action: 'fixed' }] }) } });
+  const report = path.join(stateHome, sid, 'report.md');
+  fs.writeFileSync(report, '# Round 1');
+  await engine.tick();
+  let pane = await engine.render('Pane');
+  assert.match(byKey(pane, 'details').props.label, /Details.*1 round.*0:10/i);
+  assert.ok(!paneText(pane).includes(sid));
+  assert.doesNotMatch(paneText(pane), /Open issues remain|Open by round|Claude: fixed|r1 ·/i);
+  await engine.press(pane, 'details');
+  pane = await engine.render('Pane');
+  for (const text of [sid, report, 'Model:', 'Open issues remain', 'Claude: fixed 1', 'Open by round', 'r1 ·']) {
+    assert.ok(paneText(pane).includes(text), text);
+  }
+  await engine.press(pane, 'settings');
+  await engine.press(await engine.render('Pane'), 'pref-score');
+  pane = await engine.render('Pane');
+  assert.doesNotMatch(paneText(pane), /Claude: fixed/);
+  assert.match(paneText(pane), /r1 ·.*revise/);
+  await engine.press(pane, 'details');
+  assert.ok(!paneText(await engine.render('Pane')).includes(sid));
+});
+
+for (const hasProgress of [true, false]) {
+  await test(`a surface ${hasProgress ? 'with' : 'without'} Progress shows live work and closure without empty blocks`, async () => {
+    const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' }, {}, undefined, { hasProgress });
+    write({ phase: 'awaiting-codex', round: 0, rounds: [], issues: {}, decision: null, pending: { round: 1, startedAt: ago(5000) } });
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+    await engine.tick();
+    let pane = await engine.render('Pane');
+    const now = byKey(pane, 'now');
+    assert.equal(now?.props.borderStyle, 'round');
+    const running = nodes(now).find((n) => n.type === 'Progress');
+    if (hasProgress) {
+      assert.match(running?.props.label ?? '', /think/i);
+      assert.equal(running.props.value, undefined);
+    } else {
+      assert.equal(running, undefined);
+      assert.match(paneText(now), /think/i);
+    }
+    await engine.press(pane, 'details');
+    pane = await engine.render('Pane');
+    assert.doesNotMatch(paneText(pane), /\bIssues\b|\bScore\b|0 open|fixed 0|conceded: 0/i);
+    const issues = { C1: issue('C1', 'resolved'), C2: issue('C2', 'open', 'low') };
+    write({ issues });
+    await engine.tick();
+    pane = await engine.render('Pane');
+    const board = byKey(pane, 'issues');
+    const bar = nodes(board).find((n) => n.type === 'Progress');
+    assert.equal(lines(board).filter((line) => line === 'Issues').length, 1);
+    assert.doesNotMatch(paneText(board), /\d+ (?:open|closed|deferred)\b/i);
+    const lowChip = nodes(byKey(board, 'issue-C2')).find((n) => n.type === 'Text' && paneText(n).trim() === 'Low');
+    assert.equal(lowChip?.props.backgroundColor, 'inactive');
+    assert.equal(lowChip?.props.color, 'inverseText');
+    if (hasProgress) {
+      assert.equal(bar.props.value / (bar.props.max ?? 1), 0.5);
+      assert.equal(bar.props.label, 'Closed');
+      assert.equal(bar.props.valueText, '1 of 2');
+    } else {
+      assert.equal(bar, undefined);
+      assert.match(paneText(board), /▰+▱+ Closed · 1 of 2/);
+    }
+    write({ issues: { ...issues, C2: { ...issues.C2, parked: true } } });
+    await engine.tick();
+    assert.ok(lines(byKey(await engine.render('Pane'), 'issues')).includes('1 deferred'));
+  });
+}
+
+await test('the failure card explains retry and Dismiss; check problems and read-only paths share one warning card', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  write({ phase: 'codex-failed', pending: { round: 1, error: 'Delegate disconnected during review' } });
+  await engine.tick();
+  const failure = byKey(await engine.render('Pane'), 'failure');
+  assert.equal(failure?.props.borderColor, 'error');
+  assert.match(paneText(failure), /round did not complete/i);
+  assert.match(paneText(failure), /Delegate disconnected during review/);
+  assert.match(paneText(failure), /retry/i);
+  const statusRow = nodes(failure).find((node) => node.children.includes(byKey(failure, 'status')));
+  assert.ok(statusRow?.children.includes(byKey(failure, 'dismiss')), 'Dismiss stays beside the status in the failure card');
+  write({ phase: 'done', readOnlyViolations: [{ path: 'unexpected.js', change: 'added', round: 1 }],
+    rounds: [{ n: 1, verification: { label: 'partial', checks: [
+      { command: 'build', outcome: 'failed', confirmation: 'confirmed' },
+      { command: 'unit', outcome: 'passed', confirmation: 'unconfirmed' },
+      { command: 'smoke', outcome: 'passed', confirmation: 'contradicted' },
+    ], gaps: ['Browser coverage'] } }] });
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  const warning = byKey(pane, 'needs-a-look');
+  assert.equal(warning?.props.borderColor, 'warning');
+  for (const text of ['unexpected.js', 'failed: build', 'unconfirmed: unit', 'contradicted: smoke']) {
+    assert.ok(paneText(warning).includes(text), text);
+  }
+  const note = nodes(pane).find((n) => n.type === 'Text' && paneText(n).includes('Browser coverage'));
+  assert.ok(note?.props.dimColor || ['subtle', 'inactive'].includes(note?.props.color));
+});
+
+for (const rejectRich of [true, 'validation']) {
+  await test(`the plain fallback preserves the decision and failure after ${rejectRich === true ? 'constructor' : 'validation'} rejection`, async () => {
+    const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    write(escalation('C1'));
+    await engine.tick();
+    let pane = await engine.render('Pane');
+    assert.match(paneText(pane), /Code review/i);
+    assert.match(paneText(pane), /decision/i);
+    assert.match(paneText(pane), /Issue C1/);
+    assert.ok(!nodes(pane).some((n) => n.props.borderStyle || n.props.backgroundColor));
+    await engine.press(pane, 'pick-claude-C1');
+    assert.match(engine.submitted.at(-1), /C1: Claude is right/);
+    await engine.press(pane, 'pick-codex-C1');
+    assert.equal(engine.submitted.length, 1);
+    pane = await engine.render('Pane');
+    assert.ok(lines(pane).includes('Sent to Claude: Claude is right'));
+    assert.equal(byKey(pane, 'pick-codex-C1'), undefined);
+    assert.equal(byKey(pane, 'pick-claude-C1'), undefined);
+    write({ phase: 'codex-failed', pending: { round: 1, error: 'Network disappeared' } });
+    await engine.tick();
+    pane = await engine.render('Pane');
+    assert.match(paneText(pane), /Network disappeared/);
+  });
+}
+
+await test('the minimized desktop pane gives the task and one next step', async () => {
+  const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
+  write();
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  for (const [state, color, next] of [
+    [{ phase: 'awaiting-codex', pending: { round: 1, startedAt: ago(5000) } }, 'suggestion', /think/i],
+    [escalation('C2'), 'warning', /decision.*C2/i],
+    [{ phase: 'done' }, 'success', /done|complete/i],
+  ]) {
+    write(state);
+    await engine.tick();
+    const pane = await engine.render('Pane', { placement: 'widget', bodyColumns: 44 });
+    assert.match(paneText(pane), /Code review/i);
+    assert.match(paneText(pane), next);
+    assert.equal(byKey(pane, 'status')?.props.backgroundColor, color);
+    assert.ok(!nodes(pane).some((n) => n.type === 'Button' || n.props.borderStyle));
+    assert.ok(lines(pane).length <= 3, 'title and chip share one row, with at most one more line');
+  }
+});
+
+await test('an empty pane gives example commands, lookup location, settings and a readable ledger error', async () => {
+  const { engine, sid, stateHome } = await languageEngine({ language: 'en' });
+  fs.mkdirSync(path.join(stateHome, sid));
+  fs.writeFileSync(path.join(stateHome, sid, 'state.json'), '{');
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  const examples = nodes(pane).filter((n) => n.type === 'Code' || (n.type === 'Text' && n.props.mono));
+  const commands = examples.map((n) => n.props.source ?? paneText(n)).join('\n');
+  assert.ok((commands.match(/\/agent-duet\b/g) ?? []).length >= 2, commands);
+  const looking = nodes(pane).find((n) => n.type === 'Text' && paneText(n).includes(stateHome));
+  assert.ok(looking?.props.dimColor || ['subtle', 'inactive'].includes(looking?.props.color));
+  assert.match(paneText(pane), /Settings/i);
+  assert.ok(nodes(pane).some((n) => n.props.color === 'error' && paneText(n).includes(sid)));
+});
 
 await test('discard releases a code review from pane focus, commit guard, Stop hold and context', async () => {
   const { engine, sid, write, stateHome } = await languageEngine({ language: 'en' });
@@ -1099,7 +1467,7 @@ await test('discard releases a code review from pane focus, commit guard, Stop h
     subject: { title: 'Successful rerun' }, findings: [], audit: { summary: 'Complete' },
   }));
   await engine.tick();
-  const detail = async (id) => lines(await engine.render('Pane')).some((line) => line.startsWith(`${id} · `));
+  const detail = async (id) => lines(await openDetails(engine)).some((line) => line.includes(id));
   assert.ok(await detail(sid), 'the active review gets default focus');
   await engine.press(await engine.render('Pane'), `task-${sid}`);
   await engine.bash(`${RUNNER} status --session ${sid}`);
@@ -1122,7 +1490,7 @@ await test('discard releases a code review from pane focus, commit guard, Stop h
   await engine.press(pane, `task-${sid}`);
   await engine.tick();
   assert.ok(await detail(sid), 'the closed task can still be inspected');
-  assert.match(lines(await engine.render('Pane')).join('\n'), /🗑 discarded/);
+  assert.match(lines(byKey(await engine.render('Pane'), 'status')).join(''), /discarded/i);
 });
 
 await test('Dismiss needs an idle, owned or ownerless failure, and toasts the runner result', async () => {
@@ -1178,9 +1546,9 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
   await engine.tick();
   assert.equal(await dismiss(), undefined);
   const pane = await engine.render('Pane');
-  assert.ok(!lines(pane).some((line) => line.startsWith(`${sid} · `)));
+  assert.ok(!byKey(pane, 'status'), 'the discarded task is not focused by default');
   await engine.press(pane, `task-${sid}`);
-  assert.match(lines(await engine.render('Pane')).join('\n'), /🗑 discarded/);
+  assert.match(lines(byKey(await engine.render('Pane'), 'status')).join(''), /discarded/i);
   assert.doesNotMatch(lines(await engine.render('Pane')).join('\n'), /delegate interrupted/);
 });
 
@@ -1407,7 +1775,8 @@ for (const language of ['en', 'ru', 'zh']) {
     assert.ok(engine.toasts.some((line) => line.includes(reason)));
     assert.ok(lines(await engine.render('AbovePrompt')).join('').includes(reason));
     const pane = await engine.render('Pane');
-    assert.ok(nodes(pane).find((n) => n.props.key === `task-${sid}`).props.label.includes(reason));
+    assert.ok(!lines(pane).some((line) => line.includes(reason)));
+    assert.ok(lines(await openDetails(engine)).some((line) => line.includes(reason)));
     for (const note of ['CSV export is missing', 'CSV export is optional']) assert.ok(lines(pane).join('\n').includes(note));
     assert.ok(!nodes(pane).some((n) => n.props.key === 'send-decisions'));
   });
@@ -1422,7 +1791,7 @@ await test('build scoreboard separates owner rulings from reviewer concessions',
     C3: { ...issue('C3', 'withdrawn'), author: disputed },
   } });
   await engine.tick();
-  assert.ok(lines(await engine.render('Pane')).includes('Claude conceded: 1 · owner decisions: 2'));
+  assert.ok(lines(await openDetails(engine)).includes('Claude conceded: 1 · owner decisions: 2'));
 });
 
 await test('executed verification keeps an outstanding compound failure visible during the next turn', async () => {
@@ -1448,15 +1817,15 @@ await test('Stop recognizes fullwidth questions and closing Markdown, quotes and
 });
 
 const AGY_TEXT = {
-  en: { thinking: '⏳ agy is thinking', writing: '⏳ agy is writing code', auditing: '⏳ agy is auditing',
+  en: { thinking: '⏳ agy is thinking', build: 'Build', audit: 'Audit',
     started: /agy started round 2/, queued: /queued for agy/, review: /agy finished round 1/,
     author: /agy, round 1: 2 open/, hold: /agy finished round 1\/10 and awaits review/,
     choice: 'agy is right', gaps: 'agy did not check: Browser not examined', defaults: 'model from agy config' },
-  ru: { thinking: '⏳ agy думает', writing: '⏳ agy пишет код', auditing: '⏳ agy проводит аудит',
+  ru: { thinking: '⏳ agy думает', build: 'Разработка', audit: 'Аудит',
     started: /agy начал раунд 2/, queued: /в очереди к agy/, review: /agy закончил раунд 1/,
     author: /agy, раунд 1: открыто 2/, hold: /agy закончил раунд 1\/10 и ждёт ревью/,
     choice: 'Прав agy', gaps: 'agy не проверял: Browser not examined', defaults: 'модель — по конфигу agy' },
-  zh: { thinking: '⏳ agy 正在思考', writing: '⏳ agy 正在编写代码', auditing: '⏳ agy 正在审计',
+  zh: { thinking: '⏳ agy 正在思考', build: '开发', audit: '审计',
     started: /agy 已开始第 2 轮/, queued: /排队等待 agy/, review: /agy 已完成第 1 轮/,
     author: /agy 第 1 轮：2 个未解决问题/, hold: /agy 已完成第 1\/10 轮，等待审查/,
     choice: 'agy 是对的', gaps: 'agy 未检查：Browser not examined', defaults: '模型来自 agy 配置' },
@@ -1479,7 +1848,6 @@ for (const language of ['en', 'ru', 'zh']) {
     ].map((event) => JSON.stringify(event)).join('\n'));
     await engine.tick();
     let pane = lines(await engine.render('Pane')).join('\n');
-    assert.ok(pane.includes(expected.thinking), pane);
     assert.match(pane, /agy: Checked `parser`\.\n\n- ready/);
     assert.match(pane, /gemini-stand-in/);
     assert.doesNotMatch(pane, /\bCodex\b|Fast|⚡/);
@@ -1513,12 +1881,12 @@ for (const language of ['en', 'ru', 'zh']) {
 
     save({ ...build, phase: 'awaiting-codex', pending });
     await engine.tick();
-    assert.ok(lines(await engine.render('Pane')).join('\n').includes(expected.writing));
+    assert.ok(lines(await engine.render('Pane')).includes(expected.build));
     // History remains keyed by "codex" even though the build author's display name is agy.
     const issues = { C1: issue('C1', 'open', 'high', { history: [{ by: 'codex', action: 'fixed' }] }), C2: issue('C2', 'open') };
     save({ ...build, phase: 'escalated', issues, decision: { action: 'escalate', reason: 'Owner decision', issues: ['C1', 'C2'] } });
     await engine.tick();
-    let tree = await engine.render('Pane');
+    let tree = await openDetails(engine);
     assert.equal(nodes(tree).find((n) => n.props.key === 'pick-codex-C1')?.props.label, expected.choice);
     const score = { en: 'agy: fixed 1', ru: 'agy: исправил 1', zh: 'agy：修复 1' }[language];
     assert.ok(lines(tree).some((line) => line.startsWith(score)), lines(tree).join('\n'));
@@ -1529,10 +1897,9 @@ for (const language of ['en', 'ru', 'zh']) {
     assert.doesNotMatch(engine.submitted.at(-1), /\bCodex\b/);
     assert.match((await footer(engine)).join('\n'), LANGUAGE_TEXT[language].footer);
 
-    save({ phase: 'escalated', decision: { action: 'escalate', reason: 'Owner decision', issues: ['C1'] } });
+    save({ phase: 'escalated', round: 2, decision: { action: 'escalate', reason: 'Owner decision', issues: ['C1'] } });
     await engine.tick();
     await engine.press(await engine.render('Pane'), 'pick-codex-C1');
-    await engine.press(await engine.render('Pane'), 'send-decisions');
     assert.match(engine.submitted.at(-1), /C1:.*agy.*fixed/);
     assert.doesNotMatch(engine.submitted.at(-1), /\bCodex\b/);
 
@@ -1548,7 +1915,7 @@ for (const language of ['en', 'ru', 'zh']) {
     save({ kind: 'audit', subject: { title: 'Audit sample' }, phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000) } });
     await engine.tick();
     pane = lines(await engine.render('Pane')).join('\n');
-    assert.ok(pane.includes(expected.auditing), pane);
+    assert.ok(pane.includes(expected.audit), pane);
     assert.ok(pane.includes(expected.defaults), pane);
     assert.match((await engine.prompt('Audit progress?')).context.join('\n'), /agy/);
     assert.doesNotMatch([pane, ...engine.toasts].join('\n'), /\bCodex\b|Fast|⚡/);
@@ -1567,7 +1934,7 @@ for (const [language, modelLine] of [
     write({ engine: 'agy', phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000), codexModel } });
     fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
     await engine.tick();
-    let pane = lines(await engine.render('Pane')).join('\n');
+    let pane = lines(await openDetails(engine)).join('\n');
     let band = lines(await engine.render('AbovePrompt')).join('\n');
     assert.ok(pane.includes(modelLine), pane);
     assert.match(band, /^⏳ agy gemini-stand-in\/high · r2\/10/);
@@ -1600,7 +1967,7 @@ for (const [language, modelLine] of [
     write({ engine: 'agy', phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000), codexModel } });
     fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
     await engine.tick();
-    let pane = lines(await engine.render('Pane')).join('\n');
+    let pane = lines(await openDetails(engine)).join('\n');
     assert.ok(pane.includes(modelLine), pane);
     // The slug already ends in its level: "gemini-3.8-flash-low", not "gemini-3.8-flash-low/low".
     assert.match(lines(await engine.render('AbovePrompt')).join('\n'), /^⏳ agy gemini-3\.8-flash-low · r\d+\//);
@@ -1711,7 +2078,7 @@ for (const [language, warning, changes] of [
     for (const [index, node] of shown.entries()) {
       assert.ok(lines(node)[0].startsWith(`${warning}${language === 'zh' ? '' : ' '}${changes[index]} `), lines(node)[0]);
       assert.ok(lines(node)[0].endsWith(violations[index].path), lines(node)[0]);
-      assert.equal(node.props.color, 'yellow');
+      assert.equal(node.props.color, 'warning');
       assert.equal(node.props.wrap, 'wrap');
     }
     // The warning remains visible on a later successful round, including ledgers with only round records.
@@ -1775,7 +2142,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
       await engine.tick();
       const pane = lines(await engine.render('Pane'));
       const band = lines(await engine.render('AbovePrompt'));
-      assert.ok(pane.includes(`${done}${labels[i]}`), pane.join('\n'));
+      assert.ok(pane.some((line) => line.toLowerCase().includes(done.split(' · ')[1] + labels[i])), pane.join('\n'));
       assert.ok(band[0].includes(`${done}${labels[i]}`), band.join('\n'));
       if (label === 'partial' || label === 'static-analysis-only') {
         assert.ok(pane.some((line) => line.includes(`${skipped}: npm run integration — Missing credentials`)), pane.join('\n'));
@@ -1819,25 +2186,26 @@ await test('ru: what Codex did not check is a plain note; only a check that fail
   const receipt = async () => {
     await engine.tick();
     const all = nodes(await engine.render('Pane')).filter((n) => n.type === 'Text').map((n) => ({ text: n.children.join(''), props: n.props }));
-    return { yellow: all.filter((n) => n.props.color === 'yellow').map((n) => n.text), notes: all.filter((n) => n.text.startsWith('Подтверждено')) };
+    return { warnings: all.filter((n) => n.props.key?.startsWith('verification-') && n.props.color === 'warning').map((n) => n.text),
+      notes: all.filter((n) => n.text.startsWith('Подтверждено')) };
   };
 
   done(['make check', 'node a.mjs', 'node b.mjs', 'node c.mjs'].map(passed), ['Graylog not queried', 'Ranking not reviewed']);
-  let { yellow, notes } = await receipt();
-  assert.deepEqual(yellow, []);
+  let { warnings, notes } = await receipt();
+  assert.deepEqual(warnings, []);
   assert.deepEqual(notes.map((n) => n.text), ['Подтверждено 4 из 4 · Codex не проверял: Graylog not queried; Ranking not reviewed']);
-  assert.equal(notes[0].props.dimColor, true);
+  assert.ok(notes[0].props.dimColor || ['subtle', 'inactive'].includes(notes[0].props.color));
 
   // a failure the rerun put right is history; the count leaves it out
   done([failed('node verify.mjs'), passed('node verify.mjs'), passed('make check')], ['Graylog not queried']);
-  ({ yellow, notes } = await receipt());
-  assert.deepEqual(yellow, []);
+  ({ warnings, notes } = await receipt());
+  assert.deepEqual(warnings, []);
   assert.deepEqual(notes.map((n) => n.text), ['Подтверждено 2 из 2 · Codex не проверял: Graylog not queried']);
 
   // a failure nothing put right, and a claim the log does not back, do draw attention
   done([failed('node verify.mjs'), { command: 'npm test', outcome: 'passed', note: '', confirmation: 'unconfirmed' }, passed('make check')], []);
-  ({ yellow, notes } = await receipt());
-  assert.deepEqual(yellow, ['упало: node verify.mjs (exit 1) — broke; не подтверждено: npm test']);
+  ({ warnings, notes } = await receipt());
+  assert.deepEqual(warnings, ['упало: node verify.mjs (exit 1) — broke; не подтверждено: npm test']);
   assert.deepEqual(notes.map((n) => n.text), ['Подтверждено 1 из 3']);
 });
 
@@ -1940,7 +2308,6 @@ for (const language of ['auto', 'en', 'ru', 'zh']) {
     const footerText = (await footer(engine)).join('\n');
     assert.match(footerText, expected.footer);
     await engine.press(await engine.render('Pane'), 'pick-codex-C1');
-    await engine.press(await engine.render('Pane'), 'send-decisions');
     const submitted = engine.submitted.at(-1);
     assert.ok(submitted.startsWith(`agent-duet ${sid}:`), submitted);
     assert.match(submitted, expected.decisions);
@@ -1948,7 +2315,7 @@ for (const language of ['auto', 'en', 'ru', 'zh']) {
     // Build reverses the roles: siding with Claude keeps the issue open with an owner ruling;
     // siding with Codex withdraws it. The structured flag stays stable in every language.
     write({
-      kind: 'build', subject: { repo, worktree: repo, branch: 'agent-duet/localized' },
+      kind: 'build', round: 2, subject: { repo, worktree: repo, branch: 'agent-duet/localized' },
       phase: 'escalated', decision: { action: 'escalate', reason: 'Owner decision needed', issues: ['C1', 'C2'] },
     });
     await engine.tick();

@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderChildren, TextProps } from 'claude-code'
+import type { ElementTable, EngineInterface, Register, RenderChildren, ThemeKey } from 'claude-code'
 
 import { en } from './locales/en.ts'
 import type { Locale } from './locales/en.ts'
@@ -7,7 +7,7 @@ import { ru } from './locales/ru.ts'
 import { zh } from './locales/zh.ts'
 import { gitWrites, lexicalPath } from './shell.ts'
 
-import type { DuetChoice, DuetDiag, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRound, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRound, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (Codex's live event stream).
@@ -29,10 +29,9 @@ const CUE_ORDER: Cue[] = ['decision', 'done', 'error']
 const APP_SFX = '/Applications/Claude.app/Contents/Resources/ion-dist/audio/voice/sfx'
 const APP_SOUND: Record<Cue, string> = { decision: 'tool_approval_needed.mp3', done: 'enter_voice_mode.mp3', error: 'disconnected.mp3' }
 const SEVERITY_RANK: Record<string, number> = { critical: 3, high: 2, medium: 1, low: 0 }
-const SEVERITY_COLOR: Record<string, string> = { critical: 'red', high: 'red', medium: 'yellow', low: 'gray' }
-// Four letters at most, so the id and severity of every row fit one fixed column and the titles line up.
-const SEVERITY_SHORT: Record<string, string> = { critical: 'crit', high: 'high', medium: 'med', low: 'low' }
-const BADGE_CELLS = 11 // "● C10 crit" and a space
+const SEVERITY_COLOR: Record<string, ThemeKey> = { critical: 'error', high: 'error', medium: 'warning', low: 'inactive' }
+const severityColor = (severity: string) => SEVERITY_COLOR[severity] ?? 'inactive'
+const severityLabel = (severity: string) => (locale.severityNames as Record<string, string>)[severity] ?? severity
 // The engine reloads the module when the language setting changes.
 let locale: Locale = en
 const engineName = (view?: { engine?: string } | null) => view?.engine === 'agy' ? 'agy' : 'Codex'
@@ -53,6 +52,7 @@ const listAtom = atom({ plugin: 'agent-duet', key: 'list' } as const, [])
 const focusAtom = atom({ plugin: 'agent-duet', key: 'focus' } as const, '')
 const prefsAtom = atom({ plugin: 'agent-duet', key: 'prefs' } as const, DEFAULT_PREFS)
 const choicesAtom = atom({ plugin: 'agent-duet', key: 'choices' } as const, {})
+const escalationsAtom = atom({ plugin: 'agent-duet', key: 'escalations' } as const, {})
 const expandedAtom = atom({ plugin: 'agent-duet', key: 'expanded' } as const, {})
 const diagAtom = atom({ plugin: 'agent-duet', key: 'diag' } as const, { root: '', error: '' })
 
@@ -248,9 +248,9 @@ function digestEvents(text: string): Omit<Digest, 'fileAt'> {
           : `MCP ${item.server || '?'} · ${item.tool || '?'}`
         running.set(item.id, what)
         activity.push(what)
-        if (item.type === 'command_execution') commands += 1
       } else if (isDone) {
         running.delete(item.id)
+        if (item.type === 'command_execution') commands += 1
       }
     } else if (item.type === 'web_search' && isStart) {
       activity.push(locale.searchesWeb(clip(oneLine(item.query), 40)))
@@ -365,7 +365,7 @@ async function digestOf($: EngineInterface, root: string, s: { id: string; st: a
   } else {
     const end = (await $.process.run(['tail', '-c', String(STREAM_TAIL), file])).stdout
     const head = (await $.process.run(['head', '-n', '1', file])).stdout
-    const counted = (await $.process.run(['grep', '-c', '"type":"item.started","item":{"id":"[^"]*","type":"command_execution"', file])).stdout
+    const counted = (await $.process.run(['grep', '-c', '"type":"item.completed","item":{"id":"[^"]*","type":"command_execution"', file])).stdout
     const recent = digestEvents(end.slice(end.indexOf('\n') + 1)) // the first line is cut
     const before = known?.digest
     digest = {
@@ -612,6 +612,7 @@ async function readSession($: EngineInterface) {
     mySessionId ||= await $.session.id().catch(() => '')
     const now = await $.clock.now()
     const { seen, error } = await scanSessions($, root)
+    await syncEscalations($, seen)
     guarded = await Promise.all(seen
       .filter((s) => (s.st.kind === 'code' || s.st.kind === 'build') && isRunning(s.st, now))
       .map(async (s) => ({ id: s.id, cwd: s.st.cwd, root: await canonical($, s.st.cwd), phase: s.st.phase, engine: s.st.engine })))
@@ -905,33 +906,90 @@ async function dismissSession($: EngineInterface, view: DuetView) {
   }
 }
 
-const pick = ($: EngineInterface, key: string, side: DuetChoice) =>
-  update($, choicesAtom, (all: Record<string, DuetChoice> | undefined) => ({ ...all, [key]: side }))
+// Follow every owned escalation, including tasks outside the visible list. Switching focus or
+// reloading the pane keeps its rulings; a new round or a return from another phase starts fresh.
+async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
+  const active = seen.filter(({ st }) => isMine(st) && st.phase === 'escalated' && st.decision?.issues?.length)
+  const previous = await read($, escalationsAtom)
+  if (Object.keys(previous).length === active.length && active.every(({ id, st }) => previous[id]?.round === (st.round ?? 0))) return
 
-async function sendDecisions($: EngineInterface, sessionId: string, kind: string, issues: DuetIssue[], engine: string) {
-  let picked: Record<string, DuetChoice> = {}
-  await update($, choicesAtom, (all: Record<string, DuetChoice> | undefined) => {
-    picked = all ?? {}
-    return Object.fromEntries(Object.entries(picked).filter(([key]) => !key.startsWith(`${sessionId}:`)))
-  })
-  const lines = issues.flatMap((issue) => {
-    const side = picked[`${sessionId}:${issue.id}`]
-    // In a build Claude is the reviewer: siding with Codex withdraws the issue, siding with Claude makes Codex fix it.
-    if (kind === 'build') {
-      if (side === 'codex') return [locale.buildChooseCodex(issue.id, engine)]
-      if (side === 'claude') return [locale.buildChooseClaude(issue.id)]
-      return []
+  const legacy = await read($, choicesAtom)
+  const imported = new Set<string>()
+  const entries = active.map(({ id, st }) => {
+    const picked: Record<string, DuetChoice> = {}
+    for (const issueId of st.decision.issues) {
+      const key = `${id}:${issueId}`
+      if (legacy[key]) {
+        picked[issueId] = legacy[key]
+        imported.add(key)
+      }
     }
-    if (side === 'codex') return [locale.reviewChooseCodex(issue.id, engine)]
-    if (side === 'claude') return [locale.reviewChooseClaude(issue.id)]
-    return []
+    return [id, { round: st.round ?? 0, openedAt: st.updatedAt, picked, sent: {} }] as const
   })
-  if (!lines.length) {
-    $.ui.toast(locale.chooseFirst)
-    return
+  await update($, escalationsAtom, (all) => Object.fromEntries(entries.map(([id, fresh]) => {
+    const current = all[id]
+    return [id, current && current.round === fresh.round ? current : fresh]
+  })))
+  if (imported.size) {
+    await update($, choicesAtom, (all) => Object.fromEntries(Object.entries(all).filter(([key]) => !imported.has(key))))
   }
-  await $.prompt.submit({ text: locale.decisionsMessage(sessionId, lines.join('\n')) })
-  $.ui.toast(locale.decisionsSent)
+}
+
+function sameEscalation(current: DuetEscalation | undefined, shown: DuetEscalation) {
+  return current?.round === shown.round && current.openedAt === shown.openedAt
+}
+
+function changeEscalation($: EngineInterface, id: string, shown: DuetEscalation, change: (current: DuetEscalation) => DuetEscalation) {
+  return update($, escalationsAtom, (all) => {
+    const current = all[id]
+    return current && sameEscalation(current, shown) ? { ...all, [id]: change(current) } : all
+  })
+}
+
+const sendingDecisions = new Set<string>()
+
+async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEscalation, issues: DuetIssue[], singleChoice?: DuetChoice) {
+  if (sendingDecisions.has(view.id)) return
+  sendingDecisions.add(view.id)
+  try {
+    // A click can arrive from an old drawing between polls. Check the owner and displayed ledger
+    // revision before delivering its message, and consult the current receipts even for a hotkey.
+    const raw = await $.fs.read(`${cache.root}/${view.id}/state.json`)
+    const ledger = JSON.parse(String(raw))
+    if (ledger.id !== view.id || !isMine(ledger) || ledger.phase !== 'escalated' || (ledger.round ?? 0) !== view.round
+      || ledger.updatedAt !== view.updatedAt) return
+    const current = (await read($, escalationsAtom))[view.id]
+    if (!current || !sameEscalation(current, shown)) return
+    const remaining = issues.filter((issue) => !current.sent[issue.id])
+    if (!remaining.length) return
+    const sent: Record<string, DuetChoice> = {}
+    const lines: string[] = []
+    for (const issue of remaining) {
+      const side = singleChoice ?? current.picked[issue.id]
+      if (!side) continue
+      sent[issue.id] = side
+      // In a build Claude reviews: siding with the delegate withdraws the issue.
+      if (view.kind === 'build') {
+        lines.push(side === 'codex' ? locale.buildChooseCodex(issue.id, engineName(view)) : locale.buildChooseClaude(issue.id))
+      } else {
+        lines.push(side === 'codex' ? locale.reviewChooseCodex(issue.id, engineName(view)) : locale.reviewChooseClaude(issue.id))
+      }
+    }
+    if (!lines.length) {
+      $.ui.toast(locale.chooseFirst)
+      return
+    }
+    const result = await $.prompt.submit({ text: locale.decisionsMessage(view.id, lines.join('\n')) })
+    if (result.drop !== undefined) return
+    await changeEscalation($, view.id, shown, (latest) => ({
+      ...latest,
+      picked: Object.fromEntries(Object.entries(latest.picked).filter(([id]) => !sent[id])),
+      sent: { ...latest.sent, ...sent },
+    }))
+    $.ui.toast(locale.decisionsSent)
+  } finally {
+    sendingDecisions.delete(view.id)
+  }
 }
 
 async function resolveExisting($: EngineInterface, path: string) {
@@ -1002,6 +1060,358 @@ async function holdReason($: EngineInterface, e: StopFacts) {
   return locale.holdOne(view.id, step, after)
 }
 
+type PaneKit = Pick<ElementTable, 'Box' | 'Button' | 'Markdown' | 'Text'> & Partial<Pick<ElementTable, 'Progress'>>
+type ToggleFold = (key: string, fallback?: boolean) => () => void
+
+function chip({ Text }: PaneKit, text: string, color: ThemeKey, key?: string) {
+  return <Text key={key} size="caption" weight="semibold" backgroundColor={color} color="inverseText" maxLines={1}>{` ${text} `}</Text>
+}
+
+function card({ Box }: PaneKit, key: string, borderColor: ThemeKey, content: RenderChildren) {
+  return (
+    <Box key={key} flexDirection="column" borderStyle="round" borderColor={borderColor} paddingX="sm" paddingY="sm" gap="sm">
+      {content}
+    </Box>
+  )
+}
+
+const paneTitle = (view: DuetView) => (locale.paneTitles as Record<string, string>)[view.kind] ?? TITLE
+
+function escalationFor(view: DuetView | null, all: Record<string, DuetEscalation>) {
+  if (view?.isMine && view.phase === 'escalated' && all[view.id]?.round === view.round) return all[view.id]
+}
+
+const unanswered = (view: DuetView, escalation?: DuetEscalation) =>
+  (view.decision?.issues ?? []).filter((id) => !escalation?.sent[id])
+
+function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string; tone: ThemeKey } {
+  if (view.isProcessGone || view.phase === 'codex-failed') return { text: locale.chipFailed, tone: 'error' }
+  switch (view.phase) {
+    case 'awaiting-codex': return { text: locale.chipRunning(clock(view.elapsedMs)), tone: 'suggestion' }
+    case 'queued': return { text: locale.chipQueued(view.queuedAhead), tone: 'inactive' }
+    case 'awaiting-author':
+    case 'awaiting-review': return { text: locale.chipClaudeTurn, tone: 'suggestion' }
+    case 'escalated': return escalation && !unanswered(view, escalation).length
+      ? { text: locale.sentStatus, tone: 'success' } : { text: locale.chipDecision, tone: 'warning' }
+    case 'done': return { text: locale.chipDone, tone: 'success' }
+    case 'finished': return { text: locale.chipFinished, tone: 'success' }
+    case 'discarded': return { text: locale.chipDiscarded, tone: 'inactive' }
+    case 'starting': return { text: locale.chipStarting, tone: 'suggestion' }
+    default: return { text: phaseLabel(view.phase, engineName(view)), tone: 'inactive' }
+  }
+}
+
+function paneSubject(view: DuetView) {
+  // A plan supplied on stdin and an automatically named build branch live under the session id.
+  if (view.kind === 'build' && view.label === view.id) return tail(view.project)
+  return view.subject.replaceAll(`${view.id}/plan.md`, 'plan.md') || tail(view.project)
+}
+
+function paneHeader($: EngineInterface, kit: PaneKit, view: DuetView, escalation?: DuetEscalation) {
+  const { Box, Button, Text } = kit
+  const status = paneStatus(view, escalation)
+  const engine = engineName(view)
+  const model = modelTag(view.codexModel, engine)
+  const pending = view.isQueued || view.phase === 'codex-failed' || view.phase === 'starting'
+  const round = view.runningRound ?? (pending ? view.round + 1 : view.round)
+  const caption = [paneSubject(view), [engine, model].filter(Boolean).join(' '), locale.roundOf(round, view.maxRounds)]
+  if (view.isQueued) caption.push(clock(view.elapsedMs))
+  return (
+    <Box flexDirection="column">
+      <Box gap="sm" flexWrap="wrap" alignItems="center">
+        <Text size="heading" weight="semibold" wrap="wrap">{paneTitle(view)}</Text>
+        {chip(kit, status.text, status.tone, 'status')}
+        {(view.runningRound || view.isQueued) && view.isMine && view.pid > 0 && !view.isProcessGone
+          ? <Button key="stop" label={locale.stopButton} onPress={() => { void stopRound($, view).then((text) => $.ui.toast(text)) }} />
+          : null}
+        {view.canDismiss ? <Button key="dismiss" label={locale.dismissButton} onPress={() => { void dismissSession($, view) }} /> : null}
+      </Box>
+      <Text size="caption" color="subtle" wrap="wrap">{caption.join(' · ')}</Text>
+      {view.isMine ? null : <Text color="warning" wrap="wrap">{locale.otherSession}</Text>}
+    </Box>
+  )
+}
+
+function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?: DuetEscalation) {
+  const { Box, Text } = kit
+  if (!view) return <Box width={width} flexDirection="column"><Text>{TITLE}</Text><Text maxLines={1}>{locale.noSessions}</Text></Box>
+  const status = paneStatus(view, escalation)
+  let detail = paneSubject(view)
+  if (view.isProcessGone) detail = locale.phaseGone
+  else if (view.phase === 'codex-failed') detail = view.failure || locale.retryHint
+  else if (view.phase === 'escalated') {
+    const remaining = unanswered(view, escalation)
+    if (!view.isMine) detail = locale.otherSession
+    else if (!escalation || remaining.length) detail = locale.widgetDecision(remaining.join(', '))
+    else detail = (view.decision?.issues ?? []).map((id) => `${id} · ${escalation.sent[id] === 'codex' ? engineName(view) : 'Claude'}`).join(', ')
+  } else if (view.runningRound) detail = nowText(view)
+  else if (view.isQueued) detail = `${clock(view.elapsedMs)} · ${detail}`
+  else if (CLAUDE_PHASES.includes(view.phase)) {
+    const open = view.issues.filter((issue) => issue.status === 'open' && !issue.parked)
+    detail = [locale.roundOf(view.round, view.maxRounds), open.length && locale.openIssues(open.length)].filter(Boolean).join(' · ')
+  } else if (view.phase === 'done') {
+    if (view.kind === 'audit') detail = view.result || locale.findings(view.findings.length)
+    else if (view.verification) detail = locale.verificationStatus(locale.verificationLabels[view.verification.label])
+  }
+  return (
+    <Box width={width} flexDirection="column">
+      <Box gap="sm" alignItems="center">
+        <Box flexShrink={1} minWidth={0}><Text size="heading" weight="semibold" maxLines={1}>{paneTitle(view)}</Text></Box>
+        {chip(kit, status.text, status.tone, 'status')}
+      </Box>
+      <Text maxLines={1} wrap="truncate-end">{detail}</Text>
+    </Box>
+  )
+}
+
+// Use the same buttons and owner messages in the plain fallback. Only the rich view needs styling and hotkeys.
+function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalation?: DuetEscalation, plain = false) {
+  const { Box, Button, Text } = kit
+  const issues = (view.decision?.issues ?? []).flatMap((id) => view.issues.find((issue) => issue.id === id) ?? [])
+  if (!issues.length) {
+    const notes = (
+      <Box flexDirection="column">
+        {(view.requestChecks ?? []).map((check) => (
+          <Text key={check.who} wrap="wrap">{locale.requestCheck(check.who, check.status, check.notes)}</Text>
+        ))}
+        <Text wrap="wrap">{locale.requestGuidance}</Text>
+      </Box>
+    )
+    return plain ? notes : card(kit, 'request-check', 'warning', notes)
+  }
+  const engine = engineName(view)
+  const single = issues.length === 1
+  const remaining = issues.filter((issue) => !escalation?.sent[issue.id])
+  const picked = remaining.filter((issue) => escalation?.picked[issue.id]).length
+  const choiceButton = (issue: DuetIssue, side: DuetChoice, shown: DuetEscalation) => {
+    const selected = !single && shown.picked[issue.id] === side
+    const label = side === 'codex' ? locale.chooseCodex(selected, engine) : locale.chooseClaude(selected)
+    const onPress = () => single ? sendDecisions($, view, shown, [issue], side)
+      : changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
+        : { ...current, picked: { ...current.picked, [issue.id]: side } })
+    const buttonKey = `pick-${side}-${issue.id}`
+    if (plain) return <Button key={buttonKey} label={label} onPress={onPress} />
+    return (
+      <Button key={buttonKey} label={label} onPress={onPress} variant={selected ? 'primary' : 'secondary'}
+        hotkey={single ? (side === 'codex' ? '1' : '2') : undefined} />
+    )
+  }
+  const send = () => escalation && sendDecisions($, view, escalation, remaining)
+  const label = locale.sendDecisions(picked, remaining.length)
+  return (
+    <Box flexDirection="column" gap={plain ? 0 : 'sm'}>
+      {issues.map((issue) => {
+        const side = escalation?.sent[issue.id]
+        const choicesRow = side ? <Text wrap="wrap">{locale.sentRuling(side === 'codex' ? engine : 'Claude')}</Text>
+          : escalation ? <Box flexWrap="wrap" gap={1}>{choiceButton(issue, 'codex', escalation)}{choiceButton(issue, 'claude', escalation)}</Box>
+          : null
+        const heading = `${issue.id} · ${severityLabel(issue.severity)}`
+        const delegate = view.kind === 'build' ? issue.authorNote : issue.codexReply
+        const claude = view.kind === 'build' ? issue.codexReply : issue.authorNote
+        const key = `esc-${issue.id}`
+        if (plain) return (
+          <Box key={key} flexDirection="column">
+            <Text>{`${heading} · ${issue.title}`}</Text>
+            <Text>{`${engine}: ${delegate || '—'}`}</Text>
+            <Text>{`Claude: ${claude || '—'}`}</Text>
+            {choicesRow}
+          </Box>
+        )
+        return card(kit, key, 'warning', [
+          <Box gap="sm" flexWrap="wrap" alignItems="center">
+            {chip(kit, heading, severityColor(issue.severity))}
+            {issue.disputes ? <Text size="caption" color="subtle">{locale.disputedTimes(issue.disputes)}</Text> : null}
+          </Box>,
+          <Text weight="semibold" wrap="wrap">{issue.title}</Text>,
+          <Box flexDirection="column">
+            <Text weight="semibold" color="suggestion">{engine}</Text>
+            <Text wrap="wrap">{delegate || '—'}</Text>
+          </Box>,
+          <Box flexDirection="column">
+            <Text weight="semibold" color="claude">Claude</Text>
+            <Text wrap="wrap">{claude || '—'}</Text>
+          </Box>,
+          choicesRow,
+        ])
+      })}
+      {escalation && !single && remaining.length > 0 ? (
+        plain ? <Button key="send-decisions" label={label} onPress={send} />
+          : <Button key="send-decisions" variant="primary" label={label} onPress={send} />
+      ) : null}
+    </Box>
+  )
+}
+
+function turnActivity({ Box, Markdown, Text }: PaneKit, view: DuetView) {
+  return [
+    view.narration ? <Markdown text={clip(`${engineName(view)}${wordsAge(view)}: ${view.narration}`, NARRATION_MAX)} /> : null,
+    view.plan.length ? (
+      <Box flexDirection="column">
+        {view.plan.map((step, n) => (
+          <Box key={`plan-${n}`} gap="sm">
+            <Text color={step.done ? 'success' : 'subtle'}>{step.done ? '☑' : '☐'}</Text>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}><Text dimColor={step.done} wrap="wrap">{step.text}</Text></Box>
+          </Box>
+        ))}
+      </Box>
+    ) : null,
+    view.activity.length ? (
+      <Box flexDirection="column">
+        {view.activity.map((what, n) => <Box key={`act-${n}`}><Text dimColor wrap="wrap">{`  · ${what}`}</Text></Box>)}
+      </Box>
+    ) : null,
+    view.commands ? <Text size="caption" color="subtle">{locale.commandsCompleted(view.commands)}</Text> : null,
+  ]
+}
+
+function nowBlock(kit: PaneKit, view: DuetView) {
+  const { Progress, Text } = kit
+  const now = locale.now(nowText(view))
+  return card(kit, 'now', 'subtle', [
+    Progress ? <Progress label={now} color="suggestion" /> : <Text wrap="wrap">{now}</Text>,
+    ...turnActivity(kit, view),
+  ])
+}
+
+function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold) {
+  const { Box, Button, Progress, Text } = kit
+  const badge = (id: string, severity: string, mark: string, color: ThemeKey) => (
+    <Box gap="xs" alignItems="center" flexShrink={0}>
+      <Text color={color}>{mark}</Text>
+      <Text mono>{id}</Text>
+      {chip(kit, severityLabel(severity), severityColor(severity))}
+    </Box>
+  )
+
+  if (view.kind === 'audit') {
+    if (view.phase !== 'done') return null
+    return (
+      <Box flexDirection="column" gap="sm">
+        {view.result ? <Text wrap="wrap">{locale.result(view.result)}</Text> : null}
+        {view.findings.length > 0 ? <Text size="heading" weight="semibold">{locale.findings(view.findings.length)}</Text> : null}
+        {view.findings.map((finding) => (
+          <Box key={`finding-${finding.id}`} gap="sm" alignItems="flex-start">
+            {badge(finding.id, finding.severity, '●', 'suggestion')}
+            <Box flexDirection="column" flexShrink={1} flexGrow={1} minWidth={0}>
+              <Text wrap="wrap">{finding.title}</Text>
+              {finding.location ? <Text size="caption" color="subtle" mono wrap="wrap">{finding.location}</Text> : null}
+            </Box>
+          </Box>
+        ))}
+        <Text size="caption" color="subtle" wrap="wrap">{locale.reportHint}</Text>
+      </Box>
+    )
+  }
+
+  if (!view.issues.length) return null
+  const open = view.issues.filter((issue) => issue.status === 'open' && !issue.parked)
+  const parked = view.issues.filter((issue) => issue.status === 'open' && issue.parked)
+  const closed = view.issues.filter((issue) => issue.status !== 'open')
+  const closedKey = `${view.id}:closed`
+  const allClosed = closed.length === view.issues.length
+  const showClosed = expanded[closedKey] ?? allClosed
+  const fraction = locale.closedFraction(closed.length, view.issues.length)
+
+  const issueRow = (issue: DuetIssue) => {
+    const key = `${view.id}:${issue.id}`
+    const shown = expanded[key] ?? false
+    const isClosed = issue.status !== 'open'
+    const color = issue.status === 'resolved' ? 'success' : isClosed ? 'inactive' : issue.parked ? 'warning' : 'suggestion'
+    const quote = isClosed ? '' : issue.quoteCheck?.mark === 'MISSING' ? locale.quoteMissing
+      : issue.quoteCheck?.mark.startsWith('other_file:') ? locale.quoteOtherFile : ''
+    const answer = issue.lastAction ? ` (${actionLabel(issue.lastAction)})` : ''
+    const said = [
+      issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
+      issue.lastAction || issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote || '—'}` : '',
+      [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
+        .filter(Boolean).join(' · '),
+    ].filter(Boolean)
+    return (
+      <Box key={`issue-${issue.id}`} flexDirection="column">
+        <Box gap="sm" alignItems="flex-start">
+          <Button key={`fold-${key}`} label={shown ? '▾' : '▸'} plain dimColor onPress={toggle(key)} />
+          {badge(issue.id, issue.severity, statusMark(issue), color)}
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            <Text dimColor={isClosed} wrap="wrap">
+              {`${issue.title}${quote ? ` · ${quote}` : ''}${issue.disputes ? ` ⚔×${issue.disputes}` : ''}`}
+            </Text>
+          </Box>
+        </Box>
+        {shown && said.length > 0 ? (
+          <Box flexDirection="column" paddingLeft="md" gap="xs">
+            {said.map((text, n) => (
+              <Box key={`said-${issue.id}-${n}`}>
+                <Text color="subtle" wrap="wrap">{text}</Text>
+              </Box>
+            ))}
+          </Box>
+        ) : null}
+      </Box>
+    )
+  }
+
+  return (
+    <Box key="issues" flexDirection="column" gap="sm">
+      <Box gap="sm" alignItems="center" flexWrap="wrap">
+        <Text size="heading" weight="semibold">{locale.issuesHeading}</Text>
+        {parked.length > 0 ? <Text size="caption" color="subtle" wrap="wrap">{locale.parkedIssues(parked.length)}</Text> : null}
+      </Box>
+      {Progress
+        ? <Progress label={locale.closedLabel} value={closed.length} max={view.issues.length} valueText={fraction} color="success" />
+        : <Text size="caption" color="subtle" wrap="wrap">{`${progress(closed.length, view.issues.length)} ${locale.closedLabel} · ${fraction}`}</Text>}
+      {[...open, ...parked].map(issueRow)}
+      {closed.length > 0 ? (
+        <Button key="fold-closed" label={locale.closedIssues(showClosed, closed.length)} plain dimColor onPress={toggle(closedKey, allClosed)} />
+      ) : null}
+      {showClosed ? closed.map(issueRow) : null}
+    </Box>
+  )
+}
+
+async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, prefs: DuetPrefs, expanded: Record<string, boolean>, toggle: ToggleFold, root: string) {
+  const { Box, Button, Text } = kit
+  const key = `${view.id}:details`
+  const shown = expanded[key] ?? false
+  const elapsed = clock(view.rounds.reduce((sum, round) => sum + round.seconds, 0) * 1000)
+  const score = view.score
+  const showScore = view.kind !== 'audit' && prefs.score && Object.values(score).some((n) => n > 0)
+  const report = `${root}/${view.id}/report.md`
+  const hasReport = shown && root && (await $.fs.stat(report).catch(() => null))?.kind === 'file'
+  const counts = view.rounds.map((r) => r.open)
+  return (
+    <Box flexDirection="column" gap="sm">
+      <Button key="details" label={locale.details(shown, view.rounds.length, elapsed)} plain dimColor onPress={toggle(key)} />
+      {shown ? (
+        <Box flexDirection="column" gap="sm" paddingLeft="sm">
+          <Text size="caption" mono wrap="wrap">{locale.sessionId(view.id)}</Text>
+          {view.subject && paneSubject(view) !== view.subject ? <Text size="caption" wrap="wrap">{view.subject}</Text> : null}
+          <Text size="caption" wrap="wrap">{locale.model(modelText(view.codexModel, engineName(view)))}</Text>
+          {view.isProcessGone && view.runningRound ? turnActivity(kit, view) : null}
+          {view.decision ? <Text wrap="wrap">{locale.decision(view.decision.action, view.decision.reason)}</Text> : null}
+          {hasReport ? <Text size="caption" color="subtle" mono wrap="wrap">{locale.reportPath(report)}</Text> : null}
+          {showScore ? (
+            <Box flexDirection="column" gap="xs">
+              <Text weight="semibold">{locale.scoreHeading}</Text>
+              <Text wrap="wrap">{locale.authorScore(view.roles.author, score.fixed, score.disputed, score.parked)}</Text>
+              <Text wrap="wrap">{locale.reviewerScore(view.roles.reviewer, score.conceded, score.ownerDecided)}</Text>
+            </Box>
+          ) : null}
+          {view.kind !== 'audit' && counts.length > 0 ? (
+            <Text size="caption" color="subtle" wrap="wrap">{locale.openByRound(sparkline(counts), counts.join(' → '))}</Text>
+          ) : null}
+          {view.rounds.map((round) => (
+            <Box key={`round-${round.n}`}>
+              <Text size="caption" color="subtle" wrap="wrap">
+                {locale.roundSummary(round.n, clock(round.seconds * 1000), round.verdict, view.kind === 'audit' ? null : round.open, round.tokens ? tokens(round.tokens) : '')}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
 function footerLabel(view: DuetView) {
   if (view.isQueued) return view.isProcessGone ? 'Duet ⚠️ retry' : locale.footerQueued(view.queuedAhead)
   if (view.runningRound) return view.isProcessGone ? 'Duet ⚠️ retry' : `Duet r${view.runningRound} ⏳ ${clock(view.elapsedMs)}`
@@ -1021,12 +1431,16 @@ function footerSummary(active: DuetView[]) {
 const escalationDetail = (v: DuetView) => v.decision?.issues.join(', ') || v.decision?.reason || ''
 
 // One line per task for the pane's list: what it is, where it stands, how long, on what model.
-function taskLine(v: DuetView) {
+function taskLine(v: DuetView, escalation?: DuetEscalation) {
   const model = modelTag(v.codexModel, engineName(v))
   if (v.isProcessGone) return locale.taskGone(v.label)
   if (v.isQueued) return locale.taskQueued(v.label, v.queuedAhead, clock(v.elapsedMs))
   if (v.runningRound) return locale.taskRunning(v.label, v.runningRound, v.maxRounds, clock(v.elapsedMs), model)
-  if (v.phase === 'escalated') return locale.taskEscalated(v.label, escalationDetail(v))
+  if (v.phase === 'escalated') {
+    const remaining = unanswered(v, escalation)
+    if (escalation && !remaining.length) return `${v.label} · ${locale.sentStatus}`
+    return locale.taskEscalated(v.label, remaining.join(', '))
+  }
   if (v.kind === 'audit' && v.phase === 'done') return locale.taskAuditDone(v.label, v.findings.length)
   return locale.taskOther(phaseWithVerification(v), v.label, v.round, v.maxRounds)
 }
@@ -1204,7 +1618,7 @@ export const register: Register = (on, options) => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const width = Math.max(20, (e.props.bodyColumns ?? e.viewport?.columns ?? 80) - 10)
     let line = locale.bandAuthor(view.round, view.maxRounds, view.issues.filter((i) => i.status === 'open' && !i.parked).length)
-    let color = 'cyan'
+    let color: ThemeKey = 'suggestion'
     if (view.isQueued) {
       line = view.isProcessGone
         ? locale.bandQueueGone
@@ -1217,13 +1631,13 @@ export const register: Register = (on, options) => {
       line = locale.bandReview(view.round, view.maxRounds, engineName(view))
     } else if (view.phase === 'escalated') {
       line = locale.bandEscalated(escalationDetail(view))
-      color = 'yellow'
+      color = 'warning'
     } else if (view.phase === 'codex-failed') {
       line = locale.bandFailed(view.failure)
-      color = 'red'
+      color = 'error'
     } else if (view.phase === 'done') {
       line = `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
-      color = 'green'
+      color = 'success'
     }
     // the others go into a count; the pane lists them
     const others = ((await read($, listAtom)) ?? []).filter((v: DuetView) => v.isActive && v.id !== view.id).length
@@ -1260,285 +1674,132 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Markdown, Text } = $.ui.resolve(e)
-    // Several tasks: a list on top, and below the details of the one picked there (the default otherwise).
-    const list: DuetView[] = (await read($, listAtom)) ?? []
+    const kit = $.ui.resolve(e)
+    const { Box, Button, Text } = kit
+    const list = (await read($, listAtom)) ?? []
     const view = await focusedView($, list)
-    const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
-    const choices: Record<string, DuetChoice> = (await read($, choicesAtom)) ?? {}
-    const expanded: Record<string, boolean> = (await read($, expandedAtom)) ?? {}
+    const escalations = await read($, escalationsAtom)
+    const width = Math.max(1, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
+    if (e.props.placement === 'widget') {
+      const task = view || list[0] || null
+      return glance(kit, task, width, escalationFor(task, escalations))
+    }
+
+    const prefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
+    const expanded = (await read($, expandedAtom)) ?? {}
     const diag: DuetDiag = (await read($, diagAtom)) ?? { root: '', error: '' }
-    // Only the task list's buttons are cut to the width (a label is one line); every other text wraps, since a
-    // docked pane is narrow and what Codex says, a path or an issue's title loses its point when cut.
-    const width = Math.max(30, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
-    // A part the person folds and unfolds; `fallback` is how it stands until they touch it.
-    const isOpen = (key: string, fallback = false) => expanded[key] ?? fallback
-    const toggle = (key: string, fallback = false) => () => {
-      void update($, expandedAtom, (all: Record<string, boolean> | undefined) => ({ ...all, [key]: !(all?.[key] ?? fallback) }))
+    const toggle: ToggleFold = (key, fallback = false) => () => {
+      void update($, expandedAtom, (all) => ({ ...all, [key]: !(all?.[key] ?? fallback) }))
     }
-    const fold = (key: string, shown: boolean) => (
-      <Button key={`fold-${key}`} label={shown ? '▾' : '▸'} plain dimColor onPress={toggle(key)} />
-    )
-    // A row whose text wraps under itself, beside a mark that keeps its column: a hanging indent.
-    const row = (key: string, mark: RenderChildren, text: string, props: TextProps = {}) => (
-      <Box key={key} gap={1}>
-        {mark}
-        <Box flexShrink={1} flexGrow={1}>
-          <Text wrap="wrap" {...props}>{text}</Text>
-        </Box>
-      </Box>
-    )
-    const switches = (
-      <Box flexWrap="wrap" gap={1}>
-        <Button key="pref-band" label={locale.prefBand(prefs.band)} onPress={() => { void setPref($, 'band') }} />
-        <Button key="pref-toasts" label={locale.prefToasts(prefs.toasts)} onPress={() => { void setPref($, 'toasts') }} />
-        <Button key="pref-score" label={locale.prefScore(prefs.score)} onPress={() => { void setPref($, 'score') }} />
-        <Button key="pref-sound" label={locale.prefSound(prefs.sound)} onPress={() => { void setPref($, 'sound') }} />
-        <Button key="sound-test" label={locale.soundsButton} plain onPress={() => { void playAll($) }} />
-      </Box>
-    )
-    const tasks = list.length > 1 || (list.length > 0 && !view) ? (
-      <Box flexDirection="column">
-        <Text weight="semibold" wrap="wrap">
-          {locale.taskCounts(list.filter((v) => v.runningRound).length, list.filter((v) => v.isQueued).length, list.length)}
-        </Text>
-        {list.map((v) => (
-          <Button
-            key={`task-${v.id}`}
-            label={clip(`${v.id === view?.id ? '▸' : ' '} ${taskLine(v)}`, width)}
-            plain
-            onPress={() => { void update($, focusAtom, () => v.id) }}
-          />
-        ))}
-      </Box>
-    ) : null
-    if (!view) {
-      return (
-        <Box flexDirection="column" gap={1}>
-          {tasks ?? <Text>{locale.noSessions}</Text>}
-          {tasks ? null : <Text dimColor wrap="wrap">{locale.lookingIn(diag.root || '…')}</Text>}
-          {diag.error ? <Text color="red" wrap="wrap">{locale.readError(diag.error)}</Text> : null}
-          <Text dimColor wrap="wrap">{locale.startHint}</Text>
-          {switches}
-        </Box>
-      )
-    }
-    // The switches are set once and rarely touched, so in a review they fold away under one line.
-    const settingsShown = isOpen('settings')
     const settings = (
       <Box flexDirection="column">
-        <Button
-          key="settings"
-          label={locale.settings(settingsShown, prefs.band, prefs.sound)}
-          plain
-          dimColor
-          onPress={toggle('settings')}
-        />
-        {settingsShown ? switches : null}
-      </Box>
-    )
-    const open = view.issues.filter((i) => i.status === 'open' && !i.parked)
-    const parked = view.issues.filter((i) => i.status === 'open' && i.parked)
-    const closedIssues = view.issues.filter((i) => i.status !== 'open')
-    const closed = closedIssues.length
-    const escalated = view.phase === 'escalated'
-      ? (view.decision?.issues ?? []).map((id) => view.issues.find((i) => i.id === id)).filter(Boolean) as DuetIssue[]
-      : []
-    const picked = escalated.filter((i) => choices[`${view.id}:${i.id}`]).length
-    const phaseColor = view.phase === 'escalated' ? 'yellow' : view.phase === 'codex-failed' ? 'red' : view.phase === 'done' ? 'green' : 'cyan'
-    const isWaiting = Boolean(view.runningRound || view.isQueued)
-    const phaseText = isWaiting && view.isProcessGone
-      ? locale.phaseGone
-      : view.isQueued
-        ? locale.phaseQueued(view.queuedAhead, clock(view.elapsedMs), engineName(view))
-        : `${view.runningRound && view.kind === 'build' ? locale.phaseBuild(engineName(view)) : view.runningRound && view.kind === 'audit' ? locale.phaseAudit(engineName(view)) : phaseWithVerification(view)}${view.runningRound ? ` · ${clock(view.elapsedMs)}` : ''}`
-
-    // The mark, id and severity in a column of one width, in the monospaced face so the titles line up.
-    const badge = (mark: string, id: string, severity: string, dim = false) => (
-      <Box width={BADGE_CELLS} flexShrink={0}>
-        <Text color={SEVERITY_COLOR[severity] ?? 'gray'} dimColor={dim} mono>
-          {`${mark} ${id.padEnd(3)} ${SEVERITY_SHORT[severity] ?? severity}`}
-        </Text>
-      </Box>
-    )
-    // One issue on a row, its title wrapping beside the badge; unfolded, what each side said about it.
-    const issueRow = (issue: DuetIssue) => {
-      const key = `${view.id}:${issue.id}`
-      const shown = isOpen(key)
-      const isDone = issue.status !== 'open'
-      const answer = issue.lastAction ? ` (${actionLabel(issue.lastAction)})` : ''
-      const quote = isDone ? '' : issue.quoteCheck?.mark === 'MISSING' ? locale.quoteMissing
-        : issue.quoteCheck?.mark.startsWith('other_file:') ? locale.quoteOtherFile : ''
-      const said = [
-        issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
-        issue.lastAction || issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote || '—'}` : '',
-        [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
-          .filter(Boolean).join(' · '),
-      ].filter(Boolean)
-      return (
-        <Box key={`issue-${issue.id}`} flexDirection="column">
-          <Box gap={1}>
-            {fold(key, shown)}
-            {badge(statusMark(issue), issue.id, issue.severity, isDone)}
-            <Box flexShrink={1} flexGrow={1}>
-              <Text dimColor={isDone} wrap="wrap">{`${issue.disputes ? `⚔×${issue.disputes} ` : ''}${issue.title}${quote ? ` · ${quote}` : ''}`}</Text>
-            </Box>
+        <Button key="settings" label={locale.settings(!!expanded.settings, prefs.band, prefs.sound)}
+          plain dimColor onPress={toggle('settings')} />
+        {expanded.settings ? (
+          <Box flexWrap="wrap" gap="sm">
+            <Button key="pref-band" label={locale.prefBand(prefs.band)} onPress={() => { void setPref($, 'band') }} />
+            <Button key="pref-toasts" label={locale.prefToasts(prefs.toasts)} onPress={() => { void setPref($, 'toasts') }} />
+            <Button key="pref-score" label={locale.prefScore(prefs.score)} onPress={() => { void setPref($, 'score') }} />
+            <Button key="pref-sound" label={locale.prefSound(prefs.sound)} onPress={() => { void setPref($, 'sound') }} />
+            <Button key="sound-test" label={locale.soundsButton} plain onPress={() => { void playAll($) }} />
           </Box>
-          {shown ? (
-            <Box flexDirection="column" paddingLeft={2}>
-              {said.map((text, n) => (
-                <Box key={`said-${issue.id}-${n}`}>
-                  <Text dimColor wrap="wrap">{text}</Text>
-                </Box>
-              ))}
-            </Box>
-          ) : null}
-        </Box>
-      )
-    }
-    // Closed issues fold away while any is still open: the board shows what is left to settle.
-    const closedKey = `${view.id}:closed`
-    const closedByDefault = open.length + parked.length === 0
-    const closedShown = isOpen(closedKey, closedByDefault)
-    const board = (
+        ) : null}
+      </Box>
+    )
+    const tasks = list.length > 1 || (list.length && !view) ? (
       <Box flexDirection="column">
-        <Text weight="semibold" wrap="wrap">{locale.issueCounts(open.length, parked.length, closed)}</Text>
-        {view.issues.length ? <Text dimColor>{`${progress(closed, view.issues.length)} ${closed}/${view.issues.length}`}</Text> : null}
-        {[...open, ...parked].map(issueRow)}
-        {closed ? (
-          <Button
-            key="fold-closed"
-            label={locale.closedIssues(closedShown, closed)}
-            plain
-            dimColor
-            onPress={toggle(closedKey, closedByDefault)}
-          />
-        ) : null}
-        {closedShown ? closedIssues.map(issueRow) : null}
+        <Text size="caption" color="subtle" wrap="wrap">
+          {locale.taskCounts(list.filter((v) => v.runningRound).length, list.filter((v) => v.isQueued).length, list.length)}
+        </Text>
+        {list.map((task) => {
+          const selected = task.id === view?.id
+          const escalation = escalationFor(task, escalations)
+          const label = clip(`${selected ? '▸' : ' '} ${taskLine(task, escalation)}`, width)
+          return (
+            <Button key={`task-${task.id}`} label={label} plain onPress={() => { void update($, focusAtom, () => task.id) }}>
+              <Text weight={selected ? 'semibold' : 'regular'} color={paneStatus(task, escalation).tone}>{label}</Text>
+            </Button>
+          )
+        })}
+      </Box>
+    ) : null
+    if (!view) return (
+      <Box width={width} flexDirection="column" gap="md">
+        {tasks ?? <Text size="heading" weight="semibold" wrap="wrap">{locale.noSessions}</Text>}
+        <Text wrap="wrap">{locale.emptyHint}</Text>
+        <Box flexDirection="column">
+          {['/agent-duet code', '/agent-duet plan', '/agent-duet audit'].map((cmd) => <Text key={cmd} mono>{cmd}</Text>)}
+        </Box>
+        <Text dimColor size="caption" wrap="wrap">{locale.lookingIn(diag.root || '…')}</Text>
+        {diag.error ? <Text color="error" wrap="wrap">{locale.readError(diag.error)}</Text> : null}
+        {settings}
       </Box>
     )
 
-    return (
-      <Box flexDirection="column" gap={1}>
-        {tasks}
-        <Box flexDirection="column">
-          <Text weight="semibold" wrap="wrap">{locale.paneHeading(view.kind, view.runningRound ?? view.round, view.maxRounds)}</Text>
-          <Text dimColor wrap="wrap">{`${view.id} · ${view.subject}`}</Text>
-          <Text dimColor wrap="wrap">{locale.model(modelText(view.codexModel, engineName(view)))}</Text>
-          {view.isMine ? null : (
-            <Text color="yellow" wrap="wrap">{locale.otherSession}</Text>
-          )}
-          <Box gap={1} flexWrap="wrap" alignItems="center">
-            <Text color={phaseColor} wrap="wrap">{phaseText}</Text>
-            {isWaiting && view.isMine && view.pid > 0 && !view.isProcessGone ? (
-              <Button key="stop" label={locale.stopButton} onPress={() => { void stopRound($, view).then((text) => $.ui.toast(text)) }} />
-            ) : null}
-            {view.canDismiss ? (
-              <Button key="dismiss" label={locale.dismissButton} onPress={() => { void dismissSession($, view) }} />
-            ) : null}
-          </Box>
-          {verificationDetails(view).filter((line) => !view.runningRound || line.isProblem).map(({ text, isProblem }, n) => (
-            isProblem
-              ? <Text key={`verification-${n}`} color="yellow" wrap="wrap">{text}</Text>
-              : <Text key={`verification-${n}`} dimColor wrap="wrap">{text}</Text>
-          ))}
-          {view.decision && !view.runningRound ? <Text dimColor wrap="wrap">{locale.decision(view.decision.action, view.decision.reason)}</Text> : null}
-          {view.failure ? <Text color="red" wrap="wrap">{view.failure}</Text> : null}
-          {view.readOnlyViolations.map((violation, n) => (
-            <Text key={`read-only-${n}`} color="yellow" wrap="wrap">
-              {locale.readOnlyViolation(violation.path, locale.readOnlyChanges[violation.change], engineName(view))}
-            </Text>
-          ))}
-          {diag.error ? <Text color="red" wrap="wrap">{locale.readErrorStale(diag.error)}</Text> : null}
+    const escalation = escalationFor(view, escalations)
+    const header = paneHeader($, kit, view, escalation)
+    const checks = verificationDetails(view)
+    const alerts = [
+      ...view.readOnlyViolations.map((violation, n) => (
+        <Text key={`read-only-${n}`} color="warning" wrap="wrap">
+          {locale.readOnlyViolation(violation.path, locale.readOnlyChanges[violation.change], engineName(view))}
+        </Text>
+      )),
+      ...checks.flatMap(({ text, isProblem }, n) => isProblem
+        ? [<Text key={`verification-${n}`} color="warning" wrap="wrap">{text}</Text>] : []),
+    ]
+    let headline: RenderChildren = header
+    if (view.phase === 'escalated') {
+      headline = [header,
+        <Box flexDirection="column" gap="sm">
+          {decisionBlock($, kit, view, escalation)}
+          {alerts}
         </Box>
-
-        {view.runningRound ? (
-          <Box flexDirection="column">
-            <Text wrap="wrap">{locale.now(nowText(view))}</Text>
-            {/* Codex writes markdown (`code`, lists, paragraphs): drawn as a reply is, it reads as Codex meant it */}
-            {view.narration ? <Markdown text={clip(`${engineName(view)}${wordsAge(view)}: ${view.narration}`, NARRATION_MAX)} dimColor /> : null}
-            {view.plan.map((step, n) => row(`plan-${n}`, <Text dimColor={step.done}>{step.done ? '☑' : '☐'}</Text>, step.text, { dimColor: step.done }))}
-            {/* a command is a glance at what Codex does: one line, cut by the surface at the pane's edge */}
-            {view.activity.map((what, n) => (
-              <Box key={`act-${n}`}>
-                <Text dimColor wrap="truncate-end">{`  · ${what}`}</Text>
-              </Box>
-            ))}
-            <Text dimColor>{locale.commandsCompleted(view.commands)}</Text>
-          </Box>
-        ) : null}
-
-        {view.phase === 'escalated' ? (
-          <Box flexDirection="column" gap={1}>
-            <Text weight="semibold" color="yellow">{locale.yourDecision}</Text>
-            {!escalated.length ? (view.requestChecks ?? []).map((check) => (
-              <Text key={check.who} wrap="wrap">{locale.requestCheck(check.who, check.status, check.notes)}</Text>
-            )) : null}
-            {escalated.map((issue) => {
-              const key = `${view.id}:${issue.id}`
-              const choice = choices[key]
-              return (
-                <Box key={`esc-${issue.id}`} flexDirection="column">
-                  <Text weight="semibold" wrap="wrap">{`${issue.id} [${issue.severity}] ${issue.title}`}</Text>
-                  <Text wrap="wrap">{`${view.roles.reviewer}: ${issue.codexReply || '—'}`}</Text>
-                  <Text wrap="wrap">{`${view.roles.author}: ${issue.authorNote || '—'}`}</Text>
-                  {view.isMine ? <Box gap={1} flexWrap="wrap">
-                    <Button
-                      key={`pick-codex-${issue.id}`}
-                      label={locale.chooseCodex(choice === 'codex', engineName(view))}
-                      variant={choice === 'codex' ? 'primary' : 'secondary'}
-                      onPress={() => { void pick($, key, 'codex') }}
-                    />
-                    <Button
-                      key={`pick-claude-${issue.id}`}
-                      label={locale.chooseClaude(choice === 'claude')}
-                      variant={choice === 'claude' ? 'primary' : 'secondary'}
-                      onPress={() => { void pick($, key, 'claude') }}
-                    />
-                  </Box> : null}
-                </Box>
-              )
-            })}
-            {/* A decision goes to the Claude session that drives the review, so only that one sends it. */}
-            {view.isMine && escalated.length > 0 ? (
-              <Button
-                key="send-decisions"
-                variant="primary"
-                label={locale.sendDecisions(picked, escalated.length)}
-                onPress={() => { void sendDecisions($, view.id, view.kind, escalated, engineName(view)) }}
-              />
-            ) : null}
-          </Box>
-        ) : null}
-
-        {view.kind === 'audit' ? (
-          view.phase === 'done' ? (
-            <Box flexDirection="column">
-              {view.result ? <Text wrap="wrap">{locale.result(view.result)}</Text> : null}
-              <Text weight="semibold">{locale.findings(view.findings.length)}</Text>
-              {view.findings.map((f) => row(`finding-${f.id}`, badge('●', f.id, f.severity), `${f.title}${f.location ? ` — ${f.location}` : ''}`))}
-              <Text dimColor wrap="wrap">{locale.reportHint}</Text>
-            </Box>
-          ) : null
-        ) : board}
-
-        {prefs.score && view.kind !== 'audit' ? (
-          <Box flexDirection="column">
-            <Text weight="semibold">{locale.scoreHeading}</Text>
-            <Text wrap="wrap">{locale.authorScore(view.roles.author, view.score.fixed, view.score.disputed, view.score.parked)}</Text>
-            <Text wrap="wrap">{locale.reviewerScore(view.roles.reviewer, view.score.conceded, view.score.ownerDecided)}</Text>
-            {view.rounds.length ? (
-              <Text dimColor wrap="wrap">{locale.openByRound(sparkline(view.rounds.map((r) => r.open)), view.rounds.map((r) => r.open).join(' → '))}</Text>
-            ) : null}
-            {view.rounds.map((r) => (
-              <Box key={`round-${r.n}`}>
-                <Text dimColor wrap="wrap">{locale.roundSummary(r.n, clock(r.seconds * 1000), r.verdict, r.open, r.tokens ? tokens(r.tokens) : '')}</Text>
-              </Box>
-            ))}
-          </Box>
-        ) : null}
-
+      ]
+    } else if (view.phase === 'codex-failed' || view.isProcessGone) {
+      // Enclose the header so the failure card owns Dismiss and it stays beside the status.
+      headline = card(kit, 'failure', 'error', [
+        header,
+        <Text size="heading" weight="semibold">{locale.failureHeading}</Text>,
+        view.failure || view.isProcessGone ? <Text wrap="wrap">{view.failure || locale.phaseGone}</Text> : null,
+        <Text wrap="wrap">{locale.retryHint}</Text>,
+        ...alerts,
+      ])
+    } else if (alerts.length) {
+      headline = [header, card(kit, 'needs-a-look', 'warning', [
+        <Text size="heading" weight="semibold">{locale.needsALook}</Text>, ...alerts,
+      ])]
+    }
+    return (
+      <Box width={width} flexDirection="column" gap="md">
+        {tasks}
+        {headline}
+        {diag.error ? <Text color="error" wrap="wrap">{locale.readErrorStale(diag.error)}</Text> : null}
+        {view.phase === 'done' && view.verification
+          ? <Text size="caption" dimColor wrap="wrap">{locale.verificationStatus(locale.verificationLabels[view.verification.label])}</Text> : null}
+        {view.runningRound ? null : checks.map(({ text, isProblem }, n) => isProblem
+          ? null : <Text key={`verification-${n}`} size="caption" dimColor wrap="wrap">{text}</Text>)}
+        {view.runningRound && !view.isProcessGone ? nowBlock(kit, view) : null}
+        {issuesBlock(kit, view, expanded, toggle)}
+        {await detailsBlock($, kit, view, prefs, expanded, toggle, diag.root)}
         {settings}
+      </Box>
+    )
+  }).catch(async ($, e) => {
+    // Registration-level recovery also handles hosts that reject a prop after the hook returned its tree.
+    const kit = $.ui.resolve(e)
+    const { Box, Text } = kit
+    const view = await focusedView($)
+    if (!view) return <Text>{locale.noSessions}</Text>
+    const escalation = escalationFor(view, await read($, escalationsAtom))
+    const status = paneStatus(view, escalation).text
+    if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text><Text>{status}</Text></Box>
+    return (
+      <Box flexDirection="column">
+        <Text>{paneTitle(view)}</Text>
+        <Text>{status}</Text>
+        {view.phase === 'escalated' ? decisionBlock($, kit, view, escalation, true) : null}
+        {view.failure || view.isProcessGone ? <Text>{view.failure || locale.phaseGone}</Text> : null}
       </Box>
     )
   })

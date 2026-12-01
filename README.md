@@ -50,7 +50,7 @@ Or from a shell:
 claude plugin install agent-duet --marketplace VScheglov/agent-duet
 ```
 
-You need Claude Code 2.1.275 or newer, Node.js 22 or newer, git, and one signed-in engine: [Codex CLI](https://github.com/openai/codex) or agy (Antigravity CLI). It runs on macOS and Linux.
+You need Claude Code 2.1.300 or newer, Node.js 22 or newer, git, and one signed-in engine: [Codex CLI](https://github.com/openai/codex) or agy (Antigravity CLI). It runs on macOS and Linux.
 
 A delegate turn can take hours, so [allow 12-hour background commands](#allow-12-hour-background-commands-recommended) with one setting. Other ways to install and the platform notes are in [Installation details](#installation-details). Coming from codex-duet? [Everything carries over](#upgrading-from-codex-duet).
 
@@ -132,7 +132,7 @@ The plugin has two parts. The **runner** (`scripts/duet.mjs`) runs the delegate'
 
 ### Requirements
 
-- Claude Code 2.1.275 or newer.
+- Claude Code 2.1.300 or newer.
 - An installed, signed-in engine: [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or agy (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `AGENT_DUET_CODEX_BIN` or `AGENT_DUET_AGY_BIN`.
 - Node.js 22 or newer: the runner is a Node script.
 - git, for the code and build modes.
@@ -294,17 +294,16 @@ The module reads the session files every 2 seconds and shows the review that bel
 
 Each live Claude session carries its own selected task, pending choices and expanded issues over from codex-duet once. Saved settings apply across sessions.
 
-The pane, from top to bottom:
+When you open `/duet`, the status beside the task title tells you whose turn it is. The pane shows the sections that apply to the selected task.
 
-- **Task list**, when there are several tasks: ⏳ running, ⏸ queued with its position, 🙋 needs you, ✅ done, with timer and model. Click a row for details.
-- **Status**: phase and round timer; model and effort, with ⚡ Fast only on Codex turns that use it; “Now: …” with the delegate's current command, or “thinking for N min” when its event stream has been quiet for more than two minutes, plus how long ago its conversation log was updated, when known (Codex's thread log can keep growing while it thinks silently).
-- **Verification** shows the command and exit code of an outstanding confirmed failure, even when every check ran and the receipt says `executed`. A later confirmed pass for the same command clears that warning.
-- **The delegate's words**: its latest message in full, rendered as Markdown (paragraphs, lists, `code`), with its age if older than two minutes; its actions (“runs tests …”, “runs a Python script”); its plan.
-- **On escalation**, the pane shows the reason. For disputed issues, choose a side and send the decisions to Claude. For a disagreement about the request with no open issues, read each side’s recorded assessment.
-- **Issue board**: ● open, ⏸ parked, ✓ fixed, ↩ withdrawn, ⚔×N disputes, and a ▰▱ bar of closed issues out of all (N/M). Titles wrap instead of being cut off; ▸ expands both sides' statements; closed issues stay collapsed while any are open.
-- **The scoreboard** counts an owner’s ruling on a build issue separately from a reviewer’s concession. Round history and Settings follow.
+- **Tasks.** If the session has several tasks, select a row to switch. Each row shows its status, and the selected row is marked.
+- **Status.** The chip shows elapsed time while the delegate works, queue position while it waits, and whose turn comes next. Under it are the subject, engine, model and round number.
+- **Your decision.** Each disputed issue has a card with its severity, both positions and two buttons. For one issue, click a side to send your decision immediately. With the pane focused, `1` chooses the delegate and `2` chooses Claude. For several issues, choose sides for as many as you’re ready to settle, then send those decisions together. Each submitted card shows the side you chose. The other cards stay open for your next batch. A disagreement about the original request shows both assessments. After a round failure, the card explains what happened and how to retry. A warning card flags read-only violations and checks that failed or lack confirming evidence. For a confirmed failure it shows the command and exit code.
+- **Now.** During a round, follow the current action, the delegate’s latest message in Markdown, its checklist and recent commands. After two quiet minutes, the pane shows how long the delegate has been running its command or thinking. It also shows when its log last changed, if known.
+- **Issues.** Each row shows the ID, severity, title and status. Expand it to read both sides. A progress bar tracks closed issues, using ▰▱ on hosts without a native bar. Closed rows fold away while any issues remain open. A completed audit shows the result, the location of each finding and where to read the report.
+- **Details.** Expand this line for the session ID, model, policy decision, scoreboard and round history. The scoreboard counts owner rulings and reviewer concessions separately. **Settings** is the last fold.
 
-Pane text wraps to fit; only task-list rows and delegate commands are truncated.
+The minimized desktop pane shows the status and the current action, pending decision or outcome in two lines. An empty pane offers example commands to start a task.
 
 ### Keeping the loop going
 

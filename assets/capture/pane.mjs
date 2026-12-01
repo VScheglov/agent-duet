@@ -10,14 +10,13 @@
 //   ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const DUET = path.join(ROOT, 'scripts', 'duet.mjs');
-const { boot, compile } = await import(path.join(ROOT, 'tests', 'mod-engine.mjs'));
+const { boot, compile, lines } = await import(path.join(ROOT, 'tests', 'mod-engine.mjs'));
 
 const TEXT = {
   en: {
@@ -125,10 +124,11 @@ async function demoSession(t, tmp) {
   const home = path.join(tmp, 'state');
   const hold = path.join(tmp, 'go');
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT|CODEX)_DUET_/.test(key))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:(?:AGENT|CODEX)_DUET_|GIT_)/.test(key))),
     AGENT_DUET_ENGINE: 'codex', AGENT_DUET_HOME: home, AGENT_DUET_CODEX_BIN: path.join(HERE, 'demo-codex.mjs'),
     DEMO_CODEX_SCRIPT: path.join(tmp, 'script.json'), DEMO_CODEX_STATE: path.join(tmp, 'calls'),
     CODEX_HOME: path.join(tmp, 'codex-home'), CLAUDE_CODE_SESSION_ID: 'claude-me',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'),
     GIT_AUTHOR_NAME: 'demo', GIT_AUTHOR_EMAIL: 'demo@example.invalid', GIT_COMMITTER_NAME: 'demo', GIT_COMMITTER_EMAIL: 'demo@example.invalid',
   };
   const run = (cmd, args, input = '') => {
@@ -196,7 +196,7 @@ async function demoSession(t, tmp) {
   };
 }
 
-// ---------------------------------------------------------------- a drawn tree to rows of text
+// ---------------------------------------------------------------- layout of the drawn tree
 
 const WIDE = new Set([0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C, 0x2753, 0x2757, 0x2B50, 0x2B55]);
 function cells(text) {
@@ -257,92 +257,134 @@ function wrap(runs, width) {
   });
 }
 
-const widthOf = (lines) => Math.max(0, ...lines.map((line) => Math.max(0, ...line.map((s) => s.col + s.w))));
-const shift = (line, by) => line.map((s) => ({ ...s, col: s.col + by }));
-const isNode = (n) => n && typeof n === 'object' && n.type && n.type !== 'Below';
-
-function layout(node, width) {
-  if (node.type === 'Text') {
-    const text = node.children.filter((c) => typeof c !== 'object').join('');
-    const style = { color: node.props.color, dim: Boolean(node.props.dimColor), bold: Boolean(node.props.weight) };
-    return text.split('\n').flatMap((line) => wrap([{ text: line, ...style }], width));
-  }
-  if (node.type === 'Markdown') {
-    return String(node.props.text ?? '').split('\n').flatMap((line) => {
-      const runs = line.split(/(`[^`]+`|\*\*[^*]+\*\*)/).filter(Boolean).map((part) => (
-        part.startsWith('`') ? { text: part.slice(1, -1), code: true }
-          : part.startsWith('**') ? { text: part.slice(2, -2), bold: true } : { text: part }));
-      return line.trim() ? wrap(runs, width) : [[]];
-    });
-  }
-  if (node.type === 'Button') {
-    const { label, plain, variant, dimColor } = node.props;
-    if (plain) return [[{ col: 0, text: label, w: cells(label), dim: Boolean(dimColor), link: true }]];
-    return [[{ col: 0, text: label, w: cells(label) + 4, button: variant ?? 'secondary' }]];
-  }
-  const kids = node.children.flat(Infinity).filter(isNode);
-  const gap = node.props.gap ?? 0;
-  if (node.props.flexDirection === 'column') {
-    const out = [];
-    for (const kid of kids) {
-      const lines = layout(kid, width);
-      if (!lines.length) continue;
-      if (out.length) for (let i = 0; i < gap; i++) out.push([]);
-      out.push(...lines);
-    }
-    return out;
-  }
-  // a row: children side by side, wrapping to a new row when asked to
-  const rows = [[]];
-  let x = 0;
-  for (const kid of kids) {
-    const fixed = kid.props?.width;
-    let lines = layout(kid, fixed ?? Math.max(8, width - x));
-    let w = fixed ?? widthOf(lines);
-    if (node.props.flexWrap === 'wrap' && x > 0 && x + w > width) {
-      rows.push([]);
-      x = 0;
-      lines = layout(kid, width);
-      w = widthOf(lines);
-    }
-    if (!lines.length) continue;
-    rows.at(-1).push({ x, lines });
-    x += w + gap;
-  }
-  return rows.filter((row) => row.length).flatMap((row) => {
-    const height = Math.max(...row.map((b) => b.lines.length));
-    return Array.from({ length: height }, (_, i) => row.flatMap((b) => shift(b.lines[i] ?? [], b.x)));
-  });
-}
-
-// ---------------------------------------------------------------- rows of text to SVG
-
+// The README shows a graphical surface. Measure in pixels so type sizes, step spacing
+// and native controls can share a row; numeric Box widths and spacing stay in cells.
 const COLS = 100;
 const CELL = 7.82;
 const LINE = 20;
 const PAD = 24;
-const ROWS = 25;
-const WIDTH = Math.round(PAD * 2 + COLS * CELL);
-const INK = { fg: '#e6edf3', dim: '#8b949e', yellow: '#e3b341', cyan: '#56d4dd', green: '#3fb950', red: '#ff7b72', magenta: '#d2a8ff', blue: '#79c0ff' };
+const BODY_WIDTH = COLS * CELL;
+const BODY_HEIGHT = 450;
+const WIDTH = Math.round(PAD * 2 + BODY_WIDTH);
+const SIZES = { caption: 12, footnote: 12.5, body: 13, heading: 16, title: 20 };
+const SPACES = { xs: 3, sm: 5, md: 10, lg: 15, xl: 20 };
+const INK = {
+  text: '#e6edf3', inverseText: '#0d1117', inactive: '#a3aeba', subtle: '#788596',
+  suggestion: '#79c0ff', success: '#7ee2a8', warning: '#f1c775', error: '#ff958d', claude: '#f2a58a',
+};
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const px = (value) => Number(value.toFixed(2));
+const place = (part, x, y) => `<g transform="translate(${px(x)} ${px(y)})">${part.svg}</g>`;
+const space = (value, cell) => typeof value === 'number' ? value * cell : SPACES[value] ?? 0;
+const rect = (w, h, fill, stroke = 'none', r = 0) =>
+  `<rect x=".5" y=".5" width="${px(Math.max(0, w - 1))}" height="${px(Math.max(0, h - 1))}" rx="${r}" fill="${fill}" stroke="${stroke}"/>`;
 
-function drawLine(line, y) {
-  return line.map((s) => {
-    const x = (PAD + s.col * CELL).toFixed(1);
-    if (s.button) {
-      const primary = s.button === 'primary';
-      const w = (s.w * CELL).toFixed(1);
-      return `<rect x="${x}" y="${y - 14}" width="${w}" height="19" rx="5" fill="${primary ? '#1f6feb' : '#21262d'}" stroke="${primary ? '#388bfd' : '#3d444d'}"/>`
-        + `<text x="${(PAD + (s.col + 2) * CELL).toFixed(1)}" y="${y}" fill="${primary ? '#ffffff' : INK.fg}"${primary ? ' font-weight="600"' : ''}>${esc(s.text)}</text>`;
-    }
-    const fill = s.code ? INK.cyan : INK[s.color] ?? (s.dim ? INK.dim : INK.fg);
-    return `<text x="${x}" y="${y}" fill="${fill}"${s.bold ? ' font-weight="600"' : ''}${s.dim && s.color ? ' opacity=".8"' : ''}>${esc(s.text)}</text>`;
-  }).join('');
+function textLayout(paragraphs, props, width) {
+  const size = SIZES[props.size] ?? SIZES.body;
+  const cell = CELL * size / SIZES.body;
+  const h = Math.ceil(size * 1.45);
+  const wrapped = paragraphs.flatMap((runs) => wrap(runs, Math.max(1, Math.floor(width / cell))));
+  const fill = INK[props.color] ?? (props.dimColor ? INK.inactive : INK.text);
+  const weight = { medium: 500, semibold: 600, bold: 700 }[props.weight] ?? 400;
+  const lines = wrapped.map((segments, row) => {
+    const w = segments.reduce((end, seg) => Math.max(end, seg.col + seg.w), 0) * cell;
+    const background = props.backgroundColor ? rect(w, h, INK[props.backgroundColor], 'none', 4) : '';
+    const words = segments.map((seg) => {
+      // Some image renderers trim the first space on a text run, including a chip's padding.
+      const start = seg.col + seg.text.length - seg.text.trimStart().length;
+      return `<text x="${px(start * cell)}" y="${px((h + size) / 2 - 1)}" font-size="${size}" font-weight="${seg.bold ? 600 : weight}" fill="${seg.code ? INK.suggestion : fill}">${esc(seg.text.trim())}</text>`;
+    }).join('');
+    return { w, svg: place({ svg: background + words }, 0, row * h) };
+  });
+  return { w: Math.max(0, ...lines.map((l) => l.w)), h: h * lines.length, svg: lines.map((l) => l.svg).join('') };
 }
 
-function svg(t, shots) {
+function layout(node, width) {
+  const p = node.props;
+  if (node.type === 'Text') {
+    const text = node.children.filter((c) => typeof c !== 'object').join('');
+    return textLayout(text.split('\n').map((line) => [{ text: line }]), p, width);
+  }
+  if (node.type === 'Code') {
+    return textLayout(p.source.split('\n').map((line) => [{ text: line, code: true }]), p, width);
+  }
+  if (node.type === 'Markdown') {
+    const paragraphs = String(p.text ?? '').split('\n').map((line) =>
+      line.split(/(`[^`]+`|\*\*[^*]+\*\*)/).filter(Boolean).map((part) => (
+        part.startsWith('`') ? { text: part.slice(1, -1), code: true }
+          : part.startsWith('**') ? { text: part.slice(2, -2), bold: true } : { text: part })));
+    return textLayout(paragraphs, p, width);
+  }
+  if (node.type === 'Button') {
+    const primary = p.variant === 'primary';
+    const pad = p.plain ? 0 : 10;
+    const defaults = { color: primary ? 'inverseText' : undefined, dimColor: p.dimColor };
+    const labels = node.children.length ? [...node.children] : [p.label];
+    if (p.hotkey) labels.unshift(`${p.hotkey}: `);
+    const children = labels.map((label) => typeof label === 'string'
+      ? { type: 'Text', props: defaults, children: [label] }
+      : { ...label, props: { ...defaults, ...label.props } });
+    const words = layout({ type: 'Box', props: { alignItems: 'center' }, children }, width - pad * 2);
+    const w = words.w + pad * 2, h = words.h + (p.plain ? 0 : 4);
+    return { w, h, svg: (p.plain ? '' : rect(w, h, primary ? INK.suggestion : '#21262d', primary ? INK.suggestion : '#475365', 5)) + place(words, pad, (h - words.h) / 2) };
+  }
+  if (node.type === 'Progress') {
+    const max = p.max ?? 1;
+    const fraction = Number.isFinite(p.value) && max > 0 ? Math.max(0, Math.min(1, p.value / max)) : null;
+    const summary = p.valueText ?? (fraction === null ? '' : `${Math.round(fraction * 100)}%`);
+    const words = textLayout([[{ text: [p.label, summary].filter(Boolean).join(' · ') }]], {}, width);
+    const track = rect(width, 5, '#29313d', 'none', 2);
+    const fillWidth = width * (fraction ?? .18);
+    const fill = fillWidth ? place({ svg: rect(fillWidth, 5, INK[p.color] ?? INK.suggestion, 'none', 2) }, fraction === null ? width * .23 : 0, 0) : '';
+    return { w: width, h: words.h + 9, svg: words.svg + place({ svg: track + fill }, 0, words.h + 2) };
+  }
+  if (node.type !== 'Box') throw new Error(`unhandled pane element: ${node.type}`);
+  const border = p.borderStyle ? 1 : 0;
+  const left = border + space(p.paddingLeft ?? p.paddingX ?? p.padding, CELL);
+  const right = border + space(p.paddingRight ?? p.paddingX ?? p.padding, CELL);
+  const top = border + space(p.paddingTop ?? p.paddingY ?? p.padding, LINE);
+  const bottom = border + space(p.paddingBottom ?? p.paddingY ?? p.padding, LINE);
+  const fixed = typeof p.width === 'number' ? p.width * CELL : p.width === '100%' ? width : null;
+  const inner = Math.max(1, Math.min(width, fixed ?? width) - left - right);
+  const xGap = space(p.columnGap ?? p.gap, CELL);
+  const yGap = space(p.rowGap ?? p.gap, LINE);
+  const kids = node.children.filter((n) => n?.type && n.type !== 'Below');
+  const column = p.flexDirection === 'column';
+  const rows = [];
+  let row = [], end = 0;
+  for (const kid of kids) {
+    let x = row.length ? end + xGap : 0;
+    let part = layout(kid, inner);
+    if (row.length && (column || (p.flexWrap === 'wrap' && x + part.w > inner))) {
+      rows.push(row);
+      row = [];
+      x = 0;
+    }
+    if (x + part.w > inner && x > 0) part = layout(kid, Math.max(1, inner - x));
+    row.push({ part, x });
+    end = x + part.w;
+  }
+  if (row.length) rows.push(row);
+  let y = top, contentW = 0;
+  const painted = [];
+  for (const siblings of rows) {
+    if (painted.length) y += yGap;
+    const h = Math.max(...siblings.map(({ part }) => part.h));
+    for (const { part, x } of siblings) {
+      contentW = Math.max(contentW, x + part.w);
+      painted.push(place(part, left + x, y + (p.alignItems === 'center' ? (h - part.h) / 2 : 0)));
+    }
+    y += h;
+  }
+  const w = fixed ?? (border || p.backgroundColor ? width : left + contentW + right);
+  const h = y + bottom;
+  const frame = border || p.backgroundColor ? rect(w, h, INK[p.backgroundColor] ?? 'none', border ? INK[p.borderColor] ?? INK.subtle : 'none', p.borderStyle === 'round' ? 8 : 0) : '';
+  return { w, h, svg: frame + painted.join('') };
+}
+
+function svg(t, shots, still) {
   const top = 44;                       // under the title bar
-  const paneBottom = top + ROWS * LINE + 8;
+  const paneBottom = top + BODY_HEIGHT + 8;
   const bandY = paneBottom + 26;
   const windowBottom = bandY + 52;
   const stripY = windowBottom + 22;
@@ -354,25 +396,26 @@ function svg(t, shots) {
     const x = PAD + i * (w + 16);
     // readable on GitHub's light and dark pages alike: the strip sits outside the dark window
     return `<rect x="${x.toFixed(1)}" y="${stripY}" width="${w.toFixed(1)}" height="32" rx="16" fill="${active ? '#1f6feb' : 'none'}" stroke="${active ? '#1f6feb' : '#8b949e'}"${active ? '' : ' stroke-opacity=".55"'}/>`
-      + `<text x="${(x + w / 2).toFixed(1)}" y="${stripY + 21}" text-anchor="middle" class="ui" fill="${active ? '#ffffff' : '#8b949e'}"${active ? ' font-weight="600"' : ''}>${i + 1} · ${esc(text)}</text>`;
+      + `<text x="${(x + w / 2).toFixed(1)}" y="${stripY + 21}" text-anchor="middle" font-family="Arial, sans-serif" font-size="12.5" fill="${active ? '#ffffff' : '#8b949e'}"${active ? ' font-weight="600"' : ''}>${i + 1} · ${esc(text)}</text>`;
   };
   const frames = shots.map((shot, n) => {
-    const rows = shot.pane.slice(0, ROWS);
-    if (shot.pane.length > ROWS) rows[ROWS - 1] = [{ col: 0, text: '…', w: 1, dim: true }];
-    return `<g class="shot s${n + 1}">`
-      + rows.map((line, i) => drawLine(line, top + 16 + i * LINE)).join('')
-      + drawLine(shot.band[0] ?? [], bandY)
+    if (still !== undefined && n !== still) return '';
+    if (shot.pane.h > BODY_HEIGHT || shot.pane.w > BODY_WIDTH + 1) {
+      throw new Error(`moment ${n + 1} needs ${px(shot.pane.w)} × ${px(shot.pane.h)}px; the pane has ${BODY_WIDTH} × ${BODY_HEIGHT}px`);
+    }
+    return (still === undefined ? `<g class="shot s${n + 1}">` : '<g>')
+      + place(shot.pane, PAD, top)
+      + place(shot.band, PAD, bandY - 15)
       + t.steps.map((text, i) => chip(text, i, i === n)).join('')
       + '</g>';
   });
   const share = 100 / shots.length;
   return `<?xml version="1.0" encoding="utf-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${WIDTH} ${height}" width="${WIDTH}" height="${height}" role="img" aria-labelledby="t d" xml:space="preserve">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${WIDTH} ${height}" width="${WIDTH}" height="${height}" role="img" aria-labelledby="t d" xml:space="preserve" font-family="Menlo, Consolas, monospace">
 <title id="t">${esc(t.label)}</title>
 <desc id="d">The /duet pane and the status band as the plugin's own code (hooks/register.tsx) draws them for a demo code review run by scripts/duet.mjs. The delegate's replies are scripted and the round timings are set by assets/capture/pane.mjs, which regenerates this file. ${shots.length} moments, ${seconds} seconds each.</desc>
 <style>
-text { font: 13px ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; white-space: pre; }
-text.ui { font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+text { white-space: pre; }
 ${shots.map((_, n) => {
     // No delays: every moment has its own keyframes over the whole loop, so a viewer that does not
     // animate SVG shows the last moment (the decision) instead of an empty window.
@@ -387,7 +430,7 @@ ${shots.map((_, n) => {
 <rect x="0.5" y="0.5" width="${WIDTH - 1}" height="${windowBottom}" rx="10" fill="#0d1117" stroke="#30363d"/>
 <path d="M0.5 32.5h${WIDTH - 1}" stroke="#21262d"/>
 <circle cx="20" cy="16.5" r="5.5" fill="#ff5f57"/><circle cx="38" cy="16.5" r="5.5" fill="#febc2e"/><circle cx="56" cy="16.5" r="5.5" fill="#28c840"/>
-<text x="${WIDTH / 2}" y="21" text-anchor="middle" class="ui" fill="#8b949e">Claude Code · /duet</text>
+<text x="${WIDTH / 2}" y="21" text-anchor="middle" font-family="Arial, sans-serif" font-size="12.5" fill="#8b949e">Claude Code · /duet</text>
 <path d="M0.5 ${paneBottom + 0.5}h${WIDTH - 1}" stroke="#21262d"/>
 <rect x="${PAD - 8}" y="${bandY + 12}" width="${WIDTH - PAD * 2 + 16}" height="28" rx="7" fill="#161b22" stroke="#30363d"/>
 <text x="${PAD + 4}" y="${bandY + 31}" fill="#8b949e">❯</text>
@@ -400,31 +443,35 @@ ${frames.join('\n')}
 
 async function capture(language) {
   const t = TEXT[language];
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-duet-capture-')));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(HERE, '.session-')));
   try {
     const compiled = compile(path.join(ROOT, 'hooks', 'register.tsx'), tmp);
     const session = await demoSession(t, tmp);
     const shots = [];
     const shoot = async ({ home, repo }) => {
-      const E = await boot(compiled, { options: { language }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: path.join(tmp, 'codex-home') }, cwd: repo, root: ROOT });
-      const view = { surface: 'terminal', isFullscreen: true };
-      shots.push({ pane: layout(await E.render('Pane', view), COLS), band: layout(await E.render('AbovePrompt', view), COLS) });
+      const E = await boot(compiled, { options: { language }, env: { HOME: tmp, AGENT_DUET_HOME: home, CODEX_HOME: path.join(tmp, 'codex-home') }, cwd: repo, root: ROOT });
+      const view = { surface: 'desktop', isFullscreen: true, bodyColumns: COLS, placement: 'dock' };
+      const pane = await E.render('Pane', view);
+      const band = await E.render('AbovePrompt', view);
+      if (process.env.CAPTURE_DEBUG) console.log([...lines(pane), '', ...lines(band)].join('\n'));
+      shots.push({ pane: layout(pane, BODY_WIDTH), band: layout(band, BODY_WIDTH) });
     };
-    await shoot(session.frames[0]);          // while the runner and its delegate are alive
-    session.frames[0].live.release();
+    try {
+      await shoot(session.frames[0]);        // while the runner and its delegate are alive
+    } finally {
+      session.frames[0].live.release();
+    }
     await session.rest();
     await shoot(session.frames[1]);
     await shoot(session.frames[2]);
     fs.writeFileSync(path.join(ROOT, 'assets', t.file), svg(t, shots));
     // CAPTURE_STILLS=<folder>: one motionless file per moment, for checking the drawing by eye.
     if (process.env.CAPTURE_STILLS) {
+      fs.mkdirSync(process.env.CAPTURE_STILLS, { recursive: true });
       shots.forEach((_, n) => fs.writeFileSync(path.join(process.env.CAPTURE_STILLS, `${language}-${n + 1}.svg`),
-        svg(t, shots).replace('</style>', `.shot { animation: none !important; opacity: 0 !important; } .shot.s${n + 1} { opacity: 1 !important; }\n</style>`)));
+        svg(t, shots, n)));
     }
-    console.log(`${t.file}: ${shots.map((s) => `${s.pane.length} rows`).join(', ')}`);
-    if (process.env.CAPTURE_DEBUG) {
-      for (const s of shots) console.log([...s.pane, [], ...s.band].map((line) => line.map((x) => ' '.repeat(Math.max(0, x.col)) + x.text).join('|')).join('\n'), '\n=====');
-    }
+    console.log(`${t.file}: ${shots.map((s) => `${px(s.pane.h)} px`).join(', ')} in a ${BODY_HEIGHT} px pane`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

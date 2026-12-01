@@ -2,6 +2,12 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## Unreleased
+
+- The `/duet` pane puts the task status beside its title. A running round shows the delegate’s current action and plan. Issues show their severity and status, and the scoreboard and round history share a collapsed Details section.
+- A decision card brings both positions together. For a single disputed issue, click a side or focus the pane and press `1` or `2` to send the decision immediately. With several issues, send the choices you’ve made together. Each answered card shows which side you sent to Claude.
+- The minimized desktop pane shows the current action, pending decision or outcome in two lines. The plugin now requires Claude Code 2.1.300 or newer.
+
 ## 0.14.1 (2026-11-20)
 
 ### Fixed

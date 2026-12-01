@@ -1,11 +1,10 @@
-// The pane through the engine's own kit (claude plugin test <plugin folder>): each surface's element table
-// validates the tree, which the stand-in engine of tests/mod.mjs cannot. The review is the one the wrapping was
-// made for: a file review that another Claude session drives, its titles too long for a docked pane.
+// The engine's kit validates the actual pane against each surface's element table. All runner
+// files, preferences, processes and time in these scenarios belong to the in-memory fixture.
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-const HOME = '/state/agent-duet'
+const STATE_ROOT = '/state/agent-duet'
 const ID = '20261018-171430-8f3a'
 const STATE = JSON.stringify({
   "id": "20261018-171430-8f3a",
@@ -109,33 +108,40 @@ const STATE = JSON.stringify({
     }
   }
 })
-const PANE = {
-  title: 'Agent Duet', isFocused: false, bodyColumns: 44, placement: 'dock', scroll: { offset: 0, bodyRows: 60 }, view: {},
-} as const
-
 const NOW = Date.parse('2026-10-18T17:30:00Z')
 const SURFACES = ['terminal', 'desktop', 'mobile'] as const
 
-// Boots the mod over a session folder held in memory, as the runner leaves it on disk (a call on $ is answered
-// { value } or { deny }), and draws the pane docked at a narrow width.
-async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], files: Record<string, string>, stored: Record<string, unknown> = {}) {
-  mock.env(on, { AGENT_DUET_HOME: HOME, HOME: '/nonexistent' })
+async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], files: Record<string, string>,
+  { stored = {}, bodyColumns = 44, placement = 'dock' }: {
+    stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'
+  } = {}) {
+  mock.env(on, { AGENT_DUET_HOME: STATE_ROOT, HOME: '/nonexistent' })
   mock.store(on, stored)
   const clock = mock.clock(on, { now: NOW })
-  const at = (path: string) => files[path.slice(HOME.length + 1)]
-  on('fs.list', ($, e) => ({ value: e.path === HOME ? [{ name: ID, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false }] : [] }))
-  on('fs.stat', ($, e) => (at(e.path) === undefined ? { deny: 'ENOENT' }
-    : { value: { kind: 'file' as const, size: at(e.path).length, mtimeMs: NOW - 5000, isLink: false } }))
-  on('fs.read', ($, e) => (at(e.path) === undefined ? { deny: 'ENOENT' } : { value: at(e.path) }))
+  const at = (path: string) => path.startsWith(STATE_ROOT + '/') ? files[path.slice(STATE_ROOT.length + 1)] : undefined
+  const dirs = [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
+  on('fs.list', ($, e) => ({ value: e.path === STATE_ROOT ? dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) : [] }))
+  on('fs.stat', ($, e) => {
+    const file = at(e.path)
+    return file === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: file.length, mtimeMs: NOW - 5000, isLink: false } }
+  })
+  on('fs.read', ($, e) => {
+    const file = at(e.path)
+    return file === undefined ? { deny: 'ENOENT' } : { value: file }
+  })
   on('fs.write', () => ({ value: undefined }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
   on('session.id', () => ({ value: 'claude-me' }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/work/csv-import', surface, isInteractive: true })
   await clock.advance(2000)
   return $.ui.mount({
-    plugin: 'agent-duet', surface, component: 'Pane', requestId: 'agent-duet', props: PANE,
-    viewport: { columns: 44, rows: 60, isFullscreen: true },
+    plugin: 'agent-duet', surface, component: 'Pane', requestId: 'agent-duet',
+    props: { title: 'Agent Duet', isFocused: false, bodyColumns, placement, scroll: { offset: 0, bodyRows: 60 }, view: {} },
+    viewport: { columns: 120, rows: 60, isFullscreen: true },
   })
 }
 
@@ -145,6 +151,8 @@ for (const [language, label] of [['en', 'Dismiss'], ['ru', 'Убрать'], ['zh
     const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'codex-failed', pending: { round: 2, error: 'Stopped' } }
     const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
     expect((await ui.find({ key: 'dismiss' }))?.props.label).toBe(label)
+    expect(await ui.find({ key: 'failure' })).toMatchObject({ props: { borderStyle: 'round', borderColor: 'error' } })
+    expect(await ui.find({ type: 'Text', text: 'Stopped' })).toMatchObject({ props: { wrap: 'wrap' } })
     await ui.unmount()
   })
 }
@@ -159,8 +167,9 @@ test('executed receipt shows the outstanding failure and its exit code', { optio
       check('make lint', false), check('make lint', true), check('make test', false),
     ] } }, { n: 2, kind: 'post-approval' }] }
   const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
-  expect(await ui.find({ type: 'Text', text: '✅ done · verification: executed' })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: 'failed: make test (exit 7)' }))?.props.color).toBe('yellow')
+  expect(await ui.find({ type: 'Text', text: /verification: executed/i })).toBeDefined()
+  expect(await ui.find({ key: 'needs-a-look' })).toMatchObject({ props: { borderStyle: 'round', borderColor: 'warning' } })
+  expect(await ui.find({ type: 'Text', text: 'failed: make test (exit 7)' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /failed: make lint/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -171,18 +180,24 @@ const TEXT = {
     foreign: /ведёт другая сессия Claude: строка, тосты и звуки — там, решения отправляй оттуда\.$/,
     disputed: /^Claude \(возразил\): validate runs in CI/,
     runsTests: '  · запускает тесты tests.test_importer_parse_rows',
+    closed: 'Закрыто', fraction: /1 из 6/,
+    turn: ' Ход Claude ', done: ' Готово ', decision: ' Нужно решение ',
   },
   en: {
     title: 'A row with the same fields in a different order passes validation even though the schema fixes the column order, and the parser counts it as a match',
     foreign: /^Another Claude session drives this review:/,
     disputed: /^Claude \(disputed\): validate runs in CI/,
     runsTests: '  · runs tests tests.test_importer_parse_rows',
+    closed: 'Closed', fraction: /1 of 6/,
+    turn: ' Claude’s turn ', done: ' Done ', decision: ' Decision needed ',
   },
   zh: {
     title: '字段相同但顺序不同的数据行仍然通过验证，尽管架构要求固定的列顺序，解析器却将它视为匹配项，导致不符合规范的数据被接受',
     foreign: /^此审查由另一个 Claude 会话推进/,
     disputed: /^Claude \(有争议\): validate runs in CI/,
     runsTests: '  · 运行测试 tests.test_importer_parse_rows',
+    closed: '已关闭', fraction: /1 \/ 6/,
+    turn: ' 轮到 Claude ', done: ' 已完成 ', decision: ' 需要你决定 ',
   },
 }
 
@@ -197,7 +212,7 @@ for (const hasNewPrefs of [false, true]) {
       return next(e)
     })
     const stored = hasNewPrefs ? { prefs: { band: true, toasts: true, score: true, sound: true } } : {}
-    const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: STATE }, stored)
+    const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: STATE }, { stored })
     await ui.press({ key: 'settings' })
     expect(legacyReads).toBe(hasNewPrefs ? 0 : 1)
     expect((await ui.find({ key: 'pref-sound' }))?.props.label).toBe(hasNewPrefs ? 'Sound: on' : 'Sound: off')
@@ -250,9 +265,14 @@ for (const language of LANGUAGES) {
       expect(title?.text.endsWith(TEXT[language].title)).toBe(true)
       if (language === 'ru') expect(await ui.find({ type: 'Text', text: /парсер засчитывает её как совпадение$/ })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: TEXT[language].foreign })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: TEXT[language].turn })).toMatchObject({ props: { color: 'inverseText', backgroundColor: 'suggestion' } })
       expect(await ui.find({ key: 'fold-closed' })).toBeDefined()
       await ui.press({ key: `fold-${ID}:C2` })
       expect(await ui.find({ type: 'Text', text: TEXT[language].disputed })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: new RegExp(ID) })).toBeUndefined()
+      await ui.press({ key: 'details' })
+      expect(await ui.find({ type: 'Text', text: new RegExp(ID) })).toBeDefined()
+      expect(await ui.find({ key: 'round-1' })).toBeDefined()
       await ui.press({ key: 'settings' })
       expect(await ui.find({ key: 'pref-sound' })).toBeDefined()
       await ui.unmount()
@@ -262,7 +282,7 @@ for (const language of LANGUAGES) {
 
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
-    test(`DONE verification on ${surface} in ${language}: the phase wraps and the gaps stay visible after post-approval`, { options: { language } }, async ($, on) => {
+    test(`a completed ${language} build on ${surface} keeps the verification and gaps visible after post-approval`, { options: { language } }, async ($, on) => {
       const state = {
         ...JSON.parse(STATE), owner: 'claude-me', kind: 'build', phase: 'done', round: 2, issues: {},
         subject: { repo: '/work/csv-import', branch: 'receipt', worktree: '/work/receipt' },
@@ -274,25 +294,25 @@ for (const language of LANGUAGES) {
         ],
       }
       const expected = {
-        en: '✅ done · verification: static-analysis-only',
-        ru: '✅ готово · проверка: только статический анализ',
-        zh: '✅ 已完成 · 验证：仅静态分析',
+        en: /verification: static-analysis-only/i,
+        ru: /проверка: только статический анализ/i,
+        zh: /验证：仅静态分析/,
       }
       const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
-      const phase = await ui.find({ type: 'Text', text: expected[language] })
-      expect(phase).toBeDefined()
-      expect(phase?.props.wrap).toBe('wrap')
+      expect(await ui.find({ type: 'Text', text: TEXT[language].done })).toMatchObject({ props: { color: 'inverseText', backgroundColor: 'success' } })
+      expect(await ui.find({ type: 'Text', text: expected[language] })).toBeDefined()
       // one calm note: what was skipped and what Codex did not check are not warnings, the review ended well
       const note = await ui.find({ type: 'Text', text: /npm run integration — Missing credentials .*Browser path not examined$/ })
       expect(note).toBeDefined()
-      expect(note?.props.color).toBeUndefined()
+      expect(note?.props.dimColor || ['subtle', 'inactive'].includes(String(note?.props.color))).toBe(true)
+      expect(await ui.find({ key: 'needs-a-look' })).toBeUndefined()
       await ui.unmount()
     })
   }
 }
 
 // A turn that runs: Codex's words as markdown, its plan and commands, on every surface.
-const RUNNING = JSON.stringify({ ...JSON.parse(STATE), phase: 'awaiting-codex', updatedAt: '2026-10-18T17:29:00.000Z',
+const RUNNING = JSON.stringify({ ...JSON.parse(STATE), phase: 'awaiting-codex', owner: 'claude-me', updatedAt: '2026-10-18T17:29:00.000Z',
   pending: { round: 2, startedAt: '2026-10-18T17:21:17.000Z' } })
 const EVENTS = [
   { type: 'item.completed', item: { id: 'p', type: 'todo_list', items: [{ text: 'Проверить, что парсер не засчитывает пустой файл, когда словарь колонок ещё не прошёл validate', completed: true }, { text: 'dedupe', completed: false }] } },
@@ -304,7 +324,23 @@ const EVENTS = [
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
     test(`a running ${language} turn on ${surface}: Codex's words as markdown, the plan wraps, commands named`, { options: { language } }, async ($, on) => {
-      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: RUNNING, [`${ID}/round-2.events.jsonl`]: EVENTS })
+      on('process.run', ($, e) => e.argv.join(' ') === 'kill -0 4242' ? { value: {
+        exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+      } } : { deny: 'unexpected process' })
+      const ui = await paneOver($, on, surface, {
+        [`${ID}/state.json`]: RUNNING, [`${ID}/round-2.events.jsonl`]: EVENTS, [`${ID}/lock`]: '4242',
+      })
+      expect(await ui.find({ key: 'stop' })).toBeDefined()
+      expect(await ui.find({ key: 'now' })).toMatchObject({ props: { borderStyle: 'round' } })
+      // Mobile receives a normalized fraction. The other kit drawings expose the same value as Text.
+      if (surface === 'mobile') {
+        const progress = (await ui.findAll({ type: 'Progress' })).map(({ props }) => props)
+        expect(progress).toHaveLength(2)
+        expect(progress[0]).toMatchObject({ label: expect.any(String), value: undefined })
+        expect(progress[1]).toMatchObject({ label: TEXT[language].closed, value: 1 / 6, valueText: expect.stringMatching(TEXT[language].fraction) })
+      } else {
+        expect(await ui.find({ type: 'Text', text: TEXT[language].fraction })).toBeDefined()
+      }
       expect(await ui.find({ type: 'Markdown', text: /^Codex: 32 теста проходят\.\n\nВ новых путях остались вопросы:\n- `dedupe`/ })).toBeDefined()
       const plan = await ui.find({ type: 'Text', text: /словарь колонок ещё не прошёл validate$/ })
       expect(plan).toBeDefined()
@@ -313,4 +349,116 @@ for (const language of LANGUAGES) {
       await ui.unmount()
     })
   }
+}
+
+const ESCALATED = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'escalated',
+  decision: { action: 'escalate', reason: 'Two rounds without agreement', issues: ['C2'] } }
+
+test('a refused batch remains picked and can be sent again', { options: { language: 'en' } }, async ($, on) => {
+  const attempts: string[] = []
+  on('prompt.submit', ($, e) => {
+    attempts.push(e.text)
+    if (attempts.length === 1) return { drop: 'test refusal' }
+    return { text: e.text }
+  })
+  const state = { ...ESCALATED, decision: { ...ESCALATED.decision, issues: ['C1', 'C2'] } }
+  const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
+  await ui.press({ key: 'pick-codex-C1' })
+  await ui.press({ key: 'pick-claude-C2' })
+  await ui.press({ key: 'send-decisions' })
+  expect(attempts).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: /Sent to Claude:/ })).toBeUndefined()
+  expect(await ui.find({ key: 'pick-codex-C1' })).toMatchObject({ props: { variant: 'primary' } })
+  expect(await ui.find({ key: 'pick-claude-C2' })).toMatchObject({ props: { variant: 'primary' } })
+  await ui.press({ key: 'send-decisions' })
+  expect(attempts).toHaveLength(2)
+  expect(attempts[1]).toBe(attempts[0])
+  expect(await ui.find({ type: 'Text', text: 'Sent to Claude: Codex is right' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Sent to Claude: Claude is right' })).toBeDefined()
+  expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const language of LANGUAGES) {
+  for (const surface of SURFACES) {
+    for (const bodyColumns of [44, 80]) {
+      test(`one disputed issue on ${surface} in ${language} at ${bodyColumns} columns offers two direct choices`, { options: { language } }, async ($, on) => {
+        const submissions: string[] = []
+        on('prompt.submit', ($, e) => { submissions.push(e.text); return { text: e.text } })
+        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(ESCALATED) }, { bodyColumns })
+        const card = await ui.find({ key: 'esc-C2' })
+        expect(card).toMatchObject({ props: { borderStyle: 'round', borderColor: 'warning' } })
+        for (const position of [ESCALATED.issues.C2.body, ESCALATED.issues.C2.author.note]) expect(card?.text).toContain(position)
+        expect(await ui.find({ key: 'pick-codex-C2' })).toMatchObject({ props: { hotkey: '1' } })
+        const claude = await ui.find({ key: 'pick-claude-C2' })
+        expect(claude).toMatchObject({ props: { hotkey: '2' } })
+        expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+        await ui.press({ key: 'pick-claude-C2' })
+        expect(submissions).toHaveLength(1)
+        expect(submissions[0]).toContain(ID)
+        expect(submissions[0]).toContain('C2')
+        expect(await ui.find({ key: 'pick-claude-C2' })).toBeUndefined()
+        expect(await ui.find({ key: 'pick-codex-C2' })).toBeUndefined()
+        const outcome = await ui.find({ key: 'esc-C2' })
+        expect(outcome?.text.toLowerCase()).toContain(String(claude?.props.label).toLowerCase())
+        await ui.unmount()
+      })
+    }
+
+    test(`switching tasks on ${surface} in ${language} opens the selected request check`, { options: { language } }, async ($, on) => {
+      const buildId = '20261018-171431-8f3b'
+      const review = { ...JSON.parse(STATE), owner: 'claude-me' }
+      const build = { ...review, id: buildId, kind: 'build', phase: 'escalated', issues: {},
+        subject: { repo: '/work/csv-import', branch: 'csv-export' },
+        decision: { action: 'escalate', reason: 'Different readings of the request', issues: [] },
+        rounds: [{ n: 1, verdict: 'approve', request_check: { status: 'matches', notes: 'CSV export was optional' },
+          author: { request_check: { status: 'narrowed', notes: 'CSV export is missing' } } }] }
+      const ui = await paneOver($, on, surface, {
+        [`${ID}/state.json`]: JSON.stringify(review), [`${buildId}/state.json`]: JSON.stringify(build),
+      })
+      await ui.press({ key: `task-${ID}` })
+      expect(await ui.find({ key: `task-${ID}` })).toMatchObject({ props: { label: expect.stringMatching(/^▸/) } })
+      expect(await ui.find({ key: 'issue-C1' })).toBeDefined()
+      await ui.press({ key: `task-${buildId}` })
+      const card = await ui.find({ key: 'request-check' })
+      expect(card).toMatchObject({ props: { borderColor: 'warning' } })
+      expect(card?.text).toContain('CSV export was optional')
+      expect(card?.text).toContain('CSV export is missing')
+      expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+      await ui.unmount()
+    })
+
+    test(`a completed audit on ${surface} in ${language} shows its result, finding and location`, { options: { language } }, async ($, on) => {
+      const state = { ...JSON.parse(STATE), kind: 'audit', phase: 'done', owner: 'claude-me', issues: {},
+        subject: { title: 'Audit the importer' }, audit: { summary: 'One inconsistent import' },
+        findings: [{ id: 'A1', severity: 'high', title: TEXT[language].title, location: 'importer/parse_rows.py:45' }] }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      expect(await ui.find({ type: 'Text', text: /One inconsistent import/ })).toBeDefined()
+      const finding = await ui.find({ key: 'finding-A1' })
+      expect(finding?.text).toContain('A1')
+      expect(finding?.text).toContain(TEXT[language].title)
+      expect(finding?.text).toContain('importer/parse_rows.py:45')
+      expect(await ui.find({ key: 'issues' })).toBeUndefined()
+      await ui.unmount()
+    })
+
+    test(`the empty ${language} pane on ${surface} offers commands and settings`, { options: { language } }, async ($, on) => {
+      const ui = await paneOver($, on, surface, {})
+      const commands = await ui.findAll({ type: 'Text', text: /^\/agent-duet / })
+      expect(commands.length).toBeGreaterThanOrEqual(2)
+      expect(commands.every(({ props }) => props.mono === true)).toBe(true)
+      expect(await ui.find({ type: 'Text', text: new RegExp(STATE_ROOT) })).toBeDefined()
+      await ui.press({ key: 'settings' })
+      expect(await ui.find({ key: 'pref-sound' })).toBeDefined()
+      await ui.unmount()
+    })
+  }
+
+  test(`the desktop widget in ${language} identifies the decision without opening the task`, { options: { language } }, async ($, on) => {
+    const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(ESCALATED) }, { placement: 'widget' })
+    expect(await ui.find({ type: 'Text', text: TEXT[language].decision })).toMatchObject({ props: { color: 'inverseText', backgroundColor: 'warning' } })
+    expect(await ui.find({ type: 'Text', text: /C2/ })).toBeDefined()
+    expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+    await ui.unmount()
+  })
 }

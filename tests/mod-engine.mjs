@@ -7,7 +7,12 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-globalThis.h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
+globalThis.h = (type, props, ...children) => {
+  const flat = children.flat(Infinity);
+  if (typeof type === 'function') return type({ ...props, children: flat });
+  if (typeof type !== 'string') throw new Error('element is not on this surface');
+  return { type, props: props ?? {}, children: flat };
+};
 
 export const BELOW = { type: 'Below', props: {}, children: [] }; // what other mods drew: must survive ours
 
@@ -75,13 +80,17 @@ function entry(dir, d) {
 }
 
 // root: where the plugin is installed, as $.plugin.root tells the module; the test's checkout by default
-export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
+export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
   // Preference migration reads plugin-scoped JSON too; never consult the owner's store in a test.
   env = { CLAUDE_CONFIG_DIR: path.join(path.dirname(file), 'claude-config'), ...env };
   // a fresh module instance per boot, so its module-level state starts empty, as after a reload
   const mod = await import(`${pathToFileURL(file).href}?n=${Math.random()}`);
   const hooks = [];
-  mod.register((event, a, b) => hooks.push(b ? { event, matcher: a, fn: b } : { event, matcher: null, fn: a }), options);
+  mod.register((event, a, b) => {
+    const hook = b ? { event, matcher: a, fn: b } : { event, matcher: null, fn: a };
+    hooks.push(hook);
+    return { catch: (handler) => { hook.catch = handler; } };
+  }, options);
 
   const atoms = initialState;
   const stored = store;
@@ -90,6 +99,13 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
   const seen = { toasts: [], sounds: [], statuses: [], opened: [], suggested: [], submitted: [], procs: [], reads: [] };
   // files the test decides exist or not, whatever the disk says (the Claude app's sounds)
   const fakeFiles = new Map();
+  // resolve hands out callable constructors. An old host can lack Progress or throw at construction.
+  const richProps = (props) => props.borderStyle || props.backgroundColor || props.size;
+  const elements = Object.fromEntries(['Box', 'Button', 'Text', 'Markdown', 'Code', ...(hasProgress ? ['Progress'] : [])]
+    .map((type) => [type, ({ children = [], ...props }) => {
+      if (rejectRich === true && richProps(props)) throw new Error('unsupported rich prop');
+      return { type, props, children };
+    }]));
   let afplayExit = 0;
   let sessionCwd = cwd;
   const $ = {
@@ -183,10 +199,13 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     audio: { play: async (clip) => void seen.sounds.push(clip.asset) },
     prompt: {
       suggest: async ({ text }) => void seen.suggested.push(text),
-      submit: async ({ text }) => void seen.submitted.push(text),
+      submit: async ({ text }) => {
+        seen.submitted.push(text);
+        return { text };
+      },
     },
     ui: {
-      resolve: () => ({ Box: 'Box', Text: 'Text', Button: 'Button', Markdown: 'Markdown' }),
+      resolve: () => elements,
       toast: (text) => void seen.toasts.push(text),
       status: (text) => void seen.statuses.push(text),
       open: async (pane) => void seen.opened.push(pane.id),
@@ -196,7 +215,23 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
   const matches = (matcher, e) => !matcher || Object.entries(matcher).every(([k, v]) => e[k] === v);
   const dispatch = (event, e, core) => {
     const chain = hooks.filter((x) => x.event === event && matches(x.matcher, e));
-    const run = (i, ev) => (i < chain.length ? chain[i].fn($, ev, (next) => run(i + 1, next)) : Promise.resolve(core(ev)));
+    const validate = (result) => {
+      if (rejectRich === 'validation' && event === 'ui.render' && nodes(result).some((n) => richProps(n.props))) {
+        throw new Error('surface refused a rich prop in the returned tree');
+      }
+      return result;
+    };
+    const run = async (i, ev) => {
+      const hook = chain[i];
+      if (!hook) return core(ev);
+      const next = (input) => run(i + 1, input);
+      try {
+        return validate(await hook.fn($, ev, next));
+      } catch (error) {
+        if (!hook.catch) throw error;
+        return validate(await hook.catch($, ev, next));
+      }
+    };
     return run(0, e);
   };
   let uses = 0;
@@ -224,19 +259,26 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'Готово.', background_tasks: [], session_crons: [], ...fields,
       }, () => ({})),
     command: (name, args = '') => dispatch('command.run', { command: name, args }, () => ({})),
-    render: (component, { surface = 'desktop', isFullscreen = false } = {}) =>
+    render: (component, { surface = 'desktop', isFullscreen = false, bodyColumns = 120, placement = 'dock' } = {}) =>
       dispatch('ui.render', {
         component,
         surface,
         requestId: component === 'Pane' ? 'agent-duet' : undefined,
         viewport: { columns: 120, rows: 40, isFullscreen },
-        props: component === 'SessionMode' ? { modes: [] } : { bodyColumns: 120, hasSurvey: false },
+        props: component === 'SessionMode' ? { modes: [] } : { bodyColumns, hasSurvey: false, ...(component === 'Pane' ? { placement } : {}) },
       }, () => BELOW),
     // presses the Button with this key in a drawn tree
     press: async (tree, key) => {
       const button = nodes(tree).find((n) => n.type === 'Button' && n.props.key === key);
       if (!button) throw new Error(`no button ${key}`);
-      button.props.onPress();
+      await button.props.onPress();
+      await settle();
+    },
+    // The host gives the digit to the matching button while the pane has focus.
+    hotkey: async (tree, hotkey) => {
+      const buttons = nodes(tree).filter((n) => n.type === 'Button' && n.props.hotkey === hotkey);
+      if (buttons.length !== 1) throw new Error(`expected one button with hotkey ${hotkey}, found ${buttons.length}`);
+      await buttons[0].props.onPress();
       await settle();
     },
   };
@@ -257,12 +299,18 @@ export function nodes(tree) {
   return out;
 }
 
-// What the person reads, line by line: each Text's words, each Button as [label], each Markdown's text.
+// The readable labels, independent of how each surface paints them.
 export function lines(tree) {
-  return nodes(tree).flatMap((n) => {
-    if (n.type === 'Button') return [`[${n.props.label}]`];
-    if (n.type === 'Markdown') return [n.props.text];
-    if (n.type === 'Text') return [n.children.filter((c) => typeof c !== 'object').join('')];
-    return [];
-  });
+  if (Array.isArray(tree)) return tree.flatMap(lines);
+  if (tree == null || typeof tree === 'boolean') return [];
+  if (typeof tree !== 'object') return [String(tree)];
+  if (tree.type === 'Button') {
+    const label = tree.children.length ? lines(tree.children).join('') : tree.props.label;
+    return [`[${label}]`];
+  }
+  if (tree.type === 'Markdown') return [tree.props.text];
+  if (tree.type === 'Progress') return [tree.props.label, tree.props.valueText].filter(Boolean);
+  if (tree.type === 'Code') return [tree.props.source];
+  if (tree.type === 'Text') return [lines(tree.children).join('')];
+  return lines(tree.children);
 }
