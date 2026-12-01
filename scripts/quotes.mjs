@@ -3,28 +3,57 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-function needlesFor(rawQuote) {
-  const quote = rawQuote.replaceAll('\r\n', '\n');
-  const lines = [...new Set(quote.split('\n').map((line) => line.trim()).filter((line) => line.length >= 12))];
-  return lines.length ? lines.sort((a, b) => b.length - a.length).slice(0, 3)
-    : quote.trim().length >= 6 ? [quote.trim()] : [];
+const substantial = (line) => line.length >= 12;
+
+function quoteFragment(rawQuote) {
+  const quote = rawQuote.replaceAll('\r\n', '\n').trim();
+  if (quote.length < 6) return [];
+  const lines = quote.split('\n').map((line) => line.trim()).filter(Boolean);
+  // With no substantial line the legacy fallback is the entire literal quote.
+  return (lines.some(substantial) ? lines : [quote]).map((line) => {
+    const stripped = /^[+\-]/.test(line) && line.slice(1).trim();
+    return stripped ? [line, stripped] : [line];
+  });
 }
 
-const variants = (needle) => /^[+\- ]/.test(needle) ? [needle, needle.slice(1).trim()] : [needle];
 const content = (text) => text.includes('\0') ? { binary: true } : { text: text.replaceAll('\r\n', '\n') };
 
-// Also handles the short-quote fallback spanning multiple lines. Lines are 1-based.
-function hitLines(text, needle) {
-  const hits = [];
-  let from = 0;
-  let line = 1;
-  for (let hit = text.indexOf(needle, from); hit !== -1; hit = text.indexOf(needle, from)) {
-    for (let i = from; i < hit; i += 1) if (text[i] === '\n') line += 1;
-    hits.push(line);
-    from = hit + 1;
-    if (text[hit] === '\n') line += 1;
+function locateFragment(text, fragment, citedLine) {
+  if (fragment.length === 1) {
+    // One-line quotes and the short literal fallback prefer an actual diff marker.
+    const needle = fragment[0].find((variant) => text.includes(variant));
+    if (!needle) return {};
+    let first = 0;
+    let number = 1;
+    let counted = 0;
+    for (let hit = text.indexOf(needle); hit !== -1; hit = text.indexOf(needle, hit + 1)) {
+      if (!citedLine) return { mark: 'ok' };
+      while (counted < hit) {
+        if (text[counted] === '\n') number += 1;
+        counted += 1;
+      }
+      if (Math.abs(number - citedLine) <= 3) return { mark: 'ok' };
+      first ||= number;
+    }
+    return { mark: `moved:${first}` };
   }
-  return hits;
+  const lines = [];
+  for (const [i, body] of text.split('\n').entries()) {
+    if (body.trim()) lines.push({ body, number: i + 1 });
+  }
+  const matches = (at, variants) => at < lines.length && variants.some((v) => lines[at].body.includes(v));
+  const partialNeedles = fragment.flat().filter(substantial);
+  let first = 0;
+  let partial = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (fragment.every((variants, offset) => matches(i + offset, variants))) {
+      if (!citedLine || Math.abs(lines[i].number - citedLine) <= 3) return { mark: 'ok' };
+      first ||= lines[i].number;
+    } else if (!partial && matches(i, partialNeedles)) {
+      partial = lines[i].number;
+    }
+  }
+  return { mark: first ? `moved:${first}` : null, partial };
 }
 
 function quoteSource(st, snapshot) {
@@ -79,7 +108,7 @@ function quoteSource(st, snapshot) {
       if (!file) return docs.length === 1 ? docs[0].path : null;
       if (file.includes('\0')) return null;
       const absolute = path.resolve(st.cwd, file);
-      return docs.find((d) => file === d.listed || absolute === d.path
+      return docs.find((d) => file === d.listed || absolute === d.path || file === d.snap || absolute === d.snap
         || (d.listed && d.listed !== '-' && absolute === path.resolve(st.cwd, d.listed)))?.path ?? file;
     },
     label: (file) => {
@@ -95,34 +124,31 @@ function quoteSource(st, snapshot) {
   };
 }
 
-function checkQuote(source, file, needles, line) {
-  if (!source || !file || !needles.length) return 'unchecked';
+function checkQuote(source, file, fragment, line) {
+  if (!source || !file || !fragment.length) return 'unchecked';
   const body = source.read(file);
   if (!body.missing && body.text == null) return 'unchecked';
-  const hits = [];
-  for (const needle of needles) {
-    for (const variant of variants(needle)) {
-      const found = hitLines(body.text ?? '', variant);
-      if (found.length) { hits.push(...found); break; }
-    }
-  }
-  if (hits.length) return line === 0 || hits.some((hit) => Math.abs(hit - line) <= 3) ? 'ok' : `moved:${hits[0]}`;
+  const { mark, partial } = locateFragment(body.text ?? '', fragment, line);
+  if (mark) return mark;
+
+  // Every full match contains this line. Let Git narrow the files to read.
+  const anchor = fragment.reduce((a, b) => a.at(-1).length >= b.at(-1).length ? a : b);
   let unreadable = false;
-  for (const needle of needles) {
-    for (const variant of variants(needle)) {
-      const { files, complete } = source.others(variant);
-      if (!complete) unreadable = true;
-      for (const other of files) {
-        if (other === file) continue;
-        const body = source.read(other);
-        if (body.binary) continue;
-        if (body.text == null) { unreadable = true; continue; }
-        // git grep treats a multiline needle as alternative patterns; verify the whole fallback quote.
-        if (body.text.includes(variant)) return `other_file:${source.label(other)}`;
+  for (const variant of anchor) {
+    const { files, complete } = source.others(variant);
+    if (!complete) unreadable = true;
+    for (const other of files) {
+      if (other === file) continue;
+      const body = source.read(other);
+      if (body.binary) continue;
+      if (body.text == null) { unreadable = true; continue; }
+      if (body.text.includes(variant) && (fragment.length === 1 || locateFragment(body.text, fragment, 0).mark)) {
+        return `other_file:${source.label(other)}`;
       }
     }
   }
-  return unreadable ? 'unchecked' : 'MISSING';
+  if (unreadable) return 'unchecked';
+  return partial ? `partial:${partial}` : 'MISSING';
 }
 
 // A repeated citation describes the snapshot where it was raised, even after the author fixes the line.
@@ -144,7 +170,7 @@ export function checkQuotes(st, reply, snapshot, round) {
       if (recited) source ??= quoteSource(st, snapshot);
       const file = recited ? source?.resolve(issue.path) : null;
       issue.quoteCheck = {
-        mark: recited ? checkQuote(source, file, needlesFor(issue.quote), issue.line) : 'unchecked',
+        mark: recited ? checkQuote(source, file, quoteFragment(issue.quote), issue.line) : 'unchecked',
         round,
         path: file ? source.label(file) : issue.path,
         ...(snapshot?.tree ? { tree: snapshot.tree } : {}),
@@ -164,7 +190,9 @@ export function quoteCheckLine(issue, { includeOk = false, includeUnchecked = fa
   const detail = mark === 'MISSING' ? `not found${file ? ` in ${file}` : ''}`
     : mark.startsWith('moved:') ? `moved to line ${mark.slice(6)}${file ? ` in ${file}` : ''}`
       : mark.startsWith('other_file:') ? `found in ${mark.slice(11)}${file ? ` instead of ${file}` : ''}`
-        : file || '';
+        : mark.startsWith('partial:') ? `only part matches at line ${mark.slice(8)}${file ? ` in ${file}` : ''}`
+          : file || '';
   const context = `${detail}${at}`.trim();
-  return `Quote check: ${mark}${context ? ` — ${context}` : ''}`;
+  const request = mark.startsWith('partial:') ? '. Supply a fresh contiguous quote.' : '';
+  return `Quote check: ${mark}${context ? ` — ${context}` : ''}${request}`;
 }

@@ -113,6 +113,199 @@ async function test(name, fn) {
   console.log(`ok - ${name}`);
 }
 
+function snapshotFixture(name) {
+  const cwd = path.join(tmp, `ref-repo-${name}`);
+  const dir = path.join(tmp, `ref-state-${name}`);
+  fs.mkdirSync(cwd);
+  git(['init', '-q'], cwd);
+  const file = path.join(cwd, 'file.txt');
+  fs.writeFileSync(file, 'original\n');
+  git(['add', '.'], cwd);
+  commit('base', cwd);
+  const env = { AGENT_DUET_HOME: dir, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const run = (args, input = '') => duet(args, { cwd, env, input });
+  const ok = (args, input) => {
+    const r = run(args, input);
+    assert.equal(r.code, 0, r.err + r.out);
+    return r.out;
+  };
+  const refs = (sid) => git(['for-each-ref', '--format=%(refname)', `refs/agent-duet/${sid}/`], cwd).split('\n').filter(Boolean);
+  const saved = (sid) => JSON.parse(fs.readFileSync(path.join(dir, sid, 'state.json'), 'utf8'));
+  const start = () => {
+    scriptCodex([turn('approve', [])]);
+    return sessionId(ok(['start', '--kind', 'code']));
+  };
+  return { cwd, dir, file, env, run, ok, refs, saved, start };
+}
+
+await test('snapshot refs protect every code round and pending retry from gc without affecting git log', () => {
+  const { cwd, file, run, ok, refs, saved, start } = snapshotFixture('code');
+  const history = git(['log', '--all'], cwd);
+  fs.writeFileSync(file, 'reviewed\n');
+  const sid = start();
+  const tree = saved(sid).approval.tree;
+  git(['gc', '--prune=now'], cwd);
+  assert.equal(git(['cat-file', '-t', tree], cwd).trim(), 'tree');
+  assert.match(ok(['verify', '--session', sid]), /matches the approved tree/);
+  assert.equal(git(['log', '--all'], cwd), history);
+  assert.equal(refs(sid).length, 1, 'verify did not create its own ref');
+  assert.equal(git(['rev-parse', refs(sid)[0]], cwd).trim(), tree, 'ref points directly to the recorded tree');
+
+  git(['update-ref', '-d', refs(sid)[0]], cwd); // revive a session whose refs were pruned
+  scriptCodex([{ interrupt: true }, turn('approve', [])]);
+  fs.writeFileSync(file, 'submitted round two\n');
+  assert.equal(run(['reply', '--session', sid, '--responses', '-'], responses('edited', [])).code, 1);
+  const submitted = saved(sid).pending.snapshot.tree;
+  fs.writeFileSync(file, 'changed during interruption\n');
+  git(['gc', '--prune=now'], cwd);
+  assert.equal(git(['show', `${tree}:file.txt`], cwd), 'reviewed\n', 'reply restored the older round before gc');
+  assert.equal(git(['show', `${submitted}:file.txt`], cwd), 'submitted round two\n');
+  for (const ref of refs(sid)) git(['update-ref', '-d', ref], cwd);
+  ok(['retry', '--session', sid]);
+  git(['gc', '--prune=now'], cwd);
+  assert.deepEqual(saved(sid).rounds.map((r) => r.snapshot.tree), [tree, submitted]);
+  assert.deepEqual(refs(sid).map((ref) => git(['rev-parse', ref], cwd).trim()).sort(), [tree, submitted].sort());
+  ok(['discard', '--session', sid]);
+  assert.deepEqual(refs(sid), []);
+});
+
+await test('an owner-only code reply at the limit retains the accepted tree of a legacy review', () => {
+  const { cwd, file, refs, ok, saved } = snapshotFixture('owner-limit');
+  fs.writeFileSync(file, 'owner-reviewed content\n');
+  scriptCodex([turn('revise', [])]);
+  const sid = sessionId(ok(['start', '--kind', 'code', '--max-rounds', '1']));
+  git(['update-ref', '-d', refs(sid)[0]], cwd);
+  assert.match(ok(['reply', '--session', sid, '--responses', '-'], JSON.stringify({
+    responses: [], request_ruling: 'The owner accepts the submitted change.',
+  })), /Decision: DONE/);
+  git(['gc', '--prune=now'], cwd);
+  assert.equal(git(['show', `${saved(sid).approval.tree}:file.txt`], cwd), 'owner-reviewed content\n');
+  assert.match(ok(['verify', '--session', sid]), /matches the approved tree/);
+});
+
+await test('start prunes deleted and 30-day-inactive sessions and leaves fresh and other-home refs alone', () => {
+  const { cwd, dir, file, start, refs, ok } = snapshotFixture('prune');
+  fs.writeFileSync(file, 'working file\n');
+  const stale = start(), deleted = start(), blocked = start(), fresh = start();
+  const other = duet(['start', '--kind', 'code'], {
+    cwd, env: { AGENT_DUET_HOME: path.join(tmp, 'independent-state') },
+  });
+  // The fake exhausted its script, leaving its snapshot pending in another home.
+  assert.equal(other.code, 1, other.err);
+  const otherId = /retry --session ([\w-]+)/.exec(other.err)?.[1];
+  assert.ok(otherId);
+  const past = new Date(Date.now() - 31 * 86400_000);
+  fs.utimesSync(path.join(dir, stale, 'state.json'), past, past);
+  fs.utimesSync(path.join(dir, blocked, 'state.json'), past, past);
+  const badLock = path.join(dir, blocked, 'lock');
+  fs.rmSync(badLock, { force: true });
+  fs.mkdirSync(badLock);
+  fs.rmSync(path.join(dir, deleted), { recursive: true });
+  scriptCodex([turn('approve', [])]);
+  assert.match(ok(['start', '--kind', 'code']), new RegExp(`WARNING: could not prune snapshot refs for ${blocked}`));
+  assert.deepEqual(refs(stale), []);
+  assert.deepEqual(refs(deleted), []);
+  assert.equal(refs(fresh).length, 1);
+  assert.equal(refs(otherId).length, 1);
+  assert.equal(refs(blocked).length, 1, 'a failed lock acquisition leaves refs in place');
+  fs.rmdirSync(badLock);
+  start();
+  assert.deepEqual(refs(blocked), []);
+});
+
+await test('missing code snapshot gives an actionable verify and reply reviews the current full diff', () => {
+  const { cwd, file, refs, run, ok, start } = snapshotFixture('recovery');
+  fs.writeFileSync(file, 'first version\n');
+  const sid = start();
+  git(['update-ref', '-d', refs(sid)[0]], cwd);
+  fs.writeFileSync(file, 'recovery version\n');
+  git(['gc', '--prune=now'], cwd);
+  const verify = run(['verify', '--session', sid]);
+  assert.notEqual(verify.code, 0);
+  assert.match(verify.err, /snapshot .*no longer in the repository.*reply --session/i);
+  assert.doesNotMatch(verify.err, /bad object/);
+  scriptCodex([turn('approve', [])]);
+  assert.match(ok(['reply', '--session', sid, '--responses', '-'], responses('review again', [])), /Decision: DONE/);
+  assert.match(calls()[0].prompt, /previous snapshot is no longer in the repository[\s\S]*\+recovery version/);
+  assert.match(ok(['verify', '--session', sid]), /matches the approved tree/);
+
+  scriptCodex([{ interrupt: true }, turn('approve', [])]);
+  fs.writeFileSync(file, 'interrupted version\n');
+  assert.equal(run(['reply', '--session', sid, '--responses', '-'], responses('submitted again', [])).code, 1);
+  for (const ref of refs(sid)) git(['update-ref', '-d', ref], cwd);
+  fs.writeFileSync(file, 'new version for fresh retry\n');
+  git(['gc', '--prune=now'], cwd);
+  const retry = run(['retry', '--session', sid]);
+  assert.notEqual(retry.code, 0);
+  assert.match(retry.err, /snapshot .*no longer in the repository.*retry --fresh --session/i);
+  assert.match(ok(['retry', '--fresh', '--session', sid]), /Decision: DONE/);
+  assert.match(calls()[1].prompt, /\+new version for fresh retry/);
+});
+
+await test('build snapshots survive gc, finish and discard clean only their session, and lost snapshots return for review', () => {
+  const { cwd, file, start, ok, refs, saved } = snapshotFixture('build');
+  fs.writeFileSync(file, 'reviewed in main\n');
+  const review = start();
+  const matching = { status: 'matches', notes: 'The current content matches.' };
+  const approve = (sid) => ok(['review', '--session', sid, '--issues', '-'],
+    JSON.stringify({ verdict: 'approve', summary: 'approved', issues: [], request_check: matching }));
+  const build = () => {
+    scriptCodex([{ write: { 'made.txt': 'implemented\n' }, reply: { summary: 'made file', responses: [], questions: [], request_check: matching } }]);
+    return sessionId(ok(['start', '--kind', 'build', '--subject', '-'], "# Spec\n## Owner's request\n> Add a file.\n"));
+  };
+  const first = build();
+  git(['update-ref', '-d', refs(first)[0]], cwd);
+  approve(first);
+  const tree = saved(first).approval.tree;
+  git(['gc', '--prune=now'], cwd);
+  assert.equal(git(['cat-file', '-t', tree], cwd).trim(), 'tree');
+  assert.match(ok(['verify', '--session', first]), /matches the approved tree/);
+  assert.equal(refs(first).length, 1);
+  const abandoned = build();
+  ok(['finish', '--session', first]);
+  assert.deepEqual(refs(first), []);
+  assert.equal(refs(abandoned).length, 1);
+  ok(['discard', '--session', abandoned]);
+  assert.deepEqual(refs(abandoned), []);
+  assert.equal(refs(review).length, 1);
+
+  const recover = build();
+  const workfile = path.join(saved(recover).subject.worktree, 'made.txt');
+  fs.writeFileSync(workfile, 'unique second round\n');
+  approve(recover);
+  assert.match(ok(['finish', '--session', recover]), /back for review/);
+  assert.equal(refs(recover).length, 2, 'post-approval round retained');
+  for (const ref of refs(recover)) git(['update-ref', '-d', ref], cwd);
+  fs.writeFileSync(workfile, 'unique recovery round\n');
+  git(['gc', '--prune=now'], cwd);
+  const recovered = approve(recover);
+  assert.match(recovered, /snapshot .*no longer in the repository.*review --session/i);
+  assert.match(recovered, /^\+unique recovery round$/m);
+  assert.equal(saved(recover).phase, 'awaiting-review', 'a verdict cannot cover a replacement snapshot');
+  assert.match(approve(recover), /Decision: DONE/);
+  ok(['finish', '--session', recover]);
+  assert.deepEqual(refs(recover), []);
+});
+
+await test('ref write and cleanup failures warn without failing the review or discard', () => {
+  const { cwd, file, ok, refs } = snapshotFixture('warnings');
+  fs.writeFileSync(file, 'new\n');
+  const hooks = path.join(tmp, 'ref-hooks');
+  fs.mkdirSync(hooks);
+  git(['config', 'core.hooksPath', hooks], cwd);
+  const hook = path.join(hooks, 'reference-transaction');
+  const blockRefs = () => fs.writeFileSync(hook, '#!/bin/sh\nif test "$1" = prepared && grep -q " refs/agent-duet/"; then exit 1; fi\nexit 0\n', { mode: 0o755 });
+  blockRefs();
+  scriptCodex([turn('approve', []), turn('approve', [])]);
+  assert.match(ok(['start', '--kind', 'code']), /WARNING: snapshot ref maintenance failed/);
+  fs.unlinkSync(hook);
+  const sid = sessionId(ok(['start', '--kind', 'code']));
+  assert.equal(refs(sid).length, 1);
+  blockRefs();
+  assert.match(ok(['discard', '--session', sid]), /WARNING: snapshot ref maintenance failed/);
+  assert.equal(refs(sid).length, 1);
+});
+
 await compatibilityTests(test, tmp);
 await matchingTests(test, tmp);
 await normalizationTests(test, tmp);
@@ -1200,7 +1393,7 @@ await test('no brief: the prompt says none given and the reviewer can report no-
   assert.match(r.out, /Decision: DONE/);
 });
 
-await test('brief and build input refusals leave no session, worktree, branch or Codex call', () => {
+await test('brief, focus and build input refusals leave no session, worktree, branch or Codex call', () => {
   const invalidDocuments = [
     '', '## Claimed result\nEverything works.\n', "## Owner's request\n\n## Claimed result\nWorks.\n",
     "## Owner's request\n>   \n\n## Accepted amendments\n- none\n",
@@ -1208,6 +1401,8 @@ await test('brief and build input refusals leave no session, worktree, branch or
     "## Owner's request\n# Another section\nUnrelated text.\n",
   ];
   const cases = [
+    { args: ['--kind', 'audit', '--subject', '-', '--focus', 'failure handling'], input: 'Check the runner', message: /--focus.*audit task/i },
+    { args: ['--kind', 'build', '--subject', '-', '--focus', 'failure handling'], input: requestSpec, message: /--focus.*build specification/i },
     { args: ['--kind', 'plan', '--subject', '-', '--brief', '-'], input: ownerBrief, message: /stdin|--subject -/ },
     { args: ['--kind', 'audit', '--subject', '-', '--brief', '-'], input: ownerBrief, message: /--brief.*audit|audit.*--brief/ },
     { args: ['--kind', 'build', '--subject', '-', '--brief', '-'], input: requestSpec, message: /--brief.*spec|spec.*Owner's request/ },
@@ -2128,9 +2323,196 @@ await test('integrity/code revise cannot approve through the policy', () => {
     const r = duet(['start', '--kind', 'code'], { cwd, env: { FIXTURE_DECISIONS: JSON.stringify({ 1: action }) } });
     assert.equal(r.code, 0, r.err);
     const st = state(sessionId(r.out));
-    assert.notEqual(st.phase, 'done');
+    assert.equal(st.phase, 'escalated');
     assert.equal(st.approval, undefined);
+    assert.equal(calls().length, 1);
   }
+
+  scriptCodex([turn('revise', [])]);
+  const start = duet(['start', '--kind', 'code'], { cwd, env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  assert.match(start.out, /Decision: ESCALATE — the reviewer requested changes/);
+  assert.equal(calls().length, 1);
+});
+
+function assertSpecificsPrompt(prompt) {
+  assert.match(prompt, /\brevise\b/i);
+  assert.match(prompt, /(?:\bno|without (?:an?|any)) open issues?/i);
+  for (const word of ['issue', 'path', 'line', 'quote', 'approve']) {
+    assert.match(prompt, new RegExp(`\\b${word}s?\\b`, 'i'));
+  }
+}
+
+for (const kind of ['plan', 'file']) {
+  const start = (rounds = 4) => duet(['start', '--kind', kind, '--subject', 'a.js', '--max-rounds', String(rounds)], { env: realPolicy });
+  await test(`${kind}: a single command asks for specifics and records the reviewer's approval`, () => {
+    scriptCodex([turn('revise', []), turn('approve', [])]);
+    const result = start(2);
+    assert.equal(result.code, 0, result.err);
+    assert.match(result.out, /Decision: DONE/);
+    assert.match(result.out, /specifics|clarification/i);
+    assert.equal(calls().length, 2);
+    assertSpecificsPrompt(calls()[1].prompt);
+    const ledger = state(sessionId(result.out));
+    assert.equal(ledger.phase, 'done');
+    assert.deepEqual(ledger.rounds.map((r) => [r.n, r.verdict]), [[1, 'revise'], [2, 'approve']]);
+  });
+
+  await test(`${kind}: a concrete issue from the clarification round enters the normal review loop`, () => {
+    scriptCodex([turn('revise', []), turn('revise', [issue('C1', 'open')]), turn('approve', [issue('C1', 'resolved')])]);
+    const result = start();
+    assert.equal(result.code, 0, result.err);
+    assert.equal(calls().length, 2);
+    assert.match(result.out, /Decision: CONTINUE/);
+    const sid = sessionId(result.out);
+    assert.equal(state(sid).issues.C1.openedRound, 2);
+    const next = duet(['reply', '--session', sid, '--responses', '-'], {
+      input: responses('Corrected the issue', [{ id: 'C1', action: 'fixed', note: 'Changed a.js:1' }]), env: realPolicy,
+    });
+    assert.equal(next.code, 0, next.err);
+    assert.match(next.out, /Decision: DONE/);
+    assert.equal(calls().length, 3);
+  });
+
+  await test(`${kind}: two empty revise verdicts escalate even with rounds remaining`, () => {
+    scriptCodex([turn('revise', []), turn('revise', [])]);
+    const result = start();
+    assert.equal(result.code, 0, result.err);
+    assert.equal(calls().length, 2);
+    assert.match(result.out, /Decision: ESCALATE — the reviewer requested changes/);
+    assert.match(result.out, /specifics|clarification/i);
+    assert.equal(state(sessionId(result.out)).phase, 'escalated');
+  });
+
+  await test(`${kind}: an interrupted clarification is retried in the same round with the request for specifics`, () => {
+    scriptCodex([turn('revise', []), { interrupt: true }, turn('revise', [])]);
+    const failed = start();
+    assert.equal(failed.code, 1, failed.err);
+    assert.equal(calls().length, 2);
+    assertSpecificsPrompt(calls()[1].prompt);
+    const sid = retrySid(failed.err);
+    const pending = state(sid).pending;
+    assert.equal(pending.round, 2);
+    assert.equal(pending.promptDelivered, true);
+    const retry = duet(['retry', '--session', sid], { env: realPolicy });
+    assert.equal(retry.code, 0, retry.err);
+    assert.equal(calls().length, 3);
+    assert.ok(calls()[2].args.includes(pending.threadId));
+    assertSpecificsPrompt(calls()[2].prompt);
+    assert.match(retry.out, /Decision: ESCALATE — the reviewer requested changes/);
+    assert.match(retry.out, /specifics|clarification/i);
+    assert.deepEqual(state(sid).rounds.map((r) => r.n), [1, 2]);
+  });
+
+  await test(`${kind}: the round limit escalates an empty revise immediately and preserves the owner's ruling`, () => {
+    scriptCodex([turn('revise', [])]);
+    const result = start(1);
+    assert.equal(result.code, 0, result.err);
+    assert.match(result.out, /Decision: ESCALATE — the reviewer requested changes/);
+    assert.equal(calls().length, 1);
+    const sid = sessionId(result.out);
+    const ledger = state(sid);
+    ledger.phase = 'done'; // The same contradictory verdict persisted by a legacy runner.
+    ledger.decision = { action: 'done', reason: 'no open issues left', issues: [], enforced: true };
+    fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(ledger));
+    assert.match(duet(['status', '--session', sid]).out, /Decision: ESCALATE — the reviewer requested changes/);
+    const next = duet(['reply', '--session', sid, '--responses', '-'], {
+      input: JSON.stringify({ responses: [], request_ruling: 'The owner accepts the document as written.' }), env: realPolicy,
+    });
+    assert.equal(next.code, 0, next.err);
+    assert.match(next.out, /Decision: DONE/);
+    assert.match(duet(['status', '--session', sid]).out, /Decision: DONE/);
+    assert.equal(calls().length, 1);
+  });
+}
+
+if (process.platform !== 'win32') {
+  await test('session directory is private at creation and tightened when loaded', () => {
+    const root = path.join(tmp, 'session-modes');
+    const env = { AGENT_DUET_HOME: root };
+    const permissions = (dir) => fs.statSync(dir).mode & 0o777;
+    scriptCodex([turn('approve', [])]);
+    const previousMask = process.umask(0o022);
+    let start;
+    try {
+      start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env });
+    } finally {
+      process.umask(previousMask);
+    }
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    const dir = path.join(root, sid);
+    assert.equal(permissions(root), 0o755);
+    assert.equal(permissions(dir), 0o700);
+    for (const [before, after] of [[0o755, 0o700], [0o700, 0o700], [0o550, 0o500]]) {
+      fs.chmodSync(dir, before);
+      const { ctimeNs } = fs.statSync(dir, { bigint: true });
+      const status = duet(['status', '--session', sid], { env });
+      assert.equal(status.code, 0, status.err);
+      assert.equal(permissions(dir), after);
+      if (before === after) assert.equal(fs.statSync(dir, { bigint: true }).ctimeNs, ctimeNs);
+    }
+    fs.chmodSync(dir, 0o700);
+  });
+}
+
+for (const [command, change] of [['review', 'switch'], ['retry', 'switch'], ['review', 'moved tip']]) {
+  await test(`integrity/build ${command} refuses a ${change} before recording or launching the turn`, () => {
+    const steps = command === 'retry' ? [{ interrupt: true }] : [];
+    steps.push({ ...author('fixed'), write: { 'only-after-restore.txt': 'implemented\n' } });
+    const { sid, worktree, branch, base } = approvalBuild({ steps });
+    const review = () => duet(['review', '--session', sid, '--issues', '-'], {
+      input: reviewJSON('revise', [reviewIssue('C1', 'open')]),
+    });
+    if (command === 'retry') assert.equal(review().code, 1);
+    const run = command === 'retry' ? () => duet(['retry', '--session', sid, '--fresh']) : review;
+    if (change === 'switch') git(['checkout', '-qb', 'different-branch'], worktree);
+    else {
+      git(['add', 'covered.txt'], worktree);
+      commit('owner commit', worktree);
+    }
+
+    const stateFile = path.join(home, sid, 'state.json');
+    const before = fs.readFileSync(stateFile, 'utf8');
+    const count = calls().length;
+    const refused = run();
+    assert.equal(refused.code, 2, refused.err);
+    assert.match(refused.err, change === 'switch' ? /HEAD must be attached/ : /build branch .* moved/);
+    assert.equal(fs.readFileSync(stateFile, 'utf8'), before);
+    assert.equal(calls().length, count);
+    assert.ok(!fs.existsSync(path.join(worktree, 'only-after-restore.txt')));
+
+    if (change === 'switch') git(['checkout', '-q', branch], worktree);
+    else git(['reset', '--soft', base], worktree);
+    const restored = run();
+    assert.equal(restored.code, 0, restored.err);
+    assert.equal(calls().length, count + 1);
+    assert.ok(fs.existsSync(path.join(worktree, 'only-after-restore.txt')));
+  });
+}
+
+await test('integrity/build review distinguishes a replacement at the same tip from a locked, owned worktree', () => {
+  const { dir, sid, worktree, branch } = approvalBuild({ steps: [author('addressed feedback')] });
+  const review = () => duet(['review', '--session', sid, '--issues', '-'], {
+    input: reviewJSON('revise', [reviewIssue('C1', 'open')]),
+  });
+  git(['branch', '-m', 'saved-original'], worktree);
+  git(['checkout', '-qb', branch], worktree);
+  assert.equal(git(['rev-parse', branch], dir), git(['rev-parse', 'saved-original'], dir));
+  const before = state(sid);
+  const refused = review();
+  assert.equal(refused.code, 2, refused.err);
+  assert.match(refused.err, /cannot confirm that this session created build branch/);
+  assert.deepEqual(state(sid), before);
+  assert.equal(calls().length, 1);
+
+  git(['checkout', '-q', 'saved-original'], worktree);
+  git(['branch', '-D', branch], dir);
+  git(['branch', '-m', branch], worktree);
+  git(['worktree', 'lock', worktree], dir);
+  const restored = review();
+  assert.equal(restored.code, 0, restored.err);
+  assert.equal(calls().length, 2);
 });
 
 for (const change of ['detached', 'switched', 'recreated', 'recreated and moved', 'foreign', 'locked']) {
@@ -2292,6 +2674,67 @@ for (const end of ['finish', 'discard']) {
     if (end === 'finish') assert.equal(git(['show', subject.branch + ':partial']), 'before the failure\n');
   });
 }
+
+for (const withBase of [false, true]) {
+  await test(`code reviews explain divergent staged content${withBase ? ' with --base' : ''}`, () => {
+    const cwd = approvalRepo();
+    const startArgs = ['start', '--kind', 'code'];
+    if (withBase) {
+      const base = git(['rev-parse', 'HEAD'], cwd).trim();
+      startArgs.push('--base', base);
+      fs.writeFileSync(path.join(cwd, 'covered.txt'), 'a committed update\n');
+      git(['add', 'covered.txt'], cwd);
+      commit('change after base', cwd);
+      git(['restore', '--source', base, '--worktree', '--', 'covered.txt'], cwd);
+    }
+
+    const file = path.join(cwd, 'reviewed.txt');
+    fs.writeFileSync(file, 'staged only\n');
+    git(['add', 'reviewed.txt'], cwd);
+    git(['restore', '--source', 'HEAD', '--worktree', '--', 'reviewed.txt'], cwd);
+    const folders = fs.readdirSync(home).sort();
+    scriptCodex([]);
+    const refused = duet(startArgs, { cwd });
+    assert.equal(refused.code, 2, refused.err);
+    assert.match(refused.err, /working files match the base.*staged version differs for "reviewed\.txt"/);
+    assert.match(refused.err, /git restore --worktree -- <path>/);
+    assert.match(refused.err, /commit it and review with --base/);
+    assert.deepEqual(fs.readdirSync(home).sort(), folders);
+    assert.equal(fs.existsSync(fakeState), false);
+    assert.equal(git(['show', ':reviewed.txt'], cwd), 'staged only\n');
+
+    fs.writeFileSync(file, 'working version to review\n');
+    fs.writeFileSync(path.join(cwd, 'untracked.txt'), 'working only\n');
+    scriptCodex(Array.from({ length: 4 }, () => turn('approve', [])));
+    const started = duet(startArgs, { cwd });
+    assert.equal(started.code, 0, started.err);
+    const note = /^Note: this review covers the working files\. The staged version differs for "reviewed\.txt"\.$/m;
+    assert.match(started.out, note);
+    assert.match(calls()[0].prompt, /\+working version to review/);
+    const next = () => duet(['reply', '--session', sessionId(started.out), '--responses', '-'], { cwd, input: responses('review again', []) });
+    const stillDiffers = next();
+    assert.equal(stillDiffers.code, 0, stillDiffers.err);
+    assert.match(stillDiffers.out, note);
+    git(['add', 'reviewed.txt'], cwd);
+    for (const result of [next(), duet(startArgs, { cwd })]) {
+      assert.equal(result.code, 0, result.err);
+      assert.doesNotMatch(result.out, /staged version differs/);
+    }
+  });
+}
+
+await test('an empty code review names at most ten divergent staged paths', () => {
+  const cwd = approvalRepo();
+  const paths = Array.from({ length: 12 }, (_, n) => `stage-${String(n).padStart(2, '0')}.txt`);
+  for (const name of paths) fs.writeFileSync(path.join(cwd, name), 'only staged\n');
+  git(['add', '--', ...paths], cwd);
+  for (const name of paths) fs.unlinkSync(path.join(cwd, name));
+  const refused = duet(['start', '--kind', 'code'], { cwd });
+  assert.equal(refused.code, 2, refused.err);
+  for (const name of paths.slice(0, 10)) assert.ok(refused.err.includes(name));
+  assert.match(refused.err, /2 more/);
+  for (const name of paths.slice(10)) assert.ok(!refused.err.includes(name));
+});
 
 await test('integrity/code verify accepts unstaged and partially staged approved paths', () => {
   const cwd = approvalRepo();
@@ -2714,6 +3157,39 @@ const idsIn = (phase) => fs.readdirSync(home).filter((d) => {
 });
 const oneSlot = { AGENT_DUET_MAX_PARALLEL: '1', AGENT_DUET_QUEUE_POLL_MS: '50' };
 
+await test('queue: a waiting build checks the branch at launch and can retry after restoration', async () => {
+  const cwd = approvalRepo();
+  scriptCodex([{ hang: true }, { ...author('implemented'), write: { 'built.txt': 'done\n' } }]);
+  const holder = duetAsync(['start', '--kind', 'file', '--subject', 'covered.txt'], { cwd, env: oneSlot });
+  await waitFor(() => callCount() === 1);
+  const holderId = idsIn('awaiting-codex').find((sid) => state(sid).cwd === cwd);
+  const holderPid = Number(lockHolderPid(holderId));
+  assert.ok(holderPid > 0);
+  const build = duetAsync(['start', '--kind', 'build', '--subject', '-'], { cwd, env: oneSlot, input: requestSpec });
+  let sid, subject;
+  try {
+    await waitFor(() => (sid = idsIn('queued').find((id) => state(id).subject.repo === cwd)));
+    subject = state(sid).subject;
+    git(['checkout', '-qb', 'different-branch'], subject.worktree);
+  } finally {
+    process.kill(holderPid, 'SIGTERM');
+    await holder;
+  }
+  const stopped = await build;
+  assert.equal(stopped.code, 1, stopped.err);
+  assert.match(stopped.err, /HEAD must be attached/);
+  assert.equal(state(sid).phase, 'codex-failed');
+  assert.match(state(sid).pending.error, /HEAD must be attached/);
+  assert.equal(calls().length, 1);
+  assert.ok(!fs.existsSync(path.join(subject.worktree, 'built.txt')));
+  git(['checkout', '-q', subject.branch], subject.worktree);
+  const retried = duet(['retry', '--session', sid], { env: oneSlot });
+  assert.equal(retried.code, 0, retried.err);
+  assert.equal(calls().length, 2);
+  assert.equal(state(sid).phase, 'awaiting-review');
+  assert.ok(fs.existsSync(path.join(subject.worktree, 'built.txt')));
+});
+
 await test('queue: with one slot the next turns wait as queued, then run in the order they queued', async () => {
   scriptCodex([{ delayMs: 1500, ...turn('approve', []) }, { delayMs: 300, ...turn('approve', []) }, turn('approve', [])]);
   for (const n of ['A', 'B', 'C']) fs.writeFileSync(path.join(tmp, `queue-${n}.md`), `queue-${n}-content\n`);
@@ -3133,14 +3609,55 @@ await test('quotes: absent paths search the snapshot and short multiline quotes 
       quotedIssue('C2', 'alpha\nbeta', { path: 'lines.txt', line: 6 }),
       quotedIssue('C3', 'alpha\nbeta', { path: 'invented.txt' }),
       quotedIssue('C4', 'alpha\nabsent', { path: 'invented.txt' }),
+      quotedIssue('C5', 'alpha\nabsent', { path: 'lines.txt' }),
+      quotedIssue('C6', 'alpha\n  beta', { path: 'lines.txt' }),
     ];
     const snapshot = ['code', 'build'].includes(kind) ? { tree } : { docs };
     const checks = checkQuotes({ kind, cwd: dir, issues: {} }, { issues }, snapshot, 1);
     marks[kind] = Object.values(checks).map((c) => c.mark);
     assert.equal(checks.C3.path, 'invented.txt');
   }
-  const expected = ['moved:6', 'ok', 'other_file:lines.txt', 'MISSING'];
+  const expected = ['moved:6', 'ok', 'other_file:lines.txt', 'MISSING', 'MISSING', 'MISSING'];
   assert.deepEqual(marks, { code: expected, build: expected, file: expected, plan: expected });
+});
+
+await test('quotes: check complete multiline fragments in every review kind and prefer a whole match over a partial one', () => {
+  const dir = approvalRepo();
+  const heading = '## Shipping decision';
+  const ship = 'Shipping is approved.';
+  const block = 'Shipping is blocked.';
+  const docs = ['decision.md', 'other.md'].map((listed, i) => {
+    const file = path.join(dir, listed);
+    const lines = i ? [heading, block] : [heading, '  ', `  ${ship}  `, 'OK', 'Ship on Monday.', '}'];
+    fs.writeFileSync(file, lines.join('\r\n') + '\r\n');
+    return { listed, path: file, exists: true, snap: file };
+  });
+  git(['-c', 'core.autocrlf=false', 'add', '--', ...docs.map((d) => d.listed)], dir);
+  const tree = git(['write-tree'], dir).trim();
+  for (const kind of ['code', 'build', 'plan', 'file']) {
+    const cases = [
+      [`${heading}\nDo not ship yet.`, 1, 'partial:1'],
+      [`${heading}\n${ship}`, 1, 'ok'],
+      [` +${heading}\r\n\r\n-Shipping is approved\r\n + OK `, 1, 'ok'],
+      [`${heading}\n${ship}\nOK`, 15, 'moved:1'],
+      [`${heading}\n${block}`, 1, 'other_file:other.md'],
+      [`${ship}\nShip on Monday.`, 3, 'partial:3'],
+      [`${ship}\nNO\nShip on Monday.`, 3, 'partial:3'],
+      [`OK\n${ship}`, 1, 'partial:3'],
+      [`${heading}\n${heading}`, 1, 'partial:1'],
+      ['const total = computeTotal(items);\n}', 5, 'MISSING'],
+      ['Ship on Monday.\n}', 5, 'ok'],
+      ['  Ship on Mond  \nDo not ship yet.', 5, 'partial:5'],
+      ['  Ship on Mon  \nDo not ship yet.', 5, 'MISSING'],
+      ['+Ship on Mon\nDo not ship yet.', 5, 'MISSING'],
+      ['OK\nShip on Mond\nDo not ship yet.', 4, 'partial:5'],
+      ['No supporting evidence.\nDo not ship yet.', 1, 'MISSING'],
+    ];
+    const issues = cases.map(([quote, line], i) => quotedIssue(`C${i + 1}`, quote, { path: 'decision.md', line }));
+    const snapshot = ['code', 'build'].includes(kind) ? { tree } : { docs };
+    const checks = checkQuotes({ kind, cwd: dir, issues: {} }, { issues }, snapshot, 1);
+    assert.deepEqual(Object.values(checks).map((check) => check.mark), cases.map(([, , mark]) => mark), kind);
+  }
 });
 
 await test('quotes: code marks ok, moved, other_file, MISSING and unchecked, using the saved tree despite reviewer writes', () => {
@@ -3162,6 +3679,7 @@ await test('quotes: code marks ok, moved, other_file, MISSING and unchecked, usi
     quotedIssue('C11', snapshotQuote, { line: 5 }), // distance 3 is still ok
     quotedIssue('C12', snapshotQuote, { line: 6 }),
     quotedIssue('C13', snapshotQuote, { path: '../outside.js' }),
+    quotedIssue('C14', `${snapshotQuote}\nThe decision is reversed.`),
   ];
   scriptCodex([{ ...turn('revise', issues), write: { 'checked.js': `${changedQuote}\n`, [otherQuoteFile]: 'gone from disk\n' } }]);
   const index = fs.readFileSync(path.join(quoteRepo, '.git', 'index'));
@@ -3169,7 +3687,7 @@ await test('quotes: code marks ok, moved, other_file, MISSING and unchecked, usi
   assert.equal(r.code, 0, r.err);
   quoteSession = sessionId(r.out);
   const s = state(quoteSession);
-  const marks = ['ok', 'moved:2', `other_file:${otherQuoteFile}`, 'MISSING', 'unchecked', 'ok', 'unchecked', 'unchecked', 'unchecked', 'ok', 'ok', 'moved:2', 'unchecked'];
+  const marks = ['ok', 'moved:2', `other_file:${otherQuoteFile}`, 'MISSING', 'unchecked', 'ok', 'unchecked', 'unchecked', 'unchecked', 'ok', 'ok', 'moved:2', 'unchecked', 'partial:2'];
   assert.deepEqual(Object.values(s.issues).map((i) => i.quoteCheck.mark), marks);
   for (const i of Object.values(s.issues)) {
     assert.equal(i.quoteCheck.round, 1);
@@ -3188,6 +3706,7 @@ await test('quotes: code marks ok, moved, other_file, MISSING and unchecked, usi
   for (const text of [r.out, status.out, report.out]) {
     assert.match(text, /Quote check: MISSING — not found in checked\.js at snapshot [\da-f]{10}/);
     assert.match(text, /Quote check: moved:2 — moved to line 2/);
+    assert.match(text, /Quote check: partial:2 .*fresh contiguous quote/);
     assert.ok(text.includes(`Quote check: other_file:${otherQuoteFile}`), text);
   }
   assert.match(report.out, /Quote check: ok/);
@@ -3205,7 +3724,7 @@ await test('quotes: MISSING needs an answer; later citations use their own snaps
   assert.equal(state(quoteSession).issues.C4.status, 'open');
   scriptCodex([turn('revise', [
     ...Object.keys(before.issues).map((iid) => iid === 'C4' ? quotedIssue(iid, changedQuote, { line: 1 }) : issue(iid, 'open')),
-    quotedIssue('C14', snapshotQuote),
+    quotedIssue('C15', snapshotQuote),
   ])]);
   const r = duet(['reply', '--session', quoteSession, '--responses', '-'], {
     input: responses('checked each citation', Object.keys(before.issues).map((iid) => ({ id: iid, action: 'disputed', note: 'Please re-cite against the saved tree.' }))),
@@ -3218,17 +3737,18 @@ await test('quotes: MISSING needs an answer; later citations use their own snaps
   assert.equal(s.issues.C4.quoteCheck.tree, s.rounds[1].snapshot.tree);
   assert.equal(s.issues.C4.history[0].quoteCheck.mark, 'MISSING');
   assert.equal(s.issues.C4.history.at(-1).quoteCheck.mark, 'ok');
-  assert.equal(s.issues.C14.quoteCheck.mark, 'MISSING', 'the first snapshot citation no longer exists in round 2');
+  assert.equal(s.issues.C15.quoteCheck.mark, 'MISSING', 'the first snapshot citation no longer exists in round 2');
   assert.deepEqual(s.issues.C2.quoteCheck, before.issues.C2.quoteCheck);
   assert.equal(s.issues.C2.quote, snapshotQuote);
   assert.deepEqual(s.rounds[1].quoteChecks.C2, before.issues.C2.quoteCheck);
   assert.match(calls()[0].prompt, /Quote check: MISSING/);
   assert.match(calls()[0].prompt, /Quote check: moved:2/);
   assert.match(calls()[0].prompt, /Quote check: unchecked/);
+  assert.match(calls()[0].prompt, /Quote check: partial:2 .*fresh contiguous quote/);
   assert.match(calls()[0].prompt, /<output_contract>[\s\S]*path:[\s\S]*line:[\s\S]*quote:/);
 });
 
-await test('quotes: deduplicate the three longest needles, use short/multiline fallbacks and strip a diff marker once', () => {
+await test('quotes: repeated and short lines stay in the fragment, and a diff marker is stripped only once', () => {
   const dir = approvalRepo();
   const present = 'const quotedValue = true;';
   fs.writeFileSync(path.join(dir, 'checked.js'), `${present}\nabc123\nxyz789\n+const actualPlus = true;\n`);
@@ -3249,10 +3769,53 @@ await test('quotes: deduplicate the three longest needles, use short/multiline f
   const r = duet(['start', '--kind', 'code'], { cwd: dir });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(Object.values(state(sessionId(r.out)).issues).map((i) => i.quoteCheck.mark),
-    ['ok', 'MISSING', 'ok', 'ok', 'unchecked', 'ok', 'ok', 'ok', 'MISSING', 'ok', 'ok']);
+    ['partial:1', 'partial:1', 'ok', 'ok', 'unchecked', 'ok', 'ok', 'ok', 'MISSING', 'ok', 'ok']);
   const { issues } = state(sessionId(r.out));
   assert.equal(issues.C10.line, 0);
   assert.equal(issues.C11.line, 0);
+});
+
+await test('large documents: each round names the saved copies to read and accepts the listed path or copy in citations', () => {
+  const dir = approvalRepo();
+  const first = 'These are the initial instructions.';
+  const second = 'These are the revised instructions.';
+  const document = (heading) => `${heading}\n${'x'.repeat(150_001)}\n`;
+  fs.writeFileSync(path.join(dir, 'large.md'), document(first));
+  fs.writeFileSync(path.join(dir, 'extra.md'), 'Supporting instructions.\n');
+  const citation = (id, quote, file) => quotedIssue(id, quote, { path: file, line: 1 });
+  scriptCodex([{ ...turn('revise', [citation('C1', first, './large.md')]), write: { 'large.md': document(second) } }]);
+  const r1 = duet(['start', '--kind', 'file', '--subject', './large.md', '--subject', 'extra.md'], {
+    cwd: dir, env: { AGENT_DUET_HOME: path.relative(dir, home) },
+  });
+  assert.equal(r1.code, 0, r1.err);
+  const sid = sessionId(r1.out);
+  const checkPrompt = (docs) => {
+    const prompt = calls()[0].prompt;
+    assert.match(prompt, /Read this round's saved copies/);
+    for (const d of docs) assert.ok(prompt.includes(`Cite ${JSON.stringify(d.listed)}. Read ${JSON.stringify(d.snap)}`), prompt);
+    assert.doesNotMatch(prompt, /<subject_file/);
+  };
+  const saved = state(sid).rounds[0].snapshot.docs;
+  checkPrompt(saved);
+  assert.equal(state(sid).issues.C1.quoteCheck.mark, 'ok');
+  assert.equal(fs.readFileSync(saved[0].snap, 'utf8'), document(first));
+  assert.equal(fs.readFileSync(path.join(dir, 'large.md'), 'utf8'), document(second));
+
+  const nextCopy = path.join(home, sid, 'snapshots', 'r2', '0.md');
+  scriptCodex([{ ...turn('revise', [citation('C1', second, './large.md'), citation('C2', second, nextCopy)]),
+    write: { 'large.md': 'changed again\n' } }]);
+  const r2 = duet(['reply', '--session', sid, '--responses', '-'], {
+    input: responses('Updated the instructions.', [{ id: 'C1', action: 'fixed', note: 'Review the revised instructions.' }]),
+  });
+  assert.equal(r2.code, 0, r2.err);
+  const final = state(sid);
+  checkPrompt(final.rounds[1].snapshot.docs);
+  for (const d of saved) assert.ok(!calls()[0].prompt.includes(d.snap));
+  for (const i of Object.values(final.issues)) {
+    assert.equal(i.quoteCheck.mark, 'ok');
+    assert.equal(i.quoteCheck.path, './large.md');
+  }
+  assert.equal(fs.readFileSync(nextCopy, 'utf8'), document(second));
 });
 
 await test('quotes: plan/file reviews read snapshot copies and accept a single empty path, listed symlink, relative or absolute path', () => {

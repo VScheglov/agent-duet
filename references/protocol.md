@@ -33,21 +33,22 @@ Each event can support one claim. Whole-command matches take priority over segme
 
 ## Quote checks
 
-Each issue has a separate `path`, `line` and `quote`. Before recording a review, the runner checks new or changed citations on open issues against that round's immutable snapshot: the tree object for code/build, or saved subject-file copies for plan/file. Plan/file paths may be as listed, relative to the session cwd, or absolute; an empty path selects the only subject file. It searches up to three longest distinct trimmed quote lines of at least 12 characters, falling back to the whole trimmed quote at 6 characters. A leading diff marker is stripped once if the original needle is not found.
+Each issue has a separate `path`, `line` and `quote`. Before recording a review, the runner checks new or changed citations on open issues against the round's saved Git tree (code/build) or document copies (plan/file). When documents exceed the inline limit, the prompt names the saved copy to read for each listed path. Both paths are valid citations. Original document paths may also be relative to the session cwd or absolute. An empty path selects the only subject file.
 
-If a usable path is absent from the snapshot, the runner searches the other snapshot files and records `other_file:<F>` or, after a complete search with no match, `MISSING`. LF and CRLF line endings compare equally. Line numbers refer to the original snapshot.
+A multiline quote matches as one fragment. Each non-blank quoted line, including short lines, must match a successive non-blank line of the file in order. A line may quote part of a file line. Matching tolerates surrounding whitespace, a leading diff marker and LF or CRLF endings. If every trimmed line is shorter than 12 characters, the runner searches for the complete trimmed quote literally, including internal whitespace and line breaks. This fallback requires at least six characters and checks only the whole quote. All line numbers refer to the original snapshot.
 
 | Mark | Meaning |
 |---|---|
-| `ok` | A needle occurs in the cited file within 3 lines of `line`, or anywhere when `line` is 0. |
-| `moved:<L>` | A needle occurs in the cited file farther away; L is the first hit. |
-| `other_file:<F>` | No needle occurs in the cited file, but one occurs in snapshot file F. |
-| `MISSING` | No needle occurs anywhere in the readable snapshot. |
-| `unchecked` | No quote, no usable path or needle, an unreadable snapshot/file, or a binary cited file. |
+| `ok` | The fragment starts within three lines of the cited `line`, or anywhere in the cited file when `line` is 0. |
+| `moved:<L>` | The fragment starts farther away in the cited file. L is the first matching start line. |
+| `other_file:<F>` | The complete fragment occurs in another snapshot file F. This takes precedence over a partial match in the cited file and can also identify a quote whose cited path is absent from the snapshot. |
+| `partial:<L>` | The complete multiline fragment was absent. L is the first line in the cited file that matches a quoted line at least 12 characters long after trimming. Ask for a fresh contiguous quote. |
+| `MISSING` | A complete search found neither a complete nor a partial match. For the short-quote fallback, this means the literal quote was absent everywhere. |
+| `unchecked` | The quote or path is unusable, the search could not finish, or the cited file is binary. |
 
-Summaries and author prompts show moved, other-file and missing citations; subsequent reviewer prompts also show `unchecked`. The report keeps every mark and its round; the pane flags missing and other-file citations only on open issues. An existing open issue is checked again only when it carries a nonempty quote and its quote or path changes; changing only the line does not trigger a check. Replies that resolve or withdraw an issue, and replies with unchanged or absent quotes, keep the earlier citation and check. This preserves evidence of the original problem after a fix removes the quoted code. Older issues without a check remain unchecked until re-cited while open.
+Summaries, `status` and author prompts show moved, other-file, partial and missing citations. Subsequent reviewer prompts also show `unchecked`. The report keeps every mark and its round. The pane flags partial, missing and other-file citations only on open issues. An existing open issue is checked again only when it carries a nonempty quote and its quote or path changes; changing only the line does not trigger a check. Replies that resolve or withdraw an issue, and replies with unchanged or absent quotes, keep the earlier citation and check. This preserves evidence of the original problem after a fix removes the quoted code. Older issues without a check remain unchecked until re-cited while open.
 
-`MISSING` is a reason to ask the delegate to re-cite, not proof that the issue is wrong. Inspect the evidence before using a mark in a dispute. A mark never resolves, withdraws or parks an issue and never changes the stop decision; every open issue still needs an answer.
+For `MISSING`, ask the delegate to re-cite. Inspect the evidence before using any mark in a dispute. Marks never resolve, withdraw or park an issue and never change the stop decision. Every open issue still needs an answer.
 
 ## Actions
 
@@ -80,6 +81,8 @@ Concede as soon as the delegate brings evidence that was not considered: fix and
 
 ## Escalation for the user
 
+A `revise` verdict requires a later approval or an owner decision before `DONE`. In a plan or file review, when there are no open or parked issues and a round remains, the runner starts one more reviewer round in the same command. It asks the reviewer to approve or raise each required change as an issue with its path, line and quote. The summary records the request, and `retry` repeats it if that round is interrupted. Handle any issues raised through the normal review loop. A second empty `revise` escalates to the owner. If the first empty `revise` comes at the round limit, it escalates immediately.
+
 Use the user's language. For each issue:
 
 **C3 [high] Soft or hard delete** (`src/users/delete.ts:40`)
@@ -101,6 +104,7 @@ For a request-check escalation, present the reviewer's notes and the decision ne
 
 - After context compaction, run `status` from the working directory or the build's source repository. If several sessions match, use `list` and pass the chosen ID with `--session`.
 - Before Claude or the owner manually commits reviewed code, run `verify --session <id>` in the foreground. The working tree must match the approved snapshot. You can verify before staging or stage a subset of the reviewed files. Each staged addition, modification or deletion must match its approved entry. Paths marked `not staged` are informational. Correct any `unapproved staged content` and rerun `verify` after changing the index. Working paths are labeled `covered`, `edited-after-review`, or `never-reviewed`. If working content differs, use the printed `reply --session <id> --responses -` command with `{"changes": "<what changed after the approval>", "responses": []}` to have the delegate review the current content again. `status` also shows a one-line verdict for a done code or build session.
+- If Git has collected a needed snapshot, review the current files again with `reply` (or `review` in a build). For an interrupted code review whose pending snapshot was collected, run `retry --fresh`.
 - In a build, `finish` commits only approved content; worktree or commit-hook drift returns as a review round with no commit left on the branch. `finish --unreviewed` bypasses the checks only on the owner's explicit word and records that decision in the commit and report.
 - After a network, timeout or login failure, fix the cause in the selected CLI, then `retry`. It resends unacknowledged round instructions and feedback in the existing conversation when possible. A confirmed interruption resumes the snapshot submitted for that attempt. For agy, `init` identifies the conversation and a `user_input` or later step confirms delivery. For MCP waits, check the VPN, network and `agy mcp list`. For a credential error, restore access to the keychain and sign in from a terminal with your real `HOME`. A completed agy answer lists any denied actions. If an MCP denial ends a read-only turn, check the tool's Antigravity grant or start a new audit with MCP forbidden in the task or with `--engine codex`. For other denials, check the allowed tools in agy's settings.
 - When the owner asks to close an idle audit or review, run `discard --session <id>`. The ledger and report record when it was discarded and from which phase. The session files are kept and the session cannot be continued.

@@ -174,7 +174,7 @@ The setting applies to sessions opened after the change. It also raises the long
 /agent-duet file docs/spec.md         review any files: test cases, SQL, specs, configuration
 /agent-duet build                     have the delegate implement a task in its own worktree
 /agent-duet audit                     one-off read-only audit with a report of findings
-/agent-duet code -- check migrations  text after `--` sets the focus
+/agent-duet code -- check migrations  text after `--` sets the review focus
 /agent-duet code --engine agy         use agy instead of Codex (works with any mode)
 /agent-duet status                    current progress, also after context compaction
 /duet                                 open the live pane
@@ -185,6 +185,8 @@ You can also ask in plain language: “have Codex review this”, “have agy re
 **Who runs what.** You talk to Claude, and Claude drives each session through the runner's subcommands: `start`, `reply`, `review`, `retry`, `verify`, `finish`, `discard` and `status`. Where this README mentions one of them, Claude runs it for you: just ask, for example “retry the interrupted turn” or “finish the build”.
 
 Run `list` from the source repository or the build worktree to find a build. If several sessions match, choose one with `--session <id>` for `status`, `verify` or another session command.
+
+In `plan`, `code` and `file`, Claude passes the text after `--` as `--focus`. For a build, put the focus in the specification. For an audit, put it in the task. Both modes refuse `--focus`.
 
 **Engine.** It is chosen when a session starts, with `--engine codex|agy`. Without the option, `AGENT_DUET_ENGINE` applies, then `codex`. A session keeps its engine: `reply`, `review` and `retry` cannot change it, so start a new session to use the other one. Sessions from before 0.12.0 have no engine field and stay Codex sessions.
 
@@ -205,8 +207,9 @@ reply ─► delegate (same session, resume): resolved · withdrawn · open + co
 ```
 
 - Each issue keeps its ID for the whole session. The delegate sees Claude's answers and the diff between rounds.
+- In plan, file, code and build reviews, a `revise` verdict requires a later approval or your decision before `DONE`. In a plan or file review, if no issue is open or parked and a round remains, the runner uses that round to ask the reviewer to approve or give each required change with its path, line and quote. If the reviewer again returns an empty `revise`, the runner escalates to you. If the first empty `revise` comes at the round limit, it escalates immediately.
 - If you rule for the current version (`owner-decided`), the issue closes even if the delegate disagrees.
-- Reaching the round limit always escalates, whatever the policy decides.
+- If the policy calls for another round at the round limit, the runner escalates to you.
 - Claude never commits anything.
 
 ## Stop policy (`scripts/policy.mjs`)
@@ -234,7 +237,7 @@ The thresholds are the `MAX_DISPUTES` and `STALL_ROUNDS` constants. If you chang
 4. Claude reviews the round's diff, runs the tests in the worktree itself, and raises issues C1…Cn. The delegate fixes or disputes them. The [stop policy](#stop-policy-scriptspolicymjs) is the same as in a review; deadlocks come to you (and to the `/duet` pane).
 5. When everything is agreed and you approve, `finish` commits the work on the branch and removes the worktree; you merge the branch yourself. A title in Conventional Commits form (`feat: …`, `fix(scope)!: …`) becomes the commit subject as written; any other title gets the `agent-duet: ` prefix unless it already has it. The commit body names the engine that implemented the work and credits Claude's review. `discard` deletes both the worktree and the branch.
 
-Both commands check that the registered worktree is on the build branch at the expected commit. After a stopped or failed turn exits, you can choose `discard` or `finish --unreviewed`. Discard refuses finished and previously discarded builds.
+The runner checks that the registered worktree is on the build branch at the expected commit before recording a review, starting a delegate turn, finishing or discarding. If this check fails after the turn gets its queue slot, restore the checkout and run `retry`. After a stopped or failed turn exits, you can choose `discard` or `finish --unreviewed`. Discard refuses finished and previously discarded builds.
 
 If the build branch has moved, `finish` (including `--unreviewed`) and `discard` stop. In the build worktree, inspect the commits with the printed `git log --oneline <base>..<branch>` command. You can finish the branch by hand. To continue with the runner, save the current tip on another branch, run `git reset --soft <base>` in the build worktree, and rerun the original command. The soft reset preserves the index and working files.
 
@@ -272,9 +275,11 @@ The runner checks what both sides claim, so the result does not rest on their wo
 
 **Approval is tied to the reviewed tree.** `finish` checks the worktree before committing and checks the commit and worktree again after hooks run. Changed files, including new files left by hooks, go back for review with the finish commit undone. On your explicit instruction, `finish --unreviewed` records the override in the commit and report, even for an empty change. Before a manual code-review commit, run `verify`. It accepts no staged changes or any subset of the reviewed files. The working tree and each staged change must match the approved snapshot. The output lists remaining reviewed changes as `not staged` and flags any `unapproved staged content` to correct before committing. If working files changed, use the printed `reply` command for another review. Paths are labeled `covered`, `edited-after-review` or `never-reviewed`. After a build finishes, `verify` checks its branch and reports if it has been deleted.
 
-**Quotes in issues.** Each issue quotes the lines it is about. Before a round is recorded, new or changed quotes on open issues are checked against the reviewed snapshot and marked `ok`, `moved:<L>` (found at line L), `other_file:<F>` (found in file F), `MISSING` or `unchecked`. Closing replies and unchanged quotes keep their earlier mark. Summaries and prompts show quote problems, the report keeps the marks, and `/duet` flags missing or other-file quotes on open issues only. A mark never closes an issue or changes the stop decision; `MISSING` asks for a fresh quote and does not dismiss the issue.
+Code reviews cover the working files. The round summary names staged paths whose working version differs. If the working files match the base, use `git restore --worktree -- <path>` to review the staged version, or commit it and review with `--base`.
 
-If a usable path is absent, the runner searches the saved snapshot. A hit gives `other_file:<F>`. A complete search with no hit gives `MISSING`. Multiline quotes match across LF and CRLF line endings and keep their original line numbers.
+**Quotes in issues.** The runner checks new or changed quotes on open issues against the round's snapshot. A multiline quote must match successive non-blank lines in order. Original line numbers are preserved for both LF and CRLF files. When plans or files are too large to include in a prompt, the delegate reads that round's saved copies. Citations can use either the listed path or the saved copy's path.
+
+A complete fragment gets `ok` near the cited line, `moved:<L>` if it starts farther away at line L, or `other_file:<F>` if it occurs in snapshot file F instead. If the fragment is absent but one of its quoted lines of at least 12 trimmed characters occurs in the cited file, `partial:<L>` gives the first line matching that threshold. When every trimmed line is shorter than 12 characters, the runner treats the whole trimmed quote (at least six characters) as one literal string, including internal spaces and line breaks. An isolated line cannot earn `partial` in this case. A complete search with no match gives `MISSING`. Unusable citations or incomplete searches can give `unchecked`. For `partial` or `MISSING`, ask for a fresh contiguous quote. Summaries, `status` and prompts show quote problems. The report keeps the marks, and `/duet` flags partial, missing and other-file quotes on open issues. Closing replies and unchanged citations retain their earlier mark. Marks never close issues or change the stop decision.
 
 **Verification receipts.** In reviews and builds, DONE carries a verification label. Behind it is a *verification receipt*: the runner compares the commands the delegate says it ran with the command events saved from its turn, and shows outcomes, skips with reasons, unconfirmed or contradicted claims, and gaps in the summaries, `report.md` and `/duet`. The labels are `executed` (all checks confirmed, no skips or gaps), `partial` (some confirmed, coverage incomplete), `static-analysis-only` (none confirmed) and `unknown` (an older reply without a receipt). A confirmed failure can still be `executed`. The label never changes the stop decision and does not include the checks Claude runs itself when reviewing a build.
 
@@ -296,7 +301,7 @@ Each live Claude session carries its own selected task, pending choices and expa
 
 When you open `/duet`, the status beside the task title tells you whose turn it is. The pane shows the sections that apply to the selected task.
 
-- **Tasks.** If the session has several tasks, select a row to switch. Each row shows its status, and the selected row is marked.
+- **Tasks.** If the session has several tasks, select a row to switch. Each row shows its status, and the selected row is marked. A task in this Claude session that awaits your decision stays in the list and counts in the band and footer even after 12 hours. The usual activity window applies again once it leaves escalation.
 - **Status.** The chip shows elapsed time while the delegate works, queue position while it waits, and whose turn comes next. Under it are the subject, engine, model and round number.
 - **Your decision.** Each disputed issue has a card with its severity, both positions and two buttons. For one issue, click a side to send your decision immediately. With the pane focused, `1` chooses the delegate and `2` chooses Claude. For several issues, choose sides for as many as you’re ready to settle, then send those decisions together. Each submitted card shows the side you chose. The other cards stay open for your next batch. A disagreement about the original request shows both assessments. After a round failure, the card explains what happened and how to retry. A warning card flags read-only violations and checks that failed or lack confirming evidence. For a confirmed failure it shows the command and exit code.
 - **Now.** During a round, follow the current action, the delegate’s latest message in Markdown, its checklist and recent commands. After two quiet minutes, the pane shows how long the delegate has been running its command or thinking. It also shows when its log last changed, if known.
@@ -417,6 +422,9 @@ Replace `ru` with `en`, `zh` or `auto` as needed. `--values-stdin` reads a JSON 
 | `assets/` | README images; `assets/capture/pane.mjs` redraws the pane images from a scripted demo review |
 | `tests/` | `run.mjs`: runner and policy; `mod.mjs`: the module on a stand-in for Claude Code's plugin runtime; `pane.test.tsx`: the pane rendered through Claude Code's own plugin test kit |
 | `~/.local/state/agent-duet/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md` |
+| `refs/agent-duet/<id>/` | Git refs in the reviewed repository keep code and build snapshot trees reachable for recorded rounds and pending attempts |
+
+New session folders are private (mode `0700`). When loading an older folder, the runner tries to remove any group and other permissions and preserves stricter owner permissions. Finishing a build or discarding a session removes its snapshot refs. On `start` in the repository, the runner prunes refs belonging to the current session storage directory when a session folder is gone or its idle state has not changed for 30 days. Other storage directories manage their own refs. If Git has already collected a needed tree, use `reply` to review the current content again, or `review` in a build. If an interrupted code review has lost its pending snapshot, use `retry --fresh` to submit the current files.
 
 To reopen the delegate's conversation, use `codex resume <thread id>` for Codex or `agy --conversation <conversation id>` for agy; the report contains the ID. Each round's normalized events are in `round-N.events.jsonl` (used for verification and the pane), and agy's raw output is in `round-N.agy.jsonl`. Parsed replies from both engines keep the compatibility name `round-N.codex.json`; session IDs and internal state fields are unchanged.
 

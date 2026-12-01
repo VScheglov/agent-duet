@@ -1,5 +1,5 @@
 <round number="{{ROUND}}">
-The author has answered your issues and may have changed the subject. Verify against this round's CURRENT snapshot, not against your memory of earlier rounds.
+{{ROUND_INTRO}} Verify against this round's CURRENT snapshot, not against your memory of earlier rounds.
 </round>
 
 <subject>

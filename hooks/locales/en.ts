@@ -147,6 +147,7 @@ export const en = {
   parkedForOwner: 'deferred to owner',
   disputes: (n: number) => `disputes: ${n}`,
   quoteMissing: 'quote missing',
+  quotePartial: 'partial match · quote a contiguous passage',
   quoteOtherFile: 'quote in another file',
   issuesHeading: 'Issues',
   openIssues: (n: number) => `${n} open`,

@@ -146,6 +146,7 @@ export const zh: Locale = {
   parkedForOwner: '交由所有者处理',
   disputes: (n: number) => `争议：${n}`,
   quoteMissing: '未找到引文',
+  quotePartial: '部分匹配 · 请引用连续原文',
   quoteOtherFile: '引文在其他文件中',
   issuesHeading: '问题',
   openIssues: (n: number) => `${n} 个未解决`,

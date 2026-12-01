@@ -1133,6 +1133,50 @@ async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptio
 const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 
+await test('an owned escalation stays actionable after 12 hours without extending the commit guard or session note', async () => {
+  const { engine, sid, write } = await languageEngine({ language: 'en' });
+  const fresh = '20991231-123457-abcd';
+  const foreign = '20991231-123458-abcd';
+  const old = ago(13 * 3_600_000);
+  const dispute = { ...escalation('C1'), updatedAt: old };
+  write(dispute);
+  write({ ...dispute, owner: 'claude-other' }, foreign);
+  write({ kind: 'file', subject: { paths: ['notes.md'] }, updatedAt: ago(60_000) }, fresh);
+  await engine.tick();
+  let pane = await engine.render('Pane');
+  assert.ok(byKey(pane, `task-${sid}`));
+  assert.ok(byKey(pane, `task-${fresh}`));
+  assert.equal(byKey(pane, `task-${foreign}`), undefined);
+  assert.match(paneText(await engine.render('AbovePrompt')), /1 more task/);
+  assert.deepEqual(await footer(engine), ['[Duet ×2 🙋]']);
+  assert.equal((await engine.bash('git commit')).result, 'core reached');
+  const context = (await engine.prompt('Progress?')).context.join('\n');
+  assert.ok(context.includes(fresh) && !context.includes(sid) && !context.includes(foreign));
+  assert.deepEqual([engine.sounds.length, engine.toasts.length], [0, 0]);
+
+  await engine.press(pane, `task-${sid}`);
+  pane = await engine.render('Pane');
+  assert.ok(byKey(pane, 'esc-C1'));
+  await engine.press(pane, 'pick-claude-C1');
+  assert.ok(engine.submitted.at(-1).includes(sid));
+  assert.ok(engine.submitted.at(-1).includes('C1: Claude is right'));
+
+  for (const phase of ['done', 'discarded']) {
+    write({ phase, updatedAt: old });
+    await engine.tick();
+    assert.equal(byKey(await engine.render('Pane'), `task-${sid}`), undefined, phase);
+    assert.doesNotMatch((await footer(engine)).join(''), /×2|🙋/);
+    write(dispute);
+    await engine.tick();
+    assert.ok(byKey(await engine.render('Pane'), `task-${sid}`));
+  }
+  // An old decision still occupies the band and footer when it is the only task left.
+  write({ phase: 'done', updatedAt: old }, fresh);
+  await engine.tick();
+  assert.deepEqual(await footer(engine), ['[Duet 🙋 your decision]']);
+  assert.match(paneText(await engine.render('AbovePrompt')), /C1/);
+});
+
 await test('the status chip names every phase, with the timer or queue place when waiting', async () => {
   const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
   const pending = { round: 1, startedAt: ago(65_000), queuedAt: ago(65_000) };
@@ -2180,25 +2224,27 @@ for (const [language, warning, changes] of [
   });
 }
 
-for (const [language, missing, other] of [
-  ['en', 'quote missing', 'quote in another file'],
-  ['ru', 'цитата не найдена', 'цитата в другом файле'],
-  ['zh', '未找到引文', '引文在其他文件中'],
+for (const [language, missing, other, partial] of [
+  ['en', 'quote missing', 'quote in another file', 'partial match · quote a contiguous passage'],
+  ['ru', 'цитата не найдена', 'цитата в другом файле', 'частичное совпадение · нужен цельный фрагмент'],
+  ['zh', '未找到引文', '引文在其他文件中', '部分匹配 · 请引用连续原文'],
 ]) {
-  await test(`${language}: the board marks only open MISSING and other_file citations`, async () => {
+  await test(`${language}: the board marks open MISSING, other_file and partial citations`, async () => {
     const { engine, write } = await languageEngine({ language });
-    const citations = ['MISSING', 'other_file:elsewhere.js', 'ok', 'moved:88', 'unchecked', null, 'MISSING', 'other_file:elsewhere.js', 'ok'];
+    const citations = ['MISSING', 'other_file:elsewhere.js', 'ok', 'moved:88', 'unchecked', null, 'partial:3',
+      'MISSING', 'other_file:elsewhere.js', 'ok', 'partial:3'];
     write({ issues: Object.fromEntries(citations.map((mark, n) => {
       const iid = `C${n + 1}`;
-      return [iid, { ...issue(iid, n === 7 ? 'withdrawn' : n >= 6 ? 'resolved' : 'open'), ...(mark ? { quoteCheck: { mark, round: 1 } } : {}) }];
+      return [iid, { ...issue(iid, n === 8 ? 'withdrawn' : n >= 7 ? 'resolved' : 'open'), ...(mark ? { quoteCheck: { mark, round: 1 } } : {}) }];
     })) });
     await engine.tick();
     await engine.press(await engine.render('Pane'), 'fold-closed');
     const pane = lines(await engine.render('Pane'));
     assert.ok(pane.includes(`Issue C1 · ${missing}`), pane.join('\n'));
     assert.ok(pane.includes(`Issue C2 · ${other}`), pane.join('\n'));
-    for (const iid of ['C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9']) assert.ok(pane.includes(`Issue ${iid}`), pane.join('\n'));
-    assert.equal(pane.filter((line) => line.includes(missing) || line.includes(other)).length, 2);
+    assert.ok(pane.includes(`Issue C7 · ${partial}`), pane.join('\n'));
+    for (const iid of ['C3', 'C4', 'C5', 'C6', 'C8', 'C9', 'C10', 'C11']) assert.ok(pane.includes(`Issue ${iid}`), pane.join('\n'));
+    assert.equal(pane.filter((line) => line.includes(missing) || line.includes(other) || line.includes(partial)).length, 3);
   });
 }
 

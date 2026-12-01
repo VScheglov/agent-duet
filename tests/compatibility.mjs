@@ -225,6 +225,7 @@ export async function compatibilityTests(test, parent) {
     assert.equal(fs.existsSync(st.subject.worktree), false);
     assert.equal(git(['worktree', 'list', '--porcelain'], repo).includes('/worktree'), false);
     assert.equal(git(['branch', '--list', 'codex-duet/legacy'], repo), '');
+    assert.equal(git(['for-each-ref', '--format=%(refname)', 'refs/agent-duet/'], repo), '', 'finish and discard release snapshots created before the migration');
     assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).phase, 'discarded');
   });
 

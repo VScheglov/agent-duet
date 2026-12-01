@@ -189,7 +189,7 @@ export function observedAgyModel(info, actual, models) {
   return { ...info, family, model: selected?.slug ?? actual, effort: suffix[1].toLowerCase() };
 }
 
-export function agyArgs(st, conversation, schema) {
+export function agyArgs(st, conversation, schema, subjectPaths = st.subject.paths ?? []) {
   const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--json-schema', schema, '--disable-slash-commands'];
   if (st.codex.model) args.push('--model', st.codex.model);
   if (st.codex.effort) args.push('--effort', st.codex.effort);
@@ -198,7 +198,7 @@ export function agyArgs(st, conversation, schema) {
     const rel = path.relative(st.cwd, dir);
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
   };
-  for (const dir of new Set((st.subject.paths ?? []).map((file) => path.dirname(file)).filter(outside))) args.push('--add-dir', dir);
+  for (const dir of new Set(subjectPaths.map((file) => path.dirname(file)).filter(outside))) args.push('--add-dir', dir);
   const sandbox = st.codex.sandbox ?? 'inherit';
   if (sandbox === 'danger-full-access') args.push('--dangerously-skip-permissions');
   else if (sandbox === 'workspace-write' || sandbox === 'read-only') {

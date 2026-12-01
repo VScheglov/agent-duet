@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agent-duet runner. One invocation runs at most one Codex turn:
+// agent-duet runner. A plan or file review can use a second turn to clarify an empty revise verdict.
 // Codex reviews with the owner's own Codex setup, sandbox included unless --sandbox says
 // otherwise; Claude answers every issue; scripts/policy.mjs decides whether to go on.
 // All state lives in $AGENT_DUET_HOME/<session>/ (default ~/.local/state/agent-duet).
@@ -40,6 +40,8 @@ const ACTIONS = ['fixed', 'disputed', 'needs-user', 'owner-decided'];
 const STATUSES = ['open', 'resolved', 'withdrawn'];
 const SEVERITY_RANK = { critical: 3, high: 2, medium: 1, low: 0 };
 const PHASE_BY_ACTION = { continue: 'awaiting-author', done: 'done', escalate: 'escalated' };
+const REVISE_REASON = 'the reviewer requested changes; an approving verdict or owner decision is needed';
+const SPECIFICS_PROMPT = 'Your last verdict was revise with no open issue. Raise each required change as an open issue with its path, line and quote, or return approve if no change is required.';
 const engineOf = (st) => st.engine ?? 'codex';
 const engineName = (st) => engineOf(st) === 'agy' ? 'agy' : 'Codex';
 
@@ -63,12 +65,14 @@ const USAGE = `Usage: duet.mjs <command> [options]
           (--timeout-min: minutes per engine turn; 0, the default, is no limit)
           [--sandbox inherit|read-only|workspace-write|danger-full-access]
           (inherit, the default: whatever the selected engine's config allows)
-  start   --kind build --subject <spec>|- [--base <ref>] [--branch <name>] [...the options above]
+  start   --kind build --subject <spec>|- [--base <ref>] [--branch <name>] [--max-rounds <n>]
+          [--engine codex|agy] [--model <name>] [--effort <level>] [--timeout-min <n>] [--sandbox <mode>]
           The engine implements the spec in a worktree on a new branch; Claude reviews
-          The spec needs a non-empty ## Owner's request section; --brief is for reviews only
+          Put the focus and a non-empty ## Owner's request section in the specification
   start   --kind audit --subject <task>|- [--model <name>] [--effort <level>] [--timeout-min 0]
           The engine examines what the task asks about in the current directory, always read-only, and
           reports findings with evidence: one turn, nothing to answer, the report is the result
+          Put the focus in the audit task. --focus and --brief are for plan, code and file reviews only.
   reply   --responses <file>|- [--session <id>] [--max-rounds <n>]     (review sessions)
   review  --issues <file>|- [--session <id>] [--max-rounds <n>]        (build sessions)
   finish  [--session <id>] [--unreviewed]   build: commit only approved content and remove the worktree
@@ -90,6 +94,7 @@ const USAGE = `Usage: duet.mjs <command> [options]
 Without --session a single matching session is used. Use list to see the choices.`;
 
 class UsageError extends Error {}
+class BusySessionError extends UsageError {}
 
 // ---------------------------------------------------------------- CLI
 
@@ -353,18 +358,27 @@ function saveState(st) {
 function loadState(id) {
   if (!/^[\w-]+$/.test(id)) throw new UsageError(`bad session id: ${id}`);
   if (!fs.existsSync(statePath(id))) throw new UsageError(`session not found: ${id}`);
+  try {
+    const dir = sessionDir(id);
+    const stat = fs.lstatSync(dir);
+    if (stat.isDirectory() && (stat.mode & 0o077)) fs.chmodSync(dir, stat.mode & 0o700);
+  } catch {
+    // Older session folders may be read-only. Their state can still be read.
+  }
   const st = readJSON(statePath(id));
-  const reviewed = st.approval && st.rounds?.find((r) => r.n === st.approval.round);
+  const document = st.kind === 'plan' || st.kind === 'file';
+  const reviewed = document ? st.rounds?.at(-1) : st.approval && st.rounds?.find((r) => r.n === st.approval.round);
   // An old runner could turn an explicit rejection into DONE. Reopen that active
   // review without rewriting history or revoking an owner's round-limit decision.
-  if (st.phase === 'done' && reviewed?.verdict === 'revise' && ['code', 'build'].includes(st.kind)) {
-    const ownerOverride = st.kind === 'code' && (st.approval.by === 'owner' || reviewed.request_ruling ||
+  if (st.phase === 'done' && reviewed?.verdict === 'revise' && (document || ['code', 'build'].includes(st.kind))) {
+    const ownerOverride = st.kind !== 'build' && (st.approval?.by === 'owner' || reviewed.request_ruling ||
       Object.values(st.issues).some((i) => i.history.some((h) => h.round === reviewed.n && h.by === 'duet'
         && h.note?.startsWith('owner decision recorded at the round limit,'))));
     if (!ownerOverride) {
       delete st.approval;
       st.phase = st.kind === 'build' ? 'awaiting-review' : 'escalated';
-      st.decision = st.kind === 'build' ? null : { action: 'escalate', reason: 'the reviewer requested changes', issues: [], enforced: true };
+      const reason = document ? REVISE_REASON : 'the reviewer requested changes';
+      st.decision = st.kind === 'build' ? null : { action: 'escalate', reason, issues: [], enforced: true };
     }
   }
   return st;
@@ -440,7 +454,7 @@ function acquireLock(id) {
   const file = lockFile(id);
   const busy = () => {
     const pid = lockOwner(id);
-    return new UsageError(`session ${id} is busy: another agent-duet call is running${pid ? ` (pid ${pid})` : ''}; wait for it to finish`);
+    return new BusySessionError(`session ${id} is busy: another agent-duet call is running${pid ? ` (pid ${pid})` : ''}; wait for it to finish`);
   };
   if (O_EXLOCK) {
     let fd;
@@ -602,6 +616,107 @@ function git(args, { cwd, env, allowFail = false } = {}) {
 
 const hasHead = (cwd) => git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd, allowFail: true }).status === 0;
 
+const REF_ROOT = 'refs/agent-duet';
+const REF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const snapshotWarnings = new Set();
+const snapshotRepo = (st) => st.subject.repo ?? st.cwd;
+// Multiple state homes can review the same repository. Only the matching home
+// can tell whether a session folder was deleted.
+function refOwners() {
+  const root = realPath(STATE_HOME);
+  const legacy = path.join(path.dirname(root), 'codex-duet');
+  // stateRoot() can rename this directory and leave the old name as a link.
+  const homes = path.basename(root) === 'agent-duet' && realPath(legacy) === root ? [root, legacy] : [root];
+  return homes.map((dir) => crypto.createHash('sha256').update(dir).digest('hex'));
+}
+const refPrefix = (id, owner) => `${REF_ROOT}/${id}/${owner}`;
+
+function snapshotRefGit(cwd, args) {
+  try {
+    return git(args, { cwd }).stdout;
+  } catch (err) {
+    snapshotWarnings.add(`WARNING: snapshot ref maintenance failed: ${err.message}`);
+    return '';
+  }
+}
+
+function retainSnapshot(st, round, tree) {
+  // A fresh retry can submit a different tree for the same round. Keep the
+  // previous attempt anchored even if saving the new pending state fails.
+  snapshotRefGit(snapshotRepo(st), ['update-ref', '--no-deref', `${refPrefix(st.id, refOwners()[0])}/r${round}-${tree}`, tree]);
+}
+
+function snapshotRefs(cwd, prefix) {
+  return snapshotRefGit(cwd, ['for-each-ref', '--format=%(refname)', prefix + '/']).split('\n').filter(Boolean);
+}
+
+function removeSnapshotRefs(cwd, id) {
+  for (const owner of refOwners()) {
+    for (const ref of snapshotRefs(cwd, refPrefix(id, owner))) snapshotRefGit(cwd, ['update-ref', '--no-deref', '-d', ref]);
+  }
+}
+
+// A legacy session, or one resumed after retention expired, may still have the
+// objects but no refs. Re-anchor them while accepting the next mutation.
+function restoreSnapshotRefs(st) {
+  if (!['code', 'build'].includes(st.kind)) return;
+  const snapshots = st.rounds.map((r) => [r.n, r.snapshot?.tree]);
+  if (st.pending?.snapshot?.tree) snapshots.push([st.pending.round, st.pending.snapshot.tree]);
+  if (!snapshots.length) return;
+  const prefixes = refOwners().map((owner) => refPrefix(st.id, owner) + '/');
+  const pinned = new Set(snapshotRefGit(snapshotRepo(st), ['for-each-ref', '--format=%(objectname)', ...prefixes]).split('\n'));
+  for (const [round, tree] of snapshots) {
+    if (!tree || pinned.has(tree) || !snapshotExists(st, tree)) continue;
+    retainSnapshot(st, round, tree);
+    pinned.add(tree);
+  }
+}
+
+function pruneSnapshotRefs(cwd) {
+  // Plans, files and audits can start outside a repository, even without Git.
+  try {
+    if (git(['rev-parse', '--git-dir'], { cwd, allowFail: true }).status !== 0) return;
+  } catch { return; }
+  const owners = refOwners();
+  const ids = new Set();
+  for (const ref of snapshotRefs(cwd, REF_ROOT)) {
+    const [, , id, home] = ref.split('/');
+    if (owners.includes(home) && /^[\w-]+$/.test(id)) ids.add(id);
+  }
+  const cutoff = Date.now() - REF_TTL_MS;
+  const expired = (id) => fs.statSync(statePath(id), { throwIfNoEntry: false })?.mtimeMs < cutoff;
+  for (const id of ids) {
+    let release;
+    try {
+      if (fs.statSync(sessionDir(id), { throwIfNoEntry: false })) {
+        if (!expired(id)) continue;
+        // A sleeping delegate or a concurrently resumed session keeps its refs.
+        try { release = acquireLock(id); } catch (err) {
+          if (err instanceof BusySessionError) continue;
+          throw err;
+        }
+        if (!expired(id)) continue;
+      }
+      removeSnapshotRefs(cwd, id);
+    } catch (err) {
+      snapshotWarnings.add(`WARNING: could not prune snapshot refs for ${id}: ${err.message}`);
+    } finally { release?.(); }
+  }
+}
+
+function snapshotExists(st, tree) {
+  return git(['cat-file', '-e', `${tree}^{tree}`], { cwd: snapshotRepo(st), allowFail: true }).status === 0;
+}
+
+function missingSnapshot(st, tree) {
+  const more = st.kind === 'code' && st.round >= st.maxRounds ? ` --max-rounds ${st.round + 1}` : '';
+  return `Snapshot ${tree} is no longer in the repository. Review the current content again with ${st.kind === 'build' ? 'review' : 'reply'} --session ${st.id}${more}.`;
+}
+
+function requireSnapshot(st, tree) {
+  if (tree && !snapshotExists(st, tree)) throw new UsageError(missingSnapshot(st, tree));
+}
+
 function gitChanged(options, cwd) {
   const r = git(['diff', '--quiet', ...options, '--'], { cwd, allowFail: true });
   if (r.status === 0 || r.status === 1) return r.status === 1;
@@ -635,7 +750,7 @@ function snapshotTree(st, round) {
 
 function takeSnapshot(st, round) {
   if (st.kind === 'code' || st.kind === 'build') return { tree: snapshotTree(st, round) };
-  const dir = path.join(sessionDir(st.id), 'snapshots', `r${round}`);
+  const dir = path.resolve(sessionDir(st.id), 'snapshots', `r${round}`);
   fs.mkdirSync(dir, { recursive: true });
   return {
     docs: st.subject.paths.map((file, i) => {
@@ -653,6 +768,16 @@ function diffPaths(cwd, ...args) {
     'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', ...args, '--',
   ], { cwd }).stdout.split('\0').filter(Boolean));
 }
+
+// Only report paths actually staged against HEAD (or the empty tree on an unborn branch).
+// Comparing the index with the round's tree also handles a staged deletion recreated on disk.
+function divergentStagedPaths(cwd, tree) {
+  const staged = diffPaths(cwd, '--cached');
+  if (!staged.size) return [];
+  return [...diffPaths(cwd, '--cached', tree)].filter((file) => staged.has(file));
+}
+
+const quotedPaths = (paths) => paths.map((file) => JSON.stringify(file)).join(', ');
 
 function pathStates(st, approved, current) {
   const cwd = st.kind === 'build' ? st.subject.repo : st.cwd;
@@ -679,10 +804,12 @@ function currentApprovalCheck(st) {
       const tip = git(['rev-parse', '--verify', '-q', `refs/heads/${branch}^{tree}`], { cwd: repo, allowFail: true });
       if (tip.status === 1) throw new UsageError(`build branch ${branch} is missing. The recorded finish commit is ${st.subject.commit}`);
       if (tip.status !== 0) throw new Error(`cannot verify build branch ${branch}: ${tip.stderr.trim()}`);
+      requireSnapshot(st, st.approval?.tree);
       return { ...compareApproval(st, tip.stdout.trim()), source: `Branch commit (${branch})` };
     }
     checkBuildWorktree(st);
   }
+  requireSnapshot(st, st.approval?.tree);
   return { ...compareApproval(st, snapshotTree(st, `check-${process.pid}`)), source: 'Working tree' };
 }
 
@@ -750,16 +877,28 @@ function codeSubject(st, snap, prev) {
     ].join('\n\n');
     return { header, body, delta: '', empty: !stat };
   }
-  const inter = git([...diffArgs, prev.tree, snap.tree], { cwd: st.cwd }).stdout;
+  const previousAvailable = snapshotExists(st, prev.tree);
+  if (!previousAvailable) snapshotWarnings.add(missingSnapshot(st, prev.tree));
+  const inter = git([...diffArgs, previousAvailable ? prev.tree : base, snap.tree], { cwd: st.cwd }).stdout;
   return {
     header,
     body: tag('diffstat_of_the_whole_change', '', stat || '(empty)'),
-    delta: inter ? clip(inter) : '(no code changes since the previous round)',
+    delta: previousAvailable ? (inter ? clip(inter) : '(no code changes since the previous round)')
+      : `The previous snapshot is no longer in the repository. Review the full change from the base:\n${clip(inter)}`,
     empty: !stat,
   };
 }
 
-function docSubject(st, snap, prev) {
+function largeDocInstructions(snap) {
+  const size = snap.docs.reduce((n, d) => n + (d.exists ? fs.statSync(d.snap).size : 0), 0);
+  if (size <= EMBED_LIMIT) return '';
+  return [
+    `The files are too large to inline (${size} bytes). Read this round's saved copies with read-only commands.`,
+    ...snap.docs.map((d) => `- Cite ${JSON.stringify(d.listed ?? d.path)}. Read ${JSON.stringify(d.snap)}${d.exists ? '' : ' (DELETED)'}`),
+  ].join('\n');
+}
+
+function docSubject(st, snap, prev, copies) {
   const label = (file) => {
     const rel = path.relative(st.cwd, file);
     return rel.startsWith('..') ? file : rel;
@@ -767,14 +906,11 @@ function docSubject(st, snap, prev) {
   const header = [
     `Working directory: ${st.cwd}`,
     `${st.kind === 'plan' ? 'Plan file' : 'Files'} under review:`,
-    ...snap.docs.map((d) => `- ${d.path}${d.exists ? '' : ' (DELETED)'}`),
+    ...(copies ? [copies] : snap.docs.map((d) => `- ${d.path}${d.exists ? '' : ' (DELETED)'}`)),
   ].join('\n');
-  const size = snap.docs.reduce((n, d) => n + (d.exists ? fs.statSync(d.snap).size : 0), 0);
-  const body = size <= EMBED_LIMIT
-    ? snap.docs.filter((d) => d.exists)
-      .map((d) => tag('subject_file', ` path="${label(d.path)}"`, fs.readFileSync(d.snap, 'utf8')))
-      .join('\n\n')
-    : `The files are too large to inline (${size} bytes). Read them from disk with read-only commands.`;
+  const body = copies ? '' : snap.docs.filter((d) => d.exists)
+    .map((d) => tag('subject_file', ` path="${label(d.path)}"`, fs.readFileSync(d.snap, 'utf8')))
+    .join('\n\n');
   let delta = '';
   if (prev) {
     const parts = snap.docs.map((d, i) => unifiedDiff(prev.docs[i].snap, d.snap, label(d.path))).filter(Boolean);
@@ -806,7 +942,7 @@ function snapshotCopyNote(repo, tree) {
 }
 
 // What the reviewer may run, told to it in round 1; sessions from before --sandbox ran read-only.
-function toolingNote(st) {
+function toolingNote(st, largeDocs) {
   const keychain = 'Never start real agy, claude, gh, git credential helpers or `security` with HOME pointed at a '
     + 'temporary directory. agy 1.5.9+ stores its OAuth token in the macOS keychain and opens Google sign-in '
     + 'when it cannot reach it. Pin AGENT_DUET_AGY_BIN to a fake for tests. For claude and gh, pass credentials '
@@ -817,18 +953,27 @@ function toolingNote(st) {
   }
   const copy = st.kind === 'code'
     ? 'use the snapshot-copy command for this round. A plain `git worktree add` checks out HEAD and omits uncommitted changes.'
-    : 'take a throwaway copy from the working directory. A checkout of HEAD omits uncommitted changes.';
+    : largeDocs ? "use a throwaway copy of this round's saved documents."
+      : 'take a throwaway copy from the working directory. A checkout of HEAD omits uncommitted changes.';
   return 'You may run whatever helps to verify the subject: tests, builds, linters, scripts. Temporary files, '
     + `caches and build output are fine. For anything heavier (installing dependencies, generating code), ${copy} ${keychain}`;
 }
 
-function buildPrompt(st, round, snap, prev, payload, contextOnly = false) {
-  const subject = st.kind === 'code' ? codeSubject(st, snap, prev) : docSubject(st, snap, prev);
+function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false) {
+  const subject = st.kind === 'code' ? codeSubject(st, snap, prev) : docSubject(st, snap, prev, copies);
   if (round === 1) {
-    if (subject.empty && !contextOnly) throw new UsageError('nothing to review: the subject is empty');
+    if (subject.empty && !contextOnly) {
+      if (snap.stagedDifferences) {
+        const paths = snap.stagedDifferences;
+        const others = paths.length > 10 ? ` (and ${paths.length - 10} more)` : '';
+        throw new UsageError(`nothing to review: the working files match the base, but the staged version differs for ${quotedPaths(paths.slice(0, 10))}${others}. `
+          + 'Restore the staged version into the working files with git restore --worktree -- <path>, or commit it and review with --base.');
+      }
+      throw new UsageError('nothing to review: the subject is empty');
+    }
     return fill(template('round1.md'), {
       SUBJECT_HEADER: subject.header,
-      TOOLING: toolingNote(st),
+      TOOLING: toolingNote(st, Boolean(copies)),
       KIND_GUIDANCE: template(`kind-${st.kind}.md`).trim(),
       FOCUS: st.focus || '(none: review everything material)',
       OWNER_BRIEF: st.brief ? fs.readFileSync(st.brief, 'utf8').replace(/\n?$/, '\n') : '(none given)\n',
@@ -842,6 +987,8 @@ function buildPrompt(st, round, snap, prev, payload, contextOnly = false) {
   });
   return fill(template('roundN.md'), {
     ROUND: round,
+    ROUND_INTRO: st.decision?.askForSpecifics ? 'The runner is asking you to clarify your verdict.'
+      : 'The author has answered your issues and may have changed the subject.',
     SUBJECT_HEADER: subject.header,
     CHANGES: String(payload.changes || '').trim() || '(no summary given)',
     RESPONSES: responses.join('\n') || '(no issues were open: re-review the current state)',
@@ -932,7 +1079,7 @@ function noteTier(st, tier) {
 }
 
 // The prompt goes through stdin, which is then closed: `codex exec` waits for EOF on a piped stdin.
-function runCodex(st, round, prompt, threadId, schema = SCHEMA) {
+function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
   const agy = engineOf(st) === 'agy';
   const normalizer = agy ? new AgyEvents() : null;
   if (agy && (st.codex.sandbox === 'read-only' || st.kind === 'audit')) {
@@ -945,13 +1092,11 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA) {
   fs.writeFileSync(path.join(dir, `round-${round}.prompt.md`), prompt);
   fs.rmSync(out, { force: true });
   const eventsFile = path.join(dir, `round-${round}.events.jsonl`);
-  const events = fs.createWriteStream(eventsFile);
-  const errors = fs.createWriteStream(errPath);
-  const raw = agy ? fs.createWriteStream(path.join(dir, `round-${round}.agy.jsonl`)) : null;
+  const rawFile = path.join(dir, `round-${round}.agy.jsonl`);
   let ignored, before;
   if (agy && st.codex.sandbox === 'read-only') {
-    const relativeDir = path.relative(fs.realpathSync(st.cwd), fs.realpathSync(dir));
-    ignored = new Set([out, errPath, eventsFile, raw.path, statePath(st.id)].map((file) => path.join(relativeDir, path.basename(file))));
+    const relativeDir = path.relative(realPath(st.cwd), fs.realpathSync(dir));
+    ignored = new Set([out, errPath, eventsFile, rawFile, statePath(st.id)].map((file) => path.join(relativeDir, path.basename(file))));
     before = fingerprint(st.cwd, ignored);
   }
 
@@ -977,14 +1122,22 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA) {
     // A process group of its own: timeout and cancel take down the whole tree (the codex
     // wrapper, its native binary, MCP servers, shell commands), not only the wrapper.
     const bin = agy ? AGY_BIN : CODEX_BIN;
+    // The branch can change while waiting for a slot. Check at launch, including on retries.
+    if (st.kind === 'build') {
+      try { checkBuildWorktree(st, { forTurn: true }); }
+      catch (err) { resolve({ spawnError: err.message }); return; }
+    }
     const startup = agy ? agyStartup() : null;
     let waitingForAgy = agy;
-    const child = spawn(bin, agy ? agyArgs(st, threadId, schema) : codexArgs(st, out, threadId, schema), {
+    const child = spawn(bin, agy ? agyArgs(st, threadId, schema, subjectPaths) : codexArgs(st, out, threadId, schema), {
       cwd: st.cwd,
       env: startup?.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
     });
+    const events = fs.createWriteStream(eventsFile);
+    const errors = fs.createWriteStream(errPath);
+    const raw = agy ? fs.createWriteStream(rawFile) : null;
     // false once nothing of the group is left; signal 0 only asks
     const signalGroup = (signal) => {
       try {
@@ -1408,8 +1561,14 @@ async function decide(st, reply, ownerOverride = false) {
   if (d.action === 'escalate' && !view.open.length && !view.parked.length) {
     d = { action: 'done', reason: `nothing is left for the owner to decide (policy: ${d.reason})`, issues: [], enforced: true };
   }
-  if (d.action === 'done' && reply.verdict === 'revise' && !ownerOverride && ['code', 'build'].includes(st.kind)) {
-    d = { action: 'escalate', reason: 'the reviewer requested changes; an approving verdict or owner decision is needed', issues: [], enforced: true };
+  if (d.action === 'done' && reply.verdict === 'revise' && !ownerOverride) {
+    d = { action: 'escalate', reason: REVISE_REASON, issues: [], enforced: true };
+    if (['plan', 'file'].includes(st.kind) && !view.open.length && !view.parked.length && st.rounds.at(-1)?.kind !== 'clarification') {
+      if (view.round < view.maxRounds) {
+        return { action: 'continue', reason: 'asking the reviewer for specifics', issues: [], enforced: true, askForSpecifics: true };
+      }
+      d.reason += '. The round limit leaves no round to ask for specifics.';
+    }
   }
   // Apply request checks last, including when another guard converted a decision to DONE.
   if (d.action === 'done') {
@@ -1511,7 +1670,7 @@ function failTurn(st, round, problem, res) {
   st.pending.error = problem;
   if (engineOf(st) === 'agy') st.pending.agyResult = { status: res.agyStatus, finished_reason: res.finished_reason, denied_actions: res.denied_actions, error: res.agyError };
   saveState(st);
-  const tail = res.authError ? '' : stderrTail(res.errPath, 15, engineOf(st) === 'agy');
+  const tail = res.errPath && !res.authError ? stderrTail(res.errPath, 15, engineOf(st) === 'agy') : '';
   throw new Error(`round ${round} failed: ${problem}${tail ? `\n--- ${engineOf(st)} stderr (tail) ---\n${tail}` : ''}\n`
     + `${engineWarnings(st).join('\n')}${engineWarnings(st).length ? '\n' : ''}`
     + `Fix the cause, then run: node "${SELF}" retry --session ${st.id}`);
@@ -1592,21 +1751,36 @@ async function runRound(st, round, payload) {
   // A carry-on prompt continues the submitted snapshot, even if the checkout has
   // changed. Older pending records without a snapshot need the complete prompt.
   if (!st.pending?.snapshot) conversation.promptDelivered = false;
+  const pendingTree = st.pending?.snapshot?.tree;
+  if (conversation.promptDelivered && pendingTree && !snapshotExists(st, pendingTree)) {
+    throw new UsageError(`Snapshot ${pendingTree} is no longer in the repository. Review the current content again with retry --fresh --session ${st.id}.`);
+  }
   const snap = conversation.promptDelivered ? st.pending.snapshot : takeSnapshot(st, round);
-  let prompt = conversation.promptDelivered ? template('resume.md') : buildPrompt(st, round, snap, prev, payload);
+  if (st.kind === 'code' && !conversation.promptDelivered) {
+    const staged = divergentStagedPaths(st.cwd, snap.tree);
+    if (staged.length) snap.stagedDifferences = staged;
+  }
+  const copies = snap.docs ? largeDocInstructions(snap) : '';
+  let prompt = conversation.promptDelivered ? template('resume.md') : buildPrompt(st, round, snap, prev, payload, copies);
   if (conversation.promptDelivered && snap.tree) {
     prompt += `\nYour verdict covers the submitted Git tree ${snap.tree}. Read its files with git show ${snap.tree}:<path>.\n`;
   }
+  if (conversation.promptDelivered && copies) prompt += `\n${copies}\n`;
   if (round > 1 && !conversation.threadId) {
-    prompt = restoreContext(st, round, buildPrompt(st, 1, snap, null, null, true), prompt);
+    prompt = restoreContext(st, round, buildPrompt(st, 1, snap, null, null, copies, true), prompt);
   }
+  // The pending round keeps the decision that started it, even on a fresh or carry-on retry.
+  const clarification = st.decision?.askForSpecifics === true;
+  if (clarification) prompt += `\n${SPECIFICS_PROMPT}\n`;
   if (snap.tree && !readOnlyReview(st)) prompt += snapshotCopyNote(st.cwd, snap.tree);
+  if (snap.tree && st.pending) restoreSnapshotRefs(st);
+  if (snap.tree && !conversation.promptDelivered) retainSnapshot(st, round, snap.tree);
   const release = await beginAttempt(st, round, { ...conversation, payload, snapshot: snap });
   const { startedAt } = st.pending;
 
   let res;
   try {
-    res = await runCodex(st, round, prompt, conversation.threadId);
+    res = await runCodex(st, round, prompt, conversation.threadId, SCHEMA, copies ? snap.docs.map((d) => d.snap) : undefined);
   } finally {
     release();
   }
@@ -1627,6 +1801,7 @@ async function runRound(st, round, payload) {
   st.round = round;
   st.rounds.push({
     n: round,
+    ...(clarification ? { kind: 'clarification' } : {}),
     verdict: reply.verdict,
     summary: reply.summary,
     request_check: reply.request_check,
@@ -1650,6 +1825,16 @@ async function runRound(st, round, payload) {
 // Decide what comes next, persist it, and print the summary (plus the report when the loop stops).
 async function settle(st, reply, ownerOverride = false) {
   st.decision = await decide(st, reply, ownerOverride);
+  if (st.decision.askForSpecifics) {
+    // Persist the completed verdict and the next retryable round together, before
+    // preparing its snapshot or waiting for another delegate slot.
+    const round = st.round + 1;
+    const payload = { responses: [] };
+    st.phase = 'awaiting-codex';
+    st.pending = { round, payload, startedAt: now() };
+    saveState(st);
+    return runRound(st, round, payload);
+  }
   st.phase = PHASE_BY_ACTION[st.decision.action];
   recordApproval(st, ownerOverride);
   saveState(st);
@@ -1660,6 +1845,8 @@ async function settle(st, reply, ownerOverride = false) {
 // At the round limit the owner's final word needs no reviewer: record it and decide again.
 async function recordOwnerDecisions(st, payload) {
   applyResponses(st, payload);
+  if (st.kind === 'code') requireSnapshot(st, st.rounds.at(-1).snapshot.tree);
+  restoreSnapshotRefs(st);
   for (const r of payload.responses) {
     const issue = st.issues[r.id];
     Object.assign(issue, { status: 'withdrawn', closedRound: st.round, parked: false });
@@ -1729,7 +1916,7 @@ function movedBuildBranchError(st, detail) {
 
 // A build starts with worktree add -b at base. The runner is the only party
 // expected to move that ref, when it makes the finish commit.
-function checkBuildWorktree(st, expectedHead = st.subject.base, removing = false) {
+function checkBuildWorktree(st, { expectedHead = st.subject.base, removing = false, forTurn = false } = {}) {
   const { repo, worktree, branch } = st.subject;
   const ref = `refs/heads/${branch}`;
   const entries = registeredWorktrees(repo);
@@ -1749,8 +1936,9 @@ function checkBuildWorktree(st, expectedHead = st.subject.base, removing = false
     throw new UsageError(`the build worktree is locked or ${branch} is also checked out elsewhere`);
   }
   const head = git(['rev-parse', '--verify', ref], { cwd: repo }).stdout.trim();
-  // Check ownership before removing a branch or suggesting a reset of an unexpected tip.
-  if ((removing || head !== expectedHead) && st.subject.branchCreator) {
+  // An unrelated branch can be recreated with the same name and tip. Confirm the
+  // creation record before another turn, removal, or suggesting a reset.
+  if ((forTurn || removing || head !== expectedHead) && st.subject.branchCreator) {
     const creators = git(['reflog', 'show', '--format=%gn', ref], { cwd: repo }).stdout.split('\n');
     if (!creators.includes(st.subject.branchCreator)) throw new UsageError(`cannot confirm that this session created build branch ${branch}`);
   }
@@ -1771,7 +1959,7 @@ function removeWorktree(st, force) {
 function discardWorktree(st) {
   const { repo, worktree, branch, base } = st.subject;
   const ref = `refs/heads/${branch}`;
-  checkBuildWorktree(st, base, true);
+  checkBuildWorktree(st, { expectedHead: base, removing: true });
   // Compare-and-delete before touching the files. A ref lock or an unexpected
   // update leaves the checkout intact. Restore only an absent ref if removal fails.
   git(['update-ref', '--no-deref', '-d', ref, base], { cwd: repo });
@@ -1905,11 +2093,13 @@ async function runBuildTurn(st, round, review) {
   st.codex.threadId = res.threadId;
   applyAuthorReply(st, reply, round);
   st.round = round;
+  const snapshot = takeSnapshot(st, round);
+  retainSnapshot(st, round, snapshot.tree);
   st.rounds.push({
     n: round,
     author: { summary: reply.summary, tests: reply.tests, questions: reply.questions, request_check: reply.request_check },
     verification: await roundVerification(st, round, reply, res),
-    snapshot: takeSnapshot(st, round),
+    snapshot,
     startedAt,
     finishedAt: now(),
     usage: res.usage,
@@ -1937,8 +2127,8 @@ function renderBuildSummary(st, approvalCheck = null) {
     ...requestCheckLines(st),
   ];
   if (st.phase === 'awaiting-review') {
-    L.push(`${last.kind === 'post-approval' ? 'Changes' : engineName(st)}: ${indent(last.author.summary)}`);
-    if (last.kind === 'post-approval') L.push(`Last ${engineName(st)} turn: round ${lastCodexRound(st)?.n ?? 'unknown'}`);
+    L.push(`${isWorktreeRound(last) ? 'Changes' : engineName(st)}: ${indent(last.author.summary)}`);
+    if (isWorktreeRound(last)) L.push(`Last ${engineName(st)} turn: round ${lastCodexRound(st)?.n ?? 'unknown'}`);
     L.push(...verificationLines(codexVerification(st), 'Tests', lastCodexRound(st)?.author?.tests));
     if (last.pathStates) L.push(...pathStateLines(last.pathStates));
     if (last.author.questions.length) L.push('Questions:', ...last.author.questions.map((q) => `- ${indent(q)}`));
@@ -1957,7 +2147,12 @@ function renderBuildSummary(st, approvalCheck = null) {
       const quote = quoteCheckLine(i);
       if (quote) L.push(`  ${i.id}: ${quote}`);
     }
-    const prev = last.diffBase ?? st.rounds.at(-2)?.snapshot.tree ?? base;
+    requireSnapshot(st, last.snapshot.tree);
+    let prev = last.diffBase ?? st.rounds.at(-2)?.snapshot.tree ?? base;
+    if (prev !== base && !snapshotExists(st, prev)) {
+      L.push(missingSnapshot(st, prev), 'Showing the full change from the base.');
+      prev = base;
+    }
     const diffArgs = ['diff', '--no-color', '--no-ext-diff', '-M'];
     const stat = git([...diffArgs, '--stat=200', base, last.snapshot.tree], { cwd: worktree }).stdout.trim();
     const diff = git([...diffArgs, prev, last.snapshot.tree], { cwd: worktree }).stdout;
@@ -2064,6 +2259,15 @@ async function cmdReview(o) {
     if (st.kind !== 'build') throw new UsageError(`review is for --kind build sessions; answer a ${engineName(st)} review with reply`);
     guardIdle(st);
     if (!['awaiting-review', 'escalated', 'done'].includes(st.phase)) throw new UsageError(`nothing to review now (phase: ${st.phase})`);
+    checkBuildWorktree(st, { forTurn: true });
+    const submitted = st.rounds.at(-1).snapshot.tree;
+    if (!snapshotExists(st, submitted)) {
+      // The verdict was written against a tree we can no longer inspect. Show
+      // the current files as a fresh review round before recording any verdict.
+      const current = snapshotTree(st, st.round + 1);
+      recordWorktreeRound(st, current, 'snapshot-recovery', missingSnapshot(st, submitted), st.subject.base);
+      return;
+    }
     switchCodex(st, o);
     if (o['max-rounds']) st.maxRounds = toInt(o['max-rounds'], 'max-rounds');
     if (review.request_check.owner === true) recordRequestRuling(st, review.request_check);
@@ -2072,6 +2276,7 @@ async function cmdReview(o) {
     if (review.verdict === 'revise' && !Object.values(st.issues).some((i) => i.status === 'open')) {
       throw new UsageError('revise needs an open issue: approve the build or raise an issue describing the change');
     }
+    restoreSnapshotRefs(st);
     Object.assign(st.rounds.at(-1), {
       verdict: review.verdict,
       summary: review.summary,
@@ -2118,17 +2323,23 @@ function specTitle(st) {
 const commitSubject = (title) => (/^(?:(?:feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)(?:\([^()\r\n]+\))?!?:|agent-duet\b)/i.test(title) ? title : `agent-duet: ${title}`);
 
 function postApprovalRound(st, tree, cause) {
-  const approval = st.approval;
-  const paths = pathStates(st, approval.tree, tree);
+  const approved = st.approval.tree;
+  recordWorktreeRound(st, tree, 'post-approval', cause, approved, pathStates(st, approved, tree));
+}
+
+function recordWorktreeRound(st, tree, kind, cause, diffBase, paths) {
+  restoreSnapshotRefs(st);
   st.round += 1;
+  retainSnapshot(st, st.round, tree);
   st.rounds.push({
     n: st.round,
-    kind: 'post-approval',
+    kind,
     cause,
-    author: { summary: `Changed after the approval, not by ${engineName(st)}. ${cause}`, tests: `No ${engineName(st)} turn in this round.`, questions: [] },
+    author: { summary: kind === 'post-approval' ? `Changed after the approval, not by ${engineName(st)}. ${cause}` : cause,
+      tests: `No ${engineName(st)} turn in this round.`, questions: [] },
     snapshot: { tree },
-    diffBase: approval.tree,
-    pathStates: paths,
+    diffBase,
+    ...(paths ? { pathStates: paths } : {}),
     startedAt: now(),
     finishedAt: now(),
     verdict: null,
@@ -2141,7 +2352,8 @@ function postApprovalRound(st, tree, cause) {
   st.phase = 'awaiting-review';
   saveState(st);
   fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
-  process.stdout.write(`Nothing was committed; ${cause} The content is back for review.\n${renderBuildSummary(st)}\n`);
+  const note = kind === 'post-approval' ? `Nothing was committed; ${cause} The content is back for review.` : 'The current content is ready for a new review.';
+  process.stdout.write(`${note}\n${renderBuildSummary(st)}\n`);
 }
 
 async function cmdFinish(o) {
@@ -2152,10 +2364,11 @@ async function cmdFinish(o) {
     if (st.kind !== 'build') throw new UsageError('finish is for --kind build sessions');
     guardFinalization(st, o.unreviewed);
     const { repo, worktree, branch, base } = st.subject;
-    const previousHead = checkBuildWorktree(st, base, true);
+    const previousHead = checkBuildWorktree(st, { expectedHead: base, removing: true });
     if (!st.approval && !o.unreviewed) {
       throw new UsageError('the content was not approved; the owner can finish anyway with finish --unreviewed');
     }
+    requireSnapshot(st, (st.approval ?? st.lastApproval)?.tree);
     const current = snapshotTree(st, `finish-${process.pid}`);
     if (!o.unreviewed && current !== st.approval.tree) {
       postApprovalRound(st, current, 'The worktree changed after the approval.');
@@ -2170,13 +2383,13 @@ async function cmdFinish(o) {
     try {
       git(['add', '-A'], { cwd: worktree });
       if (o.unreviewed || gitChanged(['--cached'], worktree)) {
-        checkBuildWorktree(st, previousHead, true);
+        checkBuildWorktree(st, { expectedHead: previousHead, removing: true });
         git(['commit', '-q', ...(o.unreviewed ? ['--allow-empty'] : []), '-m', commitSubject(specTitle(st)), '-m', o.unreviewed ? unreviewedNote
           : `Implemented by ${engineName(st)}, reviewed by Claude in ${st.round} round(s); session ${st.id}.`], { cwd: worktree });
         madeCommit = true;
       }
     } catch (err) {
-      checkBuildWorktree(st, previousHead); // never restore an index over a replacement checkout
+      checkBuildWorktree(st, { expectedHead: previousHead }); // never restore an index over a replacement checkout
       if (indexBefore) {
         fs.writeFileSync(index, indexBefore.data);
         fs.utimesSync(index, indexBefore.stat.atime, indexBefore.stat.mtime);
@@ -2184,7 +2397,7 @@ async function cmdFinish(o) {
       throw err;
     }
     const ref = `refs/heads/${branch}`;
-    const head = checkBuildWorktree(st, madeCommit ? null : previousHead);
+    const head = checkBuildWorktree(st, { expectedHead: madeCommit ? null : previousHead });
     if (madeCommit && git(['rev-parse', `${head}^`], { cwd: repo }).stdout.trim() !== previousHead) {
       throw movedBuildBranchError(st, `build branch ${branch} moved during commit`);
     }
@@ -2209,11 +2422,11 @@ async function cmdFinish(o) {
       finish.pathStates = compareApproval(st, committedTree, lastApproval).paths;
     }
     try {
-      checkBuildWorktree(st, head, true);
+      checkBuildWorktree(st, { expectedHead: head, removing: true });
       removeWorktree(st, false); // Git checks cleanliness again at the point of removal.
     } catch (err) {
       if (fs.existsSync(worktree)) {
-        checkBuildWorktree(st, head);
+        checkBuildWorktree(st, { expectedHead: head });
         if (dirty()) return returnChanges();
         undoCommit();
       }
@@ -2227,6 +2440,7 @@ async function cmdFinish(o) {
     st.finish = finish;
     st.phase = 'finished';
     saveState(st);
+    removeSnapshotRefs(repo, st.id);
     fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
     console.log([
       `agent-duet ${st.id}: ${branch} is at ${head.slice(0, 10)}; the worktree is removed.`,
@@ -2252,6 +2466,7 @@ async function cmdDiscard(o) {
       const report = renderSessionReport(st);
       fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), report);
       saveState(st);
+      if (st.kind === 'code') removeSnapshotRefs(st.cwd, st.id);
       console.log(`agent-duet ${st.id}: ${st.kind} ${phaseDescription(st)}.`);
       return;
     }
@@ -2259,6 +2474,7 @@ async function cmdDiscard(o) {
     delete st.pending;
     st.phase = 'discarded';
     saveState(st);
+    removeSnapshotRefs(st.subject.repo, st.id);
     console.log(`agent-duet ${st.id}: the worktree is removed and ${st.subject.branch} is deleted.`);
   } finally {
     release();
@@ -2501,7 +2717,8 @@ function codexRequestCheck(st) {
   return normalizeRequestCheck(st.kind === 'build' ? last?.author?.request_check : last?.request_check, st.kind !== 'build');
 }
 
-const lastCodexRound = (st) => st.rounds.findLast((r) => r.kind !== 'post-approval');
+const isWorktreeRound = (r) => r.kind === 'post-approval' || r.kind === 'snapshot-recovery';
+const lastCodexRound = (st) => st.rounds.findLast((r) => !isWorktreeRound(r));
 const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVerification();
 
 function requestCheckLines(st) {
@@ -2527,9 +2744,11 @@ function renderSummary(st) {
   const L = [
     `## agent-duet ${st.id} · ${st.kind} · round ${st.round}/${st.maxRounds} (${duration(last.startedAt, last.finishedAt)})`,
     `Subject: ${subjectLine(st)}`,
+    ...(last.snapshot?.stagedDifferences ? [`Note: this review covers the working files. The staged version differs for ${quotedPaths(last.snapshot.stagedDifferences)}.`] : []),
     modelLine(st),
     ...engineWarnings(st),
     `${engineName(st)} verdict: ${last.verdict} — ${last.summary}`,
+    ...(last.kind === 'clarification' ? [`The runner asked for specifics once after round ${last.n - 1} returned revise with no open issue.`] : []),
     ...requestCheckLines(st),
     `Decision: ${d.action.toUpperCase()} — ${d.reason}${d.enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${codexVerification(st).label}`,
     ...verificationLines(codexVerification(st)),
@@ -2554,6 +2773,7 @@ function renderSummary(st) {
       if (quote) L.push(`  ${quote}`);
     }
   }
+  if (d.askForSpecifics) return L.join('\n');
   if (d.action === 'continue') {
     L.push(
       '',
@@ -2610,7 +2830,7 @@ function renderReport(st) {
     '',
     '## Verification',
     '',
-    ...st.rounds.filter((r) => r.kind !== 'post-approval').map((r) => `- Round ${r.n}: ${r.verification?.label ?? 'unknown'}`),
+    ...st.rounds.filter((r) => !isWorktreeRound(r)).map((r) => `- Round ${r.n}: ${r.verification?.label ?? 'unknown'}`),
     '',
     `Last ${engineName(st)} turn: round ${lastCodexRound(st)?.n ?? 'unknown'}`,
     ...verificationLines(codexVerification(st), 'Verification', lastCodexRound(st)?.author?.tests),
@@ -2637,11 +2857,11 @@ function renderReport(st) {
   if (['code', 'build'].includes(st.kind)) {
     L.push('', '## Round history');
     for (const r of st.rounds) {
-      L.push('', `### Round ${r.n}${r.kind === 'post-approval' ? ' · post-approval' : ''}`);
+      L.push('', `### Round ${r.n}${isWorktreeRound(r) ? ` · ${r.kind}` : ''}`);
       if (r.author) {
-        L.push(`${r.kind === 'post-approval' ? 'Changes' : engineName(st)}: ${r.author.summary}`);
-        if (r.kind !== 'post-approval') L.push(`Tests: ${r.verification?.label ?? 'unknown'}`);
-        if (r.kind !== 'post-approval' && !r.verification && r.author.tests) L.push(`Legacy Tests claim (unconfirmed): ${oneLine(r.author.tests)}`);
+        L.push(`${isWorktreeRound(r) ? 'Changes' : engineName(st)}: ${r.author.summary}`);
+        if (!isWorktreeRound(r)) L.push(`Tests: ${r.verification?.label ?? 'unknown'}`);
+        if (!isWorktreeRound(r) && !r.verification && r.author.tests) L.push(`Legacy Tests claim (unconfirmed): ${oneLine(r.author.tests)}`);
       }
       if (r.snapshot?.tree) L.push(`Snapshot tree: ${r.snapshot.tree}`);
       if (r.diffBase) L.push(`This round: ${r.diffBase} → ${r.snapshot.tree}`);
@@ -2720,6 +2940,10 @@ function initCodeSubject(st, o) {
 async function cmdStart(o) {
   const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
   if (!KINDS.includes(o.kind)) throw new UsageError(`--kind must be one of: ${KINDS.join(', ')}`);
+  if (o.focus != null && ['build', 'audit'].includes(o.kind)) {
+    const subject = o.kind === 'build' ? 'specification' : 'task';
+    throw new UsageError(`--focus is for reviews only. Put the focus in the ${o.kind} ${subject}.`);
+  }
   let brief = null;
   if (o.brief != null) {
     if (o.kind === 'audit') throw new UsageError('--brief is not used with --kind audit: nothing is negotiated');
@@ -2748,7 +2972,8 @@ async function cmdStart(o) {
   const ts = now().replace(/\D/g, '').slice(0, 14);
   const id = `${ts.slice(0, 8)}-${ts.slice(8)}-${crypto.randomBytes(2).toString('hex')}`;
   const dir = sessionDir(id);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(STATE_HOME, { recursive: true });
+  fs.mkdirSync(dir, { mode: 0o700 });
   const st = {
     version: 1,
     engine,
@@ -2775,6 +3000,7 @@ async function cmdStart(o) {
     else if (st.kind === 'build') await initBuildSubject(st, o, dir);
     else if (st.kind === 'audit') await initAuditSubject(st, o, dir);
     else await initDocSubject(st, o, dir);
+    pruneSnapshotRefs(snapshotRepo(st));
     saveState(st);
     if (st.kind === 'build') await runBuildTurn(st, 1, null);
     else if (st.kind === 'audit') await runAuditTurn(st);
@@ -2824,6 +3050,7 @@ async function cmdReply(o) {
       return;
     }
     applyResponses(st, payload);
+    restoreSnapshotRefs(st);
     saveState(st);
     await runRound(st, st.round + 1, payload);
   } finally {
@@ -2839,12 +3066,14 @@ async function cmdRetry(o) {
     guardEngine(st, o);
     guardDiscarded(st);
     if (!st.pending || st.phase === 'finished') throw new UsageError(`nothing to retry in ${st.id} (phase: ${st.phase})`);
+    if (st.kind === 'build') checkBuildWorktree(st, { forTurn: true });
     if (o.fresh) {
       st.pending.threadId = null;
       st.pending.promptDelivered = false;
       st.codex.threadId = null;
     }
     switchCodex(st, o);
+    if (st.kind === 'build') restoreSnapshotRefs(st);
     saveState(st);
     if (st.kind === 'build') await runBuildTurn(st, st.pending.round, st.pending.review);
     else if (st.kind === 'audit') await runAuditTurn(st);
@@ -2993,7 +3222,11 @@ async function main() {
   const { cmd, o } = parseArgs(process.argv.slice(2));
   const command = COMMANDS[cmd];
   if (!command) throw cliError(`unknown command: ${cmd}`);
-  await command(o);
+  try {
+    await command(o);
+  } finally {
+    for (const warning of snapshotWarnings) console.log(warning);
+  }
 }
 
 main().catch((err) => {

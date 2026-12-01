@@ -567,6 +567,25 @@ export async function agyTests(test, parent) {
     }
   });
 
+  await test('agy: large document reviews and retries can read the saved round directory', () => {
+    const x = setup([{ status: 'ERROR', error: 'API unavailable' }, { reply: review() }]);
+    const external = path.join(root, `large-${serial}.md`);
+    fs.writeFileSync(external, 'x'.repeat(150_001));
+    const r = x.run(['start', '--kind', 'file', '--engine', 'agy', '--sandbox', 'read-only', '--subject', external]);
+    assert.equal(r.code, 1, r.err);
+    const st = x.state();
+    const copy = st.pending.snapshot.docs[0].snap;
+    fs.writeFileSync(external, 'new contents');
+    const retry = x.run(['retry', '--session', st.id]);
+    assert.equal(retry.code, 0, retry.err);
+    for (const { prompt, args } of x.calls()) {
+      assert.ok(prompt.includes(copy));
+      const dirs = args.flatMap((arg, i) => arg === '--add-dir' ? [args[i + 1]] : []);
+      assert.deepEqual(dirs, [path.dirname(copy)]);
+    }
+    assert.equal(fs.readFileSync(copy, 'utf8').length, 150_001);
+  });
+
   await test('agy: audit and read-only review detect writes, removals and additions without undoing them', () => {
     for (const kind of ['audit', 'plan']) {
       const x = setup([{ reply: kind === 'audit' ? audit : review(), write: { 'a.js': 'changed', 'new.txt': 'new' }, remove: ['plan.md'] }]);

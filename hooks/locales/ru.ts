@@ -152,6 +152,7 @@ export const ru: Locale = {
   parkedForOwner: 'отложено для владельца',
   disputes: (n: number) => `споров: ${n}`,
   quoteMissing: 'цитата не найдена',
+  quotePartial: 'частичное совпадение · нужен цельный фрагмент',
   quoteOtherFile: 'цитата в другом файле',
   issuesHeading: 'Замечания',
   openIssues: (n: number) => `открыто ${n}`,

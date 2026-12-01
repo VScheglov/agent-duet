@@ -16,6 +16,8 @@ agent-duet starts other tools with your own permissions, so these are in scope:
 - a way around the checks the README describes as enforced: approval tied to the reviewed tree, `finish` and `verify`, the verification receipts;
 - session data exposed to other users of the machine.
 
+Session directories hold prompts, replies and source snapshots. The runner creates these directories with mode `0700` and tries to remove group and other permissions when loading an existing session.
+
 ## What the plugin does not enforce
 
 These limits are by design and are described in the README's [Security](README.md#security) section; they are not vulnerabilities by themselves:

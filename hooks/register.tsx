@@ -463,7 +463,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
   const authorKey = st.kind === 'build' ? 'codex' : 'claude'
   const answers = raw.flatMap((i) => (i.history ?? []).filter((h: any) => h.by === authorKey))
   const count = (action: string) => answers.filter((h: any) => h.action === action).length
-  const lastTurn = (st.rounds ?? []).findLast((r: any) => r.kind !== 'post-approval')
+  const lastTurn = (st.rounds ?? []).findLast((r: any) => r.kind !== 'post-approval' && r.kind !== 'snapshot-recovery')
   const checks = st.kind === 'build'
     ? [[name, lastTurn?.author?.request_check], ['Claude', st.rounds?.findLast((r: any) => r.verdict)?.request_check]]
     : [[name, lastTurn?.request_check]]
@@ -539,6 +539,10 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
 // owners and so shows everywhere, as it used to.
 const isMine = (st: any) => !st.owner || st.owner === mySessionId
 const isRunning = (st: any, now: number) => ACTIVE_PHASES.includes(st.phase) && now - Date.parse(st.updatedAt) < ACTIVE_MS
+// The pane keeps this session's unanswered decisions after the activity window expires.
+const awaitsMyDecision = (st: { owner?: string | null; phase: string }) =>
+  st.phase === 'escalated' && !!mySessionId && st.owner === mySessionId
+const activeInPane = (view: DuetView) => view.isActive || awaitsMyDecision(view)
 
 // Creation order cannot tell us which builds are still active. Stat each ledger with bounded
 // concurrency, keeping its parsed state until the file changes or its directory disappears.
@@ -578,7 +582,7 @@ async function scanSessions($: EngineInterface, root: string) {
 // shows it, nothing announces it); else its own last one; else whatever ran last. A discarded task can
 // still be picked from the list, but never becomes the default.
 function pickSession(seen: { id: string; mtimeMs: number; st: any }[], now: number) {
-  return seen.find((s) => isMine(s.st) && isRunning(s.st, now))
+  return seen.find((s) => isMine(s.st) && (isRunning(s.st, now) || awaitsMyDecision(s.st)))
     ?? seen.find((s) => !isMine(s.st) && isRunning(s.st, now))
     ?? seen.find((s) => s.st.phase !== 'discarded' && isMine(s.st))
     ?? seen.find((s) => s.st.phase !== 'discarded')
@@ -635,7 +639,7 @@ async function readSession($: EngineInterface) {
     }
     const visible = seen.filter((s) => !hiddenIds.has(s.id))
     let recent = 0
-    const mine = seen.filter((s) => isMine(s.st) && (isRunning(s.st, now)
+    const mine = seen.filter((s) => isMine(s.st) && (isRunning(s.st, now) || awaitsMyDecision(s.st)
       || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30)))
     const picked = pickSession(visible, now)
     let focus: string = (await read($, focusAtom)) ?? ''
@@ -683,7 +687,7 @@ async function publish($: EngineInterface, view: DuetView | null, list: DuetView
     lastListJson = listJson
     await update($, listAtom, () => list)
   }
-  await announce($, list)
+  await announce($, list.filter((v) => v.phase !== 'escalated' || v.isActive))
 }
 
 // A Codex round runs for minutes and the person looks away, so the moments that need them also sound.
@@ -1345,7 +1349,8 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
     const isClosed = issue.status !== 'open'
     const color = issue.status === 'resolved' ? 'success' : isClosed ? 'inactive' : issue.parked ? 'warning' : 'suggestion'
     const quote = isClosed ? '' : issue.quoteCheck?.mark === 'MISSING' ? locale.quoteMissing
-      : issue.quoteCheck?.mark.startsWith('other_file:') ? locale.quoteOtherFile : ''
+      : issue.quoteCheck?.mark.startsWith('other_file:') ? locale.quoteOtherFile
+      : issue.quoteCheck?.mark.startsWith('partial:') ? locale.quotePartial : ''
     const answer = issue.lastAction ? ` (${actionLabel(issue.lastAction)})` : ''
     const said = [
       issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
@@ -1641,7 +1646,7 @@ export const register: Register = (on, options) => {
     const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
     const recentDone = view?.phase === 'done' && view.kind !== 'audit'
       && (await $.clock.now()) - Date.parse(view.updatedAt) < RECENT_MS
-    if (e.props.hasSurvey || !view || (!view.isActive && !recentDone) || !view.isMine || !prefs.band) return below
+    if (e.props.hasSurvey || !view || (!activeInPane(view) && !recentDone) || !view.isMine || !prefs.band) return below
     const { Box, Button, Text } = $.ui.resolve(e)
     const width = Math.max(20, (e.props.bodyColumns ?? e.viewport?.columns ?? 80) - 10)
     let line = locale.bandAuthor(view.round, view.maxRounds, view.issues.filter((i) => i.status === 'open' && !i.parked).length)
@@ -1667,7 +1672,7 @@ export const register: Register = (on, options) => {
       color = 'success'
     }
     // the others go into a count; the pane lists them
-    const others = ((await read($, listAtom)) ?? []).filter((v: DuetView) => v.isActive && v.id !== view.id).length
+    const others = ((await read($, listAtom)) ?? []).filter((v: DuetView) => activeInPane(v) && v.id !== view.id).length
     if (others) line = locale.bandOthers(line, others)
     return (
       <Box flexDirection="column">
@@ -1685,9 +1690,9 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const below = await next(e)
     const view: DuetView | null = await read($, viewAtom)
-    if (!view?.isActive || !view.isMine) return below
+    if (!view?.isMine || !activeInPane(view)) return below
     const { Box, Button, Text } = $.ui.resolve(e)
-    const active = ((await read($, listAtom)) ?? []).filter((v: DuetView) => v.isActive)
+    const active = ((await read($, listAtom)) ?? []).filter(activeInPane)
     const label = active.length > 1 ? footerSummary(active) : footerLabel(view)
     const isPressable = e.surface !== 'terminal' || e.viewport?.isFullscreen === true
     return (
