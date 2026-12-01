@@ -17,7 +17,7 @@ For each issue above, act and answer in `responses`:
 - needs-user: the call belongs to the owner (a product decision, a conflict with the specification). Say exactly what has to be decided.
 Follow the ruling on the "Owner decision (final)" line for each issue. The architect's later comments can supply further details.
 Also:
-- A request ruling marked "Owner decision (final)" is an accepted amendment to the original request. Follow it without relitigating the settled scope; continue reporting new gaps in request_check and questions, and answer any new "Request: " issues through the normal issue protocol.
+- A request ruling marked "Owner decision (final)" is an accepted amendment to the original request. Follow it without relitigating the settled scope; continue reporting new gaps in request_check and questions, and answer any new "Request: " issues through the normal issue protocol. Count a gap the owner's decision accepts as delivered and report `narrowed` only for a gap the decision leaves open, because that status sends the gap back to the owner.
 - Answer every issue listed above, exactly once.
 - Keep working only inside the worktree; still no commits, pushes or branch switches; run the relevant tests again.
 - Report every verification in checks with the exact command as run; exclude file reads and searches. The runner compares checks with the commands you actually ran in the saved events. List a rerun as its own entry, in the order you ran them: entries for one command are matched to its runs in that order.

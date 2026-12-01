@@ -789,6 +789,21 @@ const idNum = (id) => Number(String(id).replace(/\D/g, '')) || 0;
 const nextId = (st) => `C${Math.max(0, ...Object.keys(st.issues).map(idNum)) + 1}`;
 const indent = (text, pad = '    ') => String(text).trim().replace(/\n/g, `\n${pad}`);
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+const readOnlyReview = (st) => (st.codex.sandbox ?? 'read-only') === 'read-only';
+
+function snapshotCopyNote(repo, tree) {
+  const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const command = [
+    `(cd ${shellQuote(repo)}`,
+    'review_tmp=$(mktemp -d "${TMPDIR:-/tmp}/duet-review.XXXXXXXX")',
+    'mkdir "$review_tmp/tree"',
+    'export GIT_INDEX_FILE="$review_tmp/index"',
+    `git -c core.splitIndex=false -c core.fsmonitor=false -c core.hooksPath='/dev/null' read-tree --no-sparse-checkout ${shellQuote(tree)}`,
+    'git -c core.fsmonitor=false checkout-index --all --prefix="$review_tmp/tree/"',
+    "printf '%s\\n' \"$review_tmp/tree\")",
+  ].join(' && ');
+  return `\nRun heavier checks in the directory printed by this snapshot-copy command for the current round.\n\n\`\`\`sh\n${command}\n\`\`\`\n`;
+}
 
 // What the reviewer may run, told to it in round 1; sessions from before --sandbox ran read-only.
 function toolingNote(st) {
@@ -796,13 +811,15 @@ function toolingNote(st) {
     + 'temporary directory. agy 1.5.9+ stores its OAuth token in the macOS keychain and opens Google sign-in '
     + 'when it cannot reach it. Pin AGENT_DUET_AGY_BIN to a fake for tests. For claude and gh, pass credentials '
     + 'through CLAUDE_CODE_OAUTH_TOKEN or GH_TOKEN, or leave that check out and say so.';
-  if ((st.codex.sandbox ?? 'read-only') === 'read-only') {
+  if (readOnlyReview(st)) {
     const scope = engineOf(st) === 'agy' ? AGY_READ_ONLY : 'The shell sandbox is read-only: read and run read-only commands, nothing that writes files.';
     return `${scope} ${keychain}`;
   }
+  const copy = st.kind === 'code'
+    ? 'use the snapshot-copy command for this round. A plain `git worktree add` checks out HEAD and omits uncommitted changes.'
+    : 'take a throwaway copy from the working directory. A checkout of HEAD omits uncommitted changes.';
   return 'You may run whatever helps to verify the subject: tests, builds, linters, scripts. Temporary files, '
-    + 'caches and build output are fine; for anything heavier (installing dependencies, generating code) use a '
-    + `throwaway copy, e.g. \`git worktree add "$TMPDIR/review-copy"\`. ${keychain}`;
+    + `caches and build output are fine. For anything heavier (installing dependencies, generating code), ${copy} ${keychain}`;
 }
 
 function buildPrompt(st, round, snap, prev, payload, contextOnly = false) {
@@ -1394,15 +1411,27 @@ async function decide(st, reply, ownerOverride = false) {
   if (d.action === 'done' && reply.verdict === 'revise' && !ownerOverride && ['code', 'build'].includes(st.kind)) {
     d = { action: 'escalate', reason: 'the reviewer requested changes; an approving verdict or owner decision is needed', issues: [], enforced: true };
   }
-  // Apply request checks last: a policy conversion to DONE must not erase a narrowing.
-  if (d.action === 'done' && !st.requestRuling) {
-    const last = st.rounds.at(-1);
-    if (st.kind !== 'build' && normalizeRequestCheck(last?.request_check).status === 'narrowed') {
-      d = { action: 'escalate', reason: "the reviewer reports the subject narrows the owner's request", issues: [], enforced: true };
-    } else if (st.kind === 'build' && reply.verdict === 'approve'
-      && normalizeRequestCheck(last?.request_check, false).status === 'matches'
-      && ['narrowed', 'unclear'].includes(codexRequestCheck(st).status)) {
-      d = { action: 'escalate', reason: `${engineName(st)} and Claude disagree on whether the work delivers the owner's request`, issues: [], enforced: true };
+  // Apply request checks last, including when another guard converted a decision to DONE.
+  if (d.action === 'done') {
+    const rulingRound = st.requestRuling?.round;
+    const covered = (round) => Number.isFinite(rulingRound) && round <= rulingRound;
+    if (st.kind !== 'build') {
+      // An inconclusive check leaves the last verified match or reported narrowing in effect.
+      const decisive = st.rounds.findLast((r) => !covered(r.n)
+        && ['matches', 'narrowed'].includes(normalizeRequestCheck(r.request_check).status));
+      if (decisive?.request_check.status === 'narrowed') {
+        const after = Number.isFinite(rulingRound) ? `, after the owner's decision in round ${rulingRound}` : '';
+        const reason = `the reviewer reports in round ${decisive.n} that the subject narrows the owner's request${after}`;
+        d = { action: 'escalate', reason, issues: [], enforced: true };
+      }
+    } else if (reply.verdict === 'approve') {
+      const delegate = codexRequestCheck(st).status;
+      const review = reply.request_check;
+      if ((delegate !== 'matches' && !covered(lastCodexRound(st)?.n))
+        || (review.status !== 'matches' && !review.owner && !covered(st.round))) {
+        const reason = `the implementer reports ${delegate}, Claude reports ${review.status} on the owner's request`;
+        d = { action: 'escalate', reason, issues: [], enforced: true };
+      }
     }
   }
   if (d.action === 'escalate' && !d.issues.length) d.issues = [...view.open, ...view.parked].map((i) => i.id);
@@ -1571,6 +1600,7 @@ async function runRound(st, round, payload) {
   if (round > 1 && !conversation.threadId) {
     prompt = restoreContext(st, round, buildPrompt(st, 1, snap, null, null, true), prompt);
   }
+  if (snap.tree && !readOnlyReview(st)) prompt += snapshotCopyNote(st.cwd, snap.tree);
   const release = await beginAttempt(st, round, { ...conversation, payload, snapshot: snap });
   const { startedAt } = st.pending;
 
@@ -2459,9 +2489,12 @@ function renderPositions(issue, st) {
 }
 
 const requestCheckText = (check) => `${check.status} — ${oneLine(check.notes)}`;
-const requestRulingLine = (st) => st.requestRuling
-  ? `Owner decision (final): ${st.requestRuling.status ? `${st.requestRuling.status} — ` : ''}${oneLine(st.requestRuling.notes)}`
-  : '(none recorded)';
+function requestRulingLine(st) {
+  const ruling = st.requestRuling;
+  if (!ruling) return '(none recorded)';
+  const label = Number.isFinite(ruling.round) ? 'Owner decision (final)' : 'Request ruling has no valid round. Ask the owner to confirm';
+  return `${label}: ${ruling.status ? `${ruling.status} — ` : ''}${oneLine(ruling.notes)}`;
+}
 
 function codexRequestCheck(st) {
   const last = lastCodexRound(st);

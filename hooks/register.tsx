@@ -50,6 +50,7 @@ const STREAM_TAIL = 2_000_000
 const viewAtom = atom({ plugin: 'agent-duet', key: 'view' } as const, null)
 const listAtom = atom({ plugin: 'agent-duet', key: 'list' } as const, [])
 const focusAtom = atom({ plugin: 'agent-duet', key: 'focus' } as const, '')
+const hiddenFailuresAtom = atom({ plugin: 'agent-duet', key: 'hiddenFailures' } as const, {})
 const prefsAtom = atom({ plugin: 'agent-duet', key: 'prefs' } as const, DEFAULT_PREFS)
 const choicesAtom = atom({ plugin: 'agent-duet', key: 'choices' } as const, {})
 const escalationsAtom = atom({ plugin: 'agent-duet', key: 'escalations' } as const, {})
@@ -274,7 +275,7 @@ let lastListJson = ''
 let lastDiagJson = ''
 let lastTrace = ''
 let lastView: DuetView | null = null
-// This session's tasks in play, as last published: what the Stop hold, the session note and the cues use.
+// The session note and Stop hold include tasks the owner has hidden from the UI.
 let lastList: DuetView[] = []
 // 0.14.0 and older also set a host status ("agent-duet r1/1 · 9:38"); the footer label shows the same and
 // opens the pane, and the host prefixes a status with the plugin's name, so it read twice. Clear it once.
@@ -501,7 +502,8 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     elapsedMs: since ? now - Date.parse(since) : 0, // Codex's time on the turn, or the wait in the queue
     pid: live?.pid ?? 0,
     isProcessGone: Boolean(live?.gone && (st.phase === 'awaiting-codex' || isQueued)),
-    canDismiss: st.phase === 'codex-failed' && isMine(st) && Boolean(live?.gone),
+    failureAction: st.phase === 'codex-failed' && isMine(st) && live?.gone
+      ? (st.kind === 'build' ? 'hide' : 'dismiss') : null,
     failure: st.phase === 'codex-failed' ? oneLine(st.pending?.error) : '',
     decision: st.decision
       ? { action: st.decision.action, reason: oneLine(st.decision.reason), issues: st.decision.issues ?? [] }
@@ -611,6 +613,7 @@ async function readSession($: EngineInterface) {
     const root = await stateRoot($)
     mySessionId ||= await $.session.id().catch(() => '')
     const now = await $.clock.now()
+    const hidden = await read($, hiddenFailuresAtom)
     const { seen, error } = await scanSessions($, root)
     await syncEscalations($, seen)
     guarded = await Promise.all(seen
@@ -622,13 +625,22 @@ async function readSession($: EngineInterface) {
       .sort((a, b) => String(a.st.pending?.queuedAt).localeCompare(String(b.st.pending?.queuedAt)))
       .map((s) => s.id)
     // This session's tasks in play: running, waiting on someone, or finished a moment ago.
+    // Keep an entry only while the same failed ledger is on disk. A retry can
+    // end in the same round and phase between two polls, with a new updatedAt.
+    const hiddenIds = new Set(seen.filter(({ id, st }) => hidden[id] && hidden[id] === st.updatedAt
+      && st.kind === 'build' && st.phase === 'codex-failed' && isMine(st)).map(({ id }) => id))
+    if (hiddenIds.size !== Object.keys(hidden).length) {
+      await update($, hiddenFailuresAtom, (all) => Object.fromEntries(Object.entries(all)
+        .filter(([id, at]) => hiddenIds.has(id) || at !== hidden[id])))
+    }
+    const visible = seen.filter((s) => !hiddenIds.has(s.id))
     let recent = 0
     const mine = seen.filter((s) => isMine(s.st) && (isRunning(s.st, now)
       || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30)))
-    const picked = pickSession(seen, now)
+    const picked = pickSession(visible, now)
     let focus: string = (await read($, focusAtom)) ?? ''
-    if (lastList.some((v) => v.id === focus && v.phase !== 'discarded')
-      && seen.some((s) => s.id === focus && s.st.phase === 'discarded')) {
+    if (hiddenIds.has(focus) || (lastList.some((v) => v.id === focus && v.phase !== 'discarded')
+      && seen.some((s) => s.id === focus && s.st.phase === 'discarded'))) {
       const closedFocus = focus
       await update($, focusAtom, (current) => current === closedFocus ? '' : current)
       focus = (await read($, focusAtom)) ?? ''
@@ -646,9 +658,11 @@ async function readSession($: EngineInterface) {
     for (const s of mine) list.push(await viewOf(s))
     const view = picked ? list.find((v) => v.id === picked.id) ?? await viewOf(picked) : null
     for (const id of [...digests.keys()]) if (!detailed.has(id)) digests.delete(id)
-    await publish($, view, list)
+    lastList = list
+    const visibleList = list.filter((v) => !hiddenIds.has(v.id))
+    await publish($, view, visibleList)
     await setDiag($, { root, error })
-    await trace($, root, view ? { session: view.id, phase: view.phase, round: view.round, mine: view.isMine, tasks: list.length } : { session: null })
+    await trace($, root, view ? { session: view.id, phase: view.phase, round: view.round, mine: view.isMine, tasks: visibleList.length } : { session: null })
   } catch (err) {
     // A half-written file or a vanished session is retried next tick; the pane shows what failed.
     const error = String((err as Error)?.message ?? err)
@@ -659,7 +673,6 @@ async function readSession($: EngineInterface) {
 
 async function publish($: EngineInterface, view: DuetView | null, list: DuetView[]) {
   lastView = view
-  lastList = list
   const json = JSON.stringify(view)
   if (json !== lastJson) {
     lastJson = json
@@ -887,12 +900,25 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
   return locale.stopUnverified
 }
 
-async function dismissSession($: EngineInterface, view: DuetView) {
+async function closeFailure($: EngineInterface, view: DuetView) {
   try {
     const root = await stateRoot($)
     const state = JSON.parse(String(await $.fs.read(`${root}/${view.id}/state.json`)))
     if (state.id !== view.id || !isMine(state)) {
       $.ui.toast(locale.dismissForeign)
+      return
+    }
+    if (state.phase !== 'codex-failed' || state.kind !== view.kind
+      || (state.kind === 'build' && state.updatedAt !== view.updatedAt)) {
+      $.ui.toast(locale.failureChanged)
+      return
+    }
+    if (state.kind === 'build') {
+      await update($, hiddenFailuresAtom, (all) => ({ ...all, [view.id]: state.updatedAt }))
+      // An in-flight poll may have read the marks before this click.
+      if (ticking) await ticking
+      await tick($)
+      $.ui.toast(locale.buildHidden(state.subject.branch))
       return
     }
     const result = await $.process.run(['node', `${$.plugin.root}/scripts/duet.mjs`, 'discard', '--session', view.id], {
@@ -902,7 +928,7 @@ async function dismissSession($: EngineInterface, view: DuetView) {
     $.ui.toast(message || locale.dismissFailed)
     if (result.exitCode === 0) await tick($)
   } catch (err) {
-    $.ui.toast(`${locale.dismissFailed} ${(err as Error)?.message ?? String(err)}`)
+    $.ui.toast(`${view.kind === 'build' ? locale.hideFailed : locale.dismissFailed} ${(err as Error)?.message ?? String(err)}`)
   }
 }
 
@@ -1124,7 +1150,8 @@ function paneHeader($: EngineInterface, kit: PaneKit, view: DuetView, escalation
         {(view.runningRound || view.isQueued) && view.isMine && view.pid > 0 && !view.isProcessGone
           ? <Button key="stop" label={locale.stopButton} onPress={() => { void stopRound($, view).then((text) => $.ui.toast(text)) }} />
           : null}
-        {view.canDismiss ? <Button key="dismiss" label={locale.dismissButton} onPress={() => { void dismissSession($, view) }} /> : null}
+        {view.failureAction ? <Button key={view.failureAction} label={view.failureAction === 'hide' ? locale.hideButton : locale.dismissButton}
+          onPress={() => { void closeFailure($, view) }} /> : null}
       </Box>
       <Text size="caption" color="subtle" wrap="wrap">{caption.join(' · ')}</Text>
       {view.isMine ? null : <Text color="warning" wrap="wrap">{locale.otherSession}</Text>}
@@ -1757,7 +1784,7 @@ export const register: Register = (on, options) => {
         </Box>
       ]
     } else if (view.phase === 'codex-failed' || view.isProcessGone) {
-      // Enclose the header so the failure card owns Dismiss and it stays beside the status.
+      // Keep the failure action beside the status.
       headline = card(kit, 'failure', 'error', [
         header,
         <Text size="heading" weight="semibold">{locale.failureHeading}</Text>,

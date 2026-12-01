@@ -313,6 +313,8 @@ await test('file review: the second round carries a unified diff of the edits', 
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
+  assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
+  assert.doesNotMatch(calls()[0].prompt, /git worktree add/);
   fs.appendFileSync(doc, 'line two\n');
   const r2 = duet(['reply', '--session', sessionId(r1.out), '--responses', '-'], {
     cwd: tmp, env, input: responses('added line two', [{ id: 'C1', action: 'fixed', note: 'added' }]),
@@ -331,6 +333,8 @@ await test('plan on stdin; the round limit overrides the policy', () => {
   assert.match(r.out, /Decision: ESCALATE — round limit 1 reached \(enforced by duet\.mjs\)/);
   assert.match(r.out, /plan\.md \(edit this file between rounds\)/);
   assert.match(calls()[0].prompt, /1\. Do it/);
+  assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
+  assert.doesNotMatch(calls()[0].prompt, /git worktree add/);
 });
 
 await test('a throwing policy escalates instead of crashing', () => {
@@ -364,6 +368,80 @@ await test('--sandbox read-only is forced on start and on resume', () => {
   assert.ok(first.args.includes('sandbox_mode="read-only"'));
   assert.ok(second.args.includes('sandbox_mode="read-only"') && !second.args.includes('-s'));
   assert.match(first.prompt, /sandbox is read-only/);
+  assert.doesNotMatch(first.prompt, /git worktree add|throwaway copy/);
+});
+
+function snapshotCopyCommand(prompt, tree) {
+  const commands = [...prompt.matchAll(/^```sh\n([^\n]+)\n```$/gm)];
+  assert.equal(commands.length, 1, 'one copyable shell command per prompt');
+  const command = commands[0][1];
+  assert.ok(command.includes(tree), 'the command identifies the reviewed tree');
+  return command;
+}
+
+await test('heavy checks use the submitted code tree in each round and on retry', () => {
+  const cwd = path.join(tmp, "reviewer's repo with spaces");
+  const copyTmp = path.join(tmp, "reviewer's temporary copies");
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(copyTmp);
+  git(['init', '-q'], cwd);
+  const value = path.join(cwd, 'value.txt');
+  fs.writeFileSync(value, 'works\n');
+  fs.writeFileSync(path.join(cwd, 'check.sh'), 'read -r value < value.txt && [ "$value" = "works" ]\n');
+  fs.writeFileSync(path.join(cwd, 'removed.txt'), 'old\n');
+  fs.writeFileSync(path.join(cwd, '.gitattributes'), 'new.txt export-ignore\n');
+  git(['add', '.'], cwd);
+  commit('passing test', cwd);
+  const runCheck = (dir) => spawnSync('sh', ['check.sh'], { cwd: dir }).status;
+  assert.equal(runCheck(cwd), 0, 'test passes on committed HEAD');
+
+  fs.unlinkSync(path.join(cwd, 'removed.txt'));
+  fs.writeFileSync(value, 'broken\n');
+  fs.writeFileSync(path.join(cwd, 'new.txt'), 'untracked\n');
+  scriptCodex([turn('revise', [issue('C1', 'open')]), { interrupt: true }, turn('approve', [issue('C1', 'resolved')])]);
+  const start = duet(['start', '--kind', 'code', '--sandbox', 'workspace-write'], { cwd });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const firstTree = state(sid).rounds[0].snapshot.tree;
+
+  function materialize(prompt, tree) {
+    const command = snapshotCopyCommand(prompt, tree);
+    const repoState = () => ({
+      status: git(['--no-optional-locks', 'status', '--porcelain'], cwd),
+      index: fs.readFileSync(path.join(cwd, '.git', 'index')),
+      worktrees: git(['worktree', 'list', '--porcelain'], cwd),
+    });
+    const before = repoState();
+    const r = spawnSync('sh', ['-c', command], { cwd, env: { ...baseEnv, TMPDIR: copyTmp }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(repoState(), before, 'copying must preserve the worktrees, user index and working directory');
+    return r.stdout.trimEnd();
+  }
+
+  fs.writeFileSync(value, 'works\n'); // workspace has moved on since round 1
+  const firstCopy = materialize(calls()[0].prompt, firstTree);
+  assert.equal(fs.readFileSync(path.join(firstCopy, 'value.txt'), 'utf8'), 'broken\n');
+  assert.equal(fs.readFileSync(path.join(firstCopy, 'new.txt'), 'utf8'), 'untracked\n');
+  assert.equal(fs.existsSync(path.join(firstCopy, 'removed.txt')), false);
+  assert.equal(runCheck(firstCopy), 1, 'the reviewed change breaks the test in the copy');
+
+  const reply = duet(['reply', '--session', sid, '--responses', '-'], { cwd,
+    input: responses('restored the value', [{ id: 'C1', action: 'fixed', note: 'test passes' }]),
+  });
+  assert.equal(reply.code, 1, 'fake interrupted the second round');
+  const secondTree = state(sid).pending.snapshot.tree;
+  assert.notEqual(secondTree, firstTree);
+  fs.writeFileSync(value, 'changed after submission\n');
+  const secondCopy = materialize(calls()[1].prompt, secondTree);
+  assert.notEqual(secondCopy, firstCopy, 'each extraction gets a fresh directory');
+  assert.equal(runCheck(secondCopy), 0);
+
+  const retried = duet(['retry', '--session', sid], { cwd });
+  assert.equal(retried.code, 0, retried.err);
+  const retryPrompt = calls()[2].prompt;
+  assert.match(retryPrompt, /<interrupted_turn>/);
+  assert.equal(state(sid).rounds[1].snapshot.tree, secondTree);
+  assert.equal(runCheck(materialize(retryPrompt, secondTree)), 0);
 });
 
 await test('--sandbox rejects an unknown mode before creating a session', () => {
@@ -1151,7 +1229,7 @@ await test('brief and build input refusals leave no session, worktree, branch or
   }
 });
 
-await test('review DONE is guarded by the latest request check, even with no issues', () => {
+await test('review: only narrowed blocks the first approval, even with no issues', () => {
   for (const [status, decision] of [['matches', 'DONE'], ['narrowed', 'ESCALATE'], ['unclear', 'DONE']]) {
     scriptCodex([turn('approve', [], { status, notes: '"Keep both CSV and JSON exports": JSON is missing.' })]);
     const r = duet(['start', '--kind', 'code', '--brief', '-'], { input: ownerBrief, env: realPolicy });
@@ -1191,6 +1269,53 @@ await test('request narrowing survives policy conversions to DONE and is reasses
   assert.deepEqual(state(sid).rounds.map((r) => r.request_check.status), ['narrowed', 'matches']);
 });
 
+await test('review: an unclear re-check of a purported fix leaves the earlier narrowing open', () => {
+  const gap = issue('C1', 'open', 'medium', { title: 'Request: restore the JSON export' });
+  const narrowed = { status: 'narrowed', notes: '"Keep both CSV and JSON exports": JSON is missing.' };
+  const unclear = { status: 'unclear', notes: 'The current JSON export has not been verified.' };
+  for (const atLimit of [false, true]) {
+    scriptCodex([
+      turn('approve', [gap], narrowed),
+      turn('approve', [{ ...gap, status: 'resolved' }], unclear),
+      turn('approve', [], matchingRequest),
+      turn('approve', [], unclear),
+    ]);
+    const start = duet(['start', '--kind', 'code', '--brief', '-', '--max-rounds', atLimit ? '2' : '4'], {
+      input: ownerBrief, env: realPolicy,
+    });
+    assert.equal(start.code, 0, start.err);
+    assert.match(start.out, /Decision: ESCALATE/);
+    const sid = sessionId(start.out);
+    const reply = (payload) => duet(['reply', '--session', sid, '--responses', '-'], {
+      input: JSON.stringify(payload), env: realPolicy,
+    });
+    const second = reply({ changes: 'Restored JSON.', responses: [{ id: 'C1', action: 'fixed', note: 'Added the export.' }] });
+    assert.equal(second.code, 0, second.err);
+    assert.match(second.out, /Decision: ESCALATE/);
+    const st = state(sid);
+    assert.equal(st.issues.C1.status, 'resolved');
+    assert.equal(st.rounds[1].request_check.status, 'unclear');
+    assert.match(st.decision.reason, /round 1\b/);
+    assert.equal(st.approval, undefined);
+    if (atLimit) {
+      const ruled = reply({ changes: '', responses: [], request_ruling: 'The owner accepts the release without verified JSON.' });
+      assert.equal(ruled.code, 0, ruled.err);
+      assert.match(ruled.out, /Decision: DONE/);
+      assert.equal(state(sid).requestRuling.round, 2);
+      assert.equal(state(sid).approval.round, 2);
+      assert.equal(calls().length, 2, 'the ruling settles the prior narrowing without another turn');
+    } else {
+      const verified = reply({ changes: 'Re-check both exports.', responses: [] });
+      assert.equal(verified.code, 0, verified.err);
+      assert.match(verified.out, /Decision: DONE/);
+      assert.equal(state(sid).approval.round, 3);
+      const subsequent = reply({ changes: 'Inspect the same code again.', responses: [] });
+      assert.equal(subsequent.code, 0, subsequent.err);
+      assert.match(subsequent.out, /Decision: DONE/, 'the round 3 match settled the earlier narrowing');
+    }
+  }
+});
+
 await test('older and malformed Codex checks normalize to unclear without crashing', () => {
   for (const request_check of [undefined, null, [], 'matches', { status: 'wrong', notes: 'x' }, { status: 'matches' }, { status: 'matches', notes: 1 }]) {
     scriptCodex([turn('approve', [], request_check)]);
@@ -1199,6 +1324,26 @@ await test('older and malformed Codex checks normalize to unclear without crashi
     assert.match(r.out, /Decision: DONE/);
     assert.match(r.out, /Owner's request: unclear — \(not reported\)/);
     assert.deepEqual(state(sessionId(r.out)).rounds[0].request_check, { status: 'unclear', notes: '(not reported)' });
+  }
+});
+
+await test('plan and file reviews keep a narrowing through no-brief and missing checks', () => {
+  for (const kind of ['plan', 'file']) {
+    scriptCodex([
+      turn('approve', [], { status: 'narrowed', notes: 'The subject omits JSON.' }),
+      turn('approve', [], { status: 'no-brief', notes: 'Could not locate the brief.' }),
+      turn('approve', []),
+    ]);
+    const start = duet(['start', '--kind', kind, '--subject', 'a.js', '--brief', '-'], { input: ownerBrief, env: realPolicy });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    for (const expected of ['no-brief', 'unclear']) {
+      const again = duet(['reply', '--session', sid, '--responses', '-'], { input: responses('Re-check JSON.', []), env: realPolicy });
+      assert.equal(again.code, 0, again.err);
+      assert.match(again.out, /Decision: ESCALATE/);
+      assert.equal(state(sid).rounds.at(-1).request_check.status, expected);
+      assert.match(state(sid).decision.reason, /round 1\b/);
+    }
   }
 });
 
@@ -1266,6 +1411,39 @@ await test('build disagreement escalates with both checks, including missing and
   }
 });
 
+await test('build: an unclear approval cannot finish a CSV and JSON request until the owner rules', () => {
+  const unclear = { status: 'unclear', notes: 'JSON has not been verified.' };
+  const narrowed = { status: 'narrowed', notes: '"Keep both CSV and JSON exports": only CSV exists.' };
+  for (const implementer of [narrowed, unclear, matchingRequest]) {
+    const write = { 'export.csv': 'id\n1\n' };
+    if (implementer.status === 'matches') write['export.json'] = '[{"id":1}]\n';
+    scriptCodex([{ ...author('Added the export files.', [], implementer), write }]);
+    const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    const review = (check) => duet(['review', '--session', sid, '--issues', '-'], {
+      input: reviewJSON('approve', [], check), env: realPolicy,
+    });
+    const pending = review(unclear);
+    assert.equal(pending.code, 0, pending.err);
+    assert.match(pending.out, /Decision: ESCALATE/);
+    const st = state(sid);
+    assert.match(st.decision.reason, new RegExp(`${implementer.status}.*Claude.*unclear`));
+    assert.equal(st.approval, undefined);
+    const finish = duet(['finish', '--session', sid], { env: gitIdentity });
+    assert.equal(finish.code, 2, finish.err);
+    assert.match(finish.err, /content was not approved/);
+    assert.equal(git(['rev-parse', st.subject.branch], st.subject.repo).trim(), st.subject.base);
+
+    const settled = review({ owner: true, status: 'narrowed-accepted', notes: 'The owner accepts just CSV for this release.' });
+    assert.equal(settled.code, 0, settled.err);
+    assert.match(settled.out, /Decision: DONE/);
+    assert.equal(state(sid).approval.tree, st.rounds[0].snapshot.tree);
+    assert.equal(calls().length, 1);
+    assert.equal(duet(['discard', '--session', sid]).code, 0);
+  }
+});
+
 await test('build later rounds use the current implementer check and retain the latest reviewer check', () => {
   const specPath = path.join(tmp, 'export-spec.md');
   fs.writeFileSync(specPath, requestSpec);
@@ -1319,6 +1497,8 @@ await test('an owner ruling still gives Codex a turn after a request-check disag
   assert.equal(duet(['discard', '--session', sid]).code, 0);
 });
 
+const acceptedGapRule = /Count a gap the owner's decision accepts as delivered.*report `narrowed` only for a gap the decision leaves open.*back to the owner/;
+
 await test('request ruling: the owner can settle either build disagreement, and the ruling persists', () => {
   for (const codexStatus of ['narrowed', 'unclear']) {
     for (const status of ['matches', 'narrowed-accepted']) {
@@ -1349,7 +1529,19 @@ await test('request ruling: the owner can settle either build disagreement, and 
       assert.equal(state(sid).phase, 'awaiting-review', 'ordinary high issues still get a Codex turn');
       assert.ok(calls()[1].prompt.includes(`Owner decision (final): ${status} — ${ruling.notes}`));
       assert.match(calls()[1].prompt, /accepted amendment/);
-      assert.match(review('approve', [{ ...gap, status: 'resolved' }]).out, /Decision: DONE/);
+      assert.match(calls()[1].prompt, acceptedGapRule);
+      const closed = [{ ...gap, status: 'resolved' }];
+      const uncovered = review('approve', closed);
+      assert.equal(uncovered.code, 0, uncovered.err);
+      assert.match(uncovered.out, /Decision: ESCALATE/);
+      assert.match(state(sid).decision.reason, new RegExp(`${codexStatus}.*Claude.*matches`));
+      assert.equal(state(sid).requestRuling.round, 1);
+      assert.equal(state(sid).approval, undefined);
+      const secondRuling = review('approve', closed, { ...ruling, notes: 'The owner accepts the round 2 export result.' });
+      assert.equal(secondRuling.code, 0, secondRuling.err);
+      assert.match(secondRuling.out, /Decision: DONE/);
+      assert.equal(state(sid).requestRuling.round, 2);
+      assert.equal(calls().length, 2);
       assert.equal(duet(['discard', '--session', sid]).code, 0);
     }
   }
@@ -1358,7 +1550,7 @@ await test('request ruling: the owner can settle either build disagreement, and 
 await test('request ruling: a review narrowing without issues can be settled and Codex sees the amendment every round', () => {
   const narrowed = { status: 'narrowed', notes: 'The owner asked for both exports; JSON is absent.' };
   const gap = issue('C1', 'open', 'high', { title: 'Request: CSV is incomplete' });
-  scriptCodex([turn('approve', [], narrowed), turn('approve', [], narrowed), turn('revise', [gap], narrowed)]);
+  scriptCodex([turn('approve', [], narrowed), turn('approve', [], matchingRequest), turn('revise', [gap], narrowed)]);
   const start = duet(['start', '--kind', 'code', '--brief', '-'], { input: ownerBrief, env: realPolicy });
   assert.equal(start.code, 0, start.err);
   assert.match(start.out, /Decision: ESCALATE/);
@@ -1372,6 +1564,7 @@ await test('request ruling: a review narrowing without issues can be settled and
   assert.equal(calls().length, 2);
   assert.ok(calls()[1].prompt.includes(`Owner decision (final): ${decision}`));
   assert.match(calls()[1].prompt, /accepted amendment/);
+  assert.match(calls()[1].prompt, acceptedGapRule);
   assert.equal(state(sid).requestRuling.notes, decision);
   assert.match(settled.out, /Owner decision \(final\).*The owner accepts CSV only/);
   assert.match(duet(['status', '--session', sid]).out, /Owner decision \(final\).*The owner accepts CSV only/);
@@ -1382,6 +1575,85 @@ await test('request ruling: a review narrowing without issues can be settled and
   assert.match(next.out, /Decision: ESCALATE — stall:/, 'a ruling does not waive the ordinary stall policy for new issues');
   assert.equal(state(sid).issues.C1.status, 'open');
   assert.ok(calls()[2].prompt.includes(decision));
+});
+
+await test('code review: deferring TSV does not settle a missing CSV reported in the next round', () => {
+  const cwd = approvalRepo();
+  const csv = path.join(cwd, 'export.csv');
+  fs.writeFileSync(csv, 'id\n1\n');
+  const brief = "## Owner's request\n> Keep the CSV and TSV exports.\n";
+  const tsvGap = { status: 'narrowed', notes: '"Keep the CSV and TSV exports": TSV is missing.' };
+  const csvGap = { status: 'narrowed', notes: '"Keep the CSV and TSV exports": CSV is now missing.' };
+  const csvIssue = issue('C1', 'open', 'medium', { title: 'Request: restore the CSV export', body: csvGap.notes });
+  scriptCodex([
+    turn('approve', [], tsvGap),
+    turn('approve', [csvIssue], csvGap),
+    turn('approve', [{ ...csvIssue, status: 'resolved' }], matchingRequest),
+  ]);
+  const start = duet(['start', '--kind', 'code', '--brief', '-'], { cwd, input: brief, env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  assert.match(start.out, /Decision: ESCALATE/);
+  const sid = sessionId(start.out);
+  const reply = (payload) => duet(['reply', '--session', sid, '--responses', '-'], { cwd, input: JSON.stringify(payload), env: realPolicy });
+  fs.unlinkSync(csv);
+  const pending = reply({ changes: '', responses: [], request_ruling: 'The owner accepts deferring TSV only.' });
+  assert.equal(pending.code, 0, pending.err);
+  assert.match(pending.out, /Decision: ESCALATE/);
+  assert.doesNotMatch(pending.out, /Decision: DONE/);
+  const st = state(sid);
+  assert.match(st.decision.reason, /after.*round 1/i);
+  assert.match(st.decision.reason, /round 2\b/);
+  assert.equal(st.requestRuling.round, 1);
+  assert.equal(st.round, 2);
+  assert.equal(st.approval, undefined);
+  fs.writeFileSync(csv, 'id\n1\n');
+  const fixed = reply({ changes: 'Restored CSV.', responses: [{ id: 'C1', action: 'fixed', note: 'export.csv is present again.' }] });
+  assert.equal(fixed.code, 0, fixed.err);
+  assert.match(fixed.out, /Decision: DONE/);
+  assert.equal(state(sid).approval.round, 3);
+});
+
+await test('build: a post-approval review dates its own check separately from the last implementer turn', () => {
+  const narrowed = { status: 'narrowed', notes: '"Keep both CSV and JSON exports": only CSV exists.' };
+  scriptCodex([{ ...author('Added CSV.', [], narrowed), write: { 'export.csv': 'id\n1\n' } }]);
+  const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const review = (check) => duet(['review', '--session', sid, '--issues', '-'], {
+    input: reviewJSON('approve', [], check), env: realPolicy,
+  });
+  const ruling = review({ status: 'narrowed-accepted', notes: 'The owner accepts CSV only.', owner: true });
+  assert.equal(ruling.code, 0, ruling.err);
+  assert.match(ruling.out, /Decision: DONE/);
+  fs.writeFileSync(path.join(state(sid).subject.worktree, 'export.csv'), 'id\n2\n');
+  const drift = duet(['finish', '--session', sid]);
+  assert.equal(drift.code, 0, drift.err);
+  assert.equal(state(sid).rounds[1].kind, 'post-approval');
+
+  const unclear = { status: 'unclear', notes: 'The new CSV has not been verified.' };
+  const pending = review(unclear);
+  assert.equal(pending.code, 0, pending.err);
+  assert.match(pending.out, /Decision: ESCALATE/);
+  assert.equal(state(sid).approval, undefined);
+  const verified = review(matchingRequest);
+  assert.equal(verified.code, 0, verified.err);
+  assert.match(verified.out, /Decision: DONE/, 'the latest implementer check is still covered in round 2');
+
+  const legacy = state(sid);
+  for (const round of [undefined, null, '2']) {
+    legacy.requestRuling.round = round;
+    fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(legacy));
+    const uncovered = review(unclear);
+    assert.equal(uncovered.code, 0, uncovered.err);
+    assert.match(uncovered.out, /Decision: ESCALATE/, 'a ruling without a finite numeric round covers neither check');
+    assert.match(uncovered.out, /no valid round.*owner to confirm.*The owner accepts CSV only/);
+    assert.equal(state(sid).approval, undefined);
+  }
+  const stillNarrowed = review(matchingRequest);
+  assert.equal(stillNarrowed.code, 0, stillNarrowed.err);
+  assert.match(stillNarrowed.out, /Decision: ESCALATE/, 'a non-numeric ruling round also leaves the older implementer narrowing unsettled');
+  assert.equal(calls().length, 1);
+  assert.equal(duet(['discard', '--session', sid]).code, 0);
 });
 
 await test('a request ruling does not override an unrelated parked build issue', () => {
@@ -1433,7 +1705,8 @@ await test('request rulings may be recorded before escalation and cannot be forg
     input: JSON.stringify({ changes: '', responses: [], request_ruling: 'The owner now accepts CSV only.' }), env: realPolicy,
   });
   assert.equal(ruled.code, 0, ruled.err);
-  assert.match(ruled.out, /Decision: DONE/);
+  assert.match(ruled.out, /Decision: ESCALATE/);
+  assert.equal(state(sessionId(matching.out)).requestRuling.round, 1);
 });
 
 await test('request rulings are validated without changing state, and do not skip issue answers or round limits', () => {
@@ -1484,6 +1757,8 @@ await test('request rulings are validated without changing state, and do not ski
   assert.equal(settled.code, 0, settled.err);
   assert.match(settled.out, /Decision: DONE/);
   assert.match(settled.out, /Owner decision \(final\).*Accept CSV only/);
+  assert.equal(state(rid).requestRuling.round, 1);
+  assert.equal(state(rid).approval.round, 1);
   assert.equal(calls().length, 1, 'rulings at the limit are recorded without spending another round');
 });
 
@@ -2202,6 +2477,7 @@ await test('integrity/legacy pending review replays its full feedback before app
   assert.match(calls()[2].prompt, /CSV now included/);
   assert.match(calls()[2].prompt, /\+latest version/);
   assert.ok(calls()[2].prompt.includes(state(sid).approval.tree));
+  snapshotCopyCommand(calls()[2].prompt, state(sid).approval.tree);
 });
 
 await test('integrity/Git refuses a new file that arrives during approved worktree removal', () => {
@@ -2240,6 +2516,7 @@ await test('integrity/Codex restores a missing conversation on an ordinary round
   assert.deepEqual(calls()[1].args.slice(0, 2), ['exec', '-C']);
   assert.ok(calls()[1].prompt.includes(ownerBrief.trim()));
   assert.match(calls()[1].prompt, /existing_issue_ledger[\s\S]*CSV now included/);
+  snapshotCopyCommand(calls()[1].prompt, state(sid).rounds[1].snapshot.tree);
   assert.notEqual(state(sid).codex.threadId, old.threadId);
 });
 

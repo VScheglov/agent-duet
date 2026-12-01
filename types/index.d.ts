@@ -80,7 +80,7 @@ export type DuetView = {
   elapsedMs: number
   pid: number
   isProcessGone: boolean
-  canDismiss: boolean // a failed turn whose runner has exited, in this Claude session or without an owner
+  failureAction: 'hide' | 'dismiss' | null // a failed turn whose runner has exited, in this Claude session or without an owner
   failure: string
   decision: { action: string; reason: string; issues: string[] } | null
   requestChecks: { who: string; status: string; notes: string }[]
@@ -114,6 +114,7 @@ declare module 'claude-code' {
       view: DuetView | null
       list: DuetView[] // this Claude session's tasks in play, newest change first
       focus: string // the task picked in the pane's list
+      hiddenFailures: Record<string, string> // failed build session id → updatedAt of the hidden attempt
       prefs: DuetPrefs
       choices: Record<string, DuetChoice> // unscoped picks imported from older pane versions
       escalations: Record<string, DuetEscalation> // by runner session, retired on phase or round change

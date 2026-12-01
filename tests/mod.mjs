@@ -1530,8 +1530,15 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
   await engine.tick();
   assert.equal(await dismiss(), undefined);
   write({ owner: null, phase: 'done' });
+  const toastCount = engine.toasts.length;
+  await engine.press(stalePane, 'dismiss');
+  assert.equal(calls, 0, 'a stale Dismiss cannot close a task that has left the failed phase');
+  assert.ok(engine.toasts.length > toastCount, 'the stale phase is explained');
   await engine.tick();
   assert.equal(await dismiss(), undefined);
+  write({ kind: 'build', subject: { repo, branch: 'test-build', worktree: '/unused' } });
+  await engine.press(stalePane, 'dismiss');
+  assert.equal(calls, 0, 'even a stale audit button cannot discard a build');
   write({ owner: null });
   await engine.tick();
   assert.ok(await dismiss());
@@ -1550,6 +1557,86 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
   await engine.press(pane, `task-${sid}`);
   assert.match(lines(byKey(await engine.render('Pane'), 'status')).join(''), /discarded/i);
   assert.doesNotMatch(lines(await engine.render('Pane')).join('\n'), /delegate interrupted/);
+});
+
+await test('Hide preserves the failed build and its files, and expires when that build retries', async () => {
+  const stateHome = path.join(tmp, 'hidden-build');
+  const env = { ...baseEnv, AGENT_DUET_HOME: stateHome };
+  // The fake implements part of the task but returns an unreadable reply. A retry in the
+  // same round will fail with exactly the same error before the pane polls again.
+  scriptCodex([
+    { reply: { summary: 'Earlier audit complete', findings: [] } },
+    { write: { 'partial.txt': 'keep these edits\n' }, reply: null },
+    { reply: null },
+    { reply: { summary: 'Ready for review', responses: [], questions: [] } },
+  ]);
+  const audit = duet(['start', '--kind', 'audit', '--subject', '-'], '# Earlier audit\n', env);
+  assert.equal(audit.code, 0, audit.err);
+  const spec = "# Partial build\n\n## Owner's request\n\nWrite partial.txt.\n";
+  const start = duet(['start', '--kind', 'build', '--subject', '-'], spec, env);
+  assert.equal(start.code, 1, start.err);
+  const sid = /retry --session (\S+)/.exec(start.err)?.[1];
+  assert.ok(sid, start.err);
+  const sessionDir = path.join(stateHome, sid);
+  const ledger = path.join(sessionDir, 'state.json');
+  const bytes = fs.readFileSync(ledger);
+  const files = fs.readdirSync(sessionDir).sort();
+  const failed = JSON.parse(bytes);
+  assert.equal(failed.phase, 'codex-failed');
+  const { worktree, branch } = failed.subject;
+  const partial = path.join(worktree, 'partial.txt');
+  const engineOptions = { env, cwd: repo, options: { language: 'en' } };
+  const engine = await boot(compiled, engineOptions);
+  const pane = await engine.render('Pane');
+  assert.equal(byKey(pane, 'hide')?.props.label, 'Hide');
+  assert.equal(byKey(pane, 'dismiss'), undefined);
+  assert.notEqual(await engine.render('AbovePrompt'), BELOW);
+  assert.notEqual(await engine.render('SessionMode'), BELOW);
+  await engine.press(pane, `task-${sid}`);
+  assert.equal(engine.atoms.get('agent-duet:focus'), sid);
+  await engine.press(await engine.render('Pane'), 'hide');
+  const toast = engine.toasts.at(-1);
+  assert.ok(toast.includes(branch), toast);
+  for (const word of [/branch/i, /worktree/i, /kept|keep|preserv/i, /Claude/, /retry/i, /discard/i]) assert.match(toast, word);
+  assert.ok(!engine.procs.some((cmd) => cmd.includes('/scripts/duet.mjs ')));
+  assert.deepEqual(fs.readFileSync(ledger), bytes);
+  assert.deepEqual(fs.readdirSync(sessionDir).sort(), files);
+  assert.equal(fs.readFileSync(partial, 'utf8'), 'keep these edits\n');
+  git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+  assert.equal(engine.atoms.get('agent-duet:focus'), '');
+  const assertHidden = async (e) => {
+    const pane = await openDetails(e);
+    assert.ok(paneText(pane).includes(sessionId(audit.out)), 'focus falls back to the earlier audit');
+    assert.equal(byKey(pane, `task-${sid}`), undefined);
+    assert.equal(byKey(pane, 'hide'), undefined);
+    assert.equal(await e.render('AbovePrompt'), BELOW);
+    assert.equal(await e.render('SessionMode'), BELOW);
+  };
+  await assertHidden(engine);
+  const reload = await boot(compiled, { ...engineOptions, initialState: engine.atoms });
+  await assertHidden(reload);
+  assert.ok((await reload.prompt('Retry the build.')).context?.join('').includes(sid),
+    'Claude still receives the hidden session ID when the owner asks to retry it');
+
+  const retry = duet(['retry', '--session', sid], '', env);
+  assert.equal(retry.code, 1, retry.err);
+  assert.equal(JSON.parse(fs.readFileSync(ledger)).pending.error, failed.pending.error);
+  await reload.tick();
+  const again = await reload.render('Pane');
+  assert.equal(byKey(again, 'hide')?.props.label, 'Hide');
+  assert.notEqual(await reload.render('AbovePrompt'), BELOW);
+  assert.notEqual(await reload.render('SessionMode'), BELOW);
+  await reload.press(again, 'hide');
+  await assertHidden(reload);
+
+  const success = duet(['retry', '--session', sid], '', env);
+  assert.equal(success.code, 0, success.err);
+  await reload.tick();
+  const reviewed = await reload.render('Pane');
+  assert.ok(byKey(reviewed, `task-${sid}`), 'the successful retry is listed again');
+  assert.equal(byKey(reviewed, 'hide'), undefined);
+  assert.deepEqual(await footer(reload), ['[Duet r1 🔍]']);
+  assert.ok(!reload.procs.some((cmd) => cmd.includes('/scripts/duet.mjs ')));
 });
 
 await test('old active build survives hundreds of newer ledgers in guard, Stop and context', async () => {

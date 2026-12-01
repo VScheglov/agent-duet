@@ -146,13 +146,27 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
 }
 
 const LANGUAGES = ['ru', 'en', 'zh'] as const
-for (const [language, label] of [['en', 'Dismiss'], ['ru', 'Убрать'], ['zh', '移除']] as const) {
+for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убрать', 'Скрыть'], ['zh', '移除', '隐藏']] as const) {
   test(`a failed task with no live runner shows ${label}`, { options: { language } }, async ($, on) => {
     const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'codex-failed', pending: { round: 2, error: 'Stopped' } }
     const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
     expect((await ui.find({ key: 'dismiss' }))?.props.label).toBe(label)
+    expect(await ui.find({ key: 'hide' })).toBeUndefined()
     expect(await ui.find({ key: 'failure' })).toMatchObject({ props: { borderStyle: 'round', borderColor: 'error' } })
     expect(await ui.find({ type: 'Text', text: 'Stopped' })).toMatchObject({ props: { wrap: 'wrap' } })
+    await ui.unmount()
+  })
+
+  test(`${hide} removes the failed build from the pane`, { options: { language } }, async ($, on) => {
+    const state = { ...JSON.parse(STATE), owner: 'claude-me', kind: 'build', phase: 'codex-failed',
+      subject: { repo: '/work/csv-import', worktree: '/work/test-build', branch: 'test-build' },
+      pending: { round: 2, error: 'Stopped' } }
+    const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
+    expect((await ui.find({ key: 'hide' }))?.props.label).toBe(hide)
+    expect(await ui.find({ key: 'dismiss' })).toBeUndefined()
+    await ui.press({ key: 'hide' })
+    expect(await ui.find({ key: 'failure' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: '/agent-duet code' })).toBeDefined()
     await ui.unmount()
   })
 }

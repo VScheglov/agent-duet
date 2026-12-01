@@ -268,7 +268,7 @@ reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open +
 
 运行器会核对双方的说法，使结果不只建立在它们的一面之词上。
 
-**你的要求。** 在 `plan`、`code` 和 `file` 审查中，Claude 会传入 Markdown 简报（`start --brief <file|->`），包含三个章节：`## Owner's request`（你的原话，必填）、`## Accepted amendments`（只列你已接受的修改，并注明来源）和 `## Claimed result`（作品作者声称达到的结果）。build 规格本身必须包含要求，可以列出已接受的修改，但不使用单独的 `--brief`。audit 不接受简报。引擎，以及批准 build 之前的 Claude，各自报告 `request_check`：工作是否符合你的要求。引擎在审查中报告的需求缩减，或 build 中双方的分歧，都会交给你裁决。摘要、`status` 和报告都会显示两项检查。
+**你的要求。** 在 `plan`、`code` 和 `file` 审查中，Claude 会传入 Markdown 简报（`start --brief <file|->`），包含三个章节：`## Owner's request`（你的原话，必填）、`## Accepted amendments`（只列你已接受的修改，并注明来源）和 `## Claimed result`（作品作者声称达到的结果）。build 规格本身必须包含要求，可以列出已接受的修改，但不使用单独的 `--brief`。audit 不接受简报。引擎在 `request_check` 中说明工作是否符合你的要求。审查方一旦报告 `narrowed`，就需要等到后续检查返回 `matches` 或你作出裁决，才能批准。后续检查缺失或结果不明确时，这个问题仍待解决。常规批准 build 要求实现方的最近一次检查和 Claude 的本次检查均为 `matches`。如果实现方报告 `narrowed`，或任一方报告 `unclear`，即使构建已满足其他批准条件，仍需由你裁决。你的裁决涵盖作出裁决的那一轮及此前各轮已报告的检查。运行器会重新评估后续轮次的检查。摘要、`status` 和报告都会显示检查结果。
 
 **批准与已审查的目录树绑定。** `finish` 在提交前检查工作区，并在钩子运行后再次检查提交和工作区。只要内容有变，运行器就会撤销本次提交，把改动交回审查，包括钩子留下的新文件。经你明确要求，`finish --unreviewed` 会在提交和报告中记录这一决定，即使改动为空。代码审查后，请在手动提交前运行 `verify`。可以在暂存前检查，也可以只暂存一部分已审查的文件。工作区和每项已暂存的改动都必须与批准的快照一致。尚未暂存的改动标为 `not staged`。如果看到 `unapproved staged content`，请在提交前修正该路径的暂存内容。如果工作文件发生了变化，请使用输出中的 `reply` 命令再次审查。路径标记为 `covered`、`edited-after-review` 或 `never-reviewed`。build 完成后，`verify` 会检查对应分支，若分支已删除则会说明原因。
 
@@ -332,7 +332,7 @@ reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open +
 
 `/duet` 打开面板。“停止”按钮和 `/duet stop` 会停止选中任务正在运行或排队的轮次。发送 TERM 前，模块会核对 Claude 会话和所选的运行记录，并通过 `ps` 检查会话锁中 PID 对应的运行器命令和进程启动时间。系统仍有可能在检查之后、信号发出之前将该 PID 分配给其他进程。如果无法核实进程身份，会说明拒绝停止的原因。之后可用 `retry` 继续。使用 `/duet band|toasts|score|sound on|off` 或设置中的按钮切换界面功能。使用 `/duet sound test` 或“▶ 试听声音”依次播放三种提示音。模块会留下一行 `.ui-trace.json` 供调试。会话文件由运行器更新。
 
-运行器退出后，可在 `/duet` 中点击 **“移除”** 来关闭失败的会话。当前 Claude 会话负责的任务和无所有者的任务会显示此按钮。点击后会运行 `discard --session <id>`，并在通知中显示结果。
+任务失败且运行器退出后，`/duet` 会为当前 Claude 会话负责的任务和无所有者的任务显示操作按钮。对于审计或审查，点击 **“移除”** 会再次确认任务仍处于失败阶段，然后运行 `discard --session <id>`，并在通知中显示结果。对于 build，点击 **“隐藏”** 会从当前会话的面板、输入框上方状态条和页脚隐藏这次失败记录。通知会列出分支名，说明分支和 worktree 均已保留，并提示你可以让 Claude 重试或丢弃这次构建。重试时任务会再次出现。
 
 `discard` 适用于所有会话类型。关闭审计或计划、代码、文件审查时，会保留会话目录、提示和回复。已关闭的会话仍可在最近任务中查看，也不再算作活跃会话。对于 build，该命令会删除 worktree 和分支。
 
