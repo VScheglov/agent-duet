@@ -14,7 +14,7 @@
 <text x="420" y="250" fill="#f0f6fc" font-size="104" font-weight="700" letter-spacing="-2">agent-duet</text>
 <text x="424" y="318" fill="#c9d1d9" font-size="36">A second model checks Claude's work,</text>
 <text x="424" y="364" fill="#c9d1d9" font-size="36">and the two settle each issue themselves.</text>
-<text x="124" y="540" fill="#9198a1" font-size="30">Claude Code plugin  ·  Codex or agy  ·  you decide only the deadlocks</text>
+<text x="124" y="540" fill="#9198a1" font-size="30">Claude Code plugin  ·  Codex or agy  ·  you decide only what they cannot settle</text>
 </g>
 <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="28" text-anchor="middle" fill="#c9d1d9">
 <rect x="424" y="404" width="170" height="52" rx="26" fill="none" stroke="#3d444d" stroke-width="2"/><text x="509" y="440">review</text>
