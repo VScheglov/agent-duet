@@ -2133,7 +2133,10 @@ await test("events: every line of Codex's stream is kept as it came, stamped wit
 
 // ---- a turn cut off after Codex began it (the Bash ceiling, a stop) goes on in its own thread on retry
 const cutHome = path.join(tmp, 'codex-home-cut'); // where the fake leaves its logs of threads
-const cutOff = { CODEX_HOME: cutHome, AGENT_DUET_TIMEOUT_MS: '500', AGENT_DUET_KILL_GRACE_MS: '300' };
+// The fake has to start and name its thread before the cut. 500 ms was too tight on a slow CI
+// machine: the thread id stayed empty and retry opened a new conversation.
+const CUT_MS = 2500;
+const cutOff = { CODEX_HOME: cutHome, AGENT_DUET_TIMEOUT_MS: String(CUT_MS), AGENT_DUET_KILL_GRACE_MS: '300' };
 const retrySid = (err) => /retry --session (\S+)/.exec(err)?.[1];
 
 await test('retry: a first turn cut off after Codex began it goes on in its own thread, with a short carry-on prompt', () => {
@@ -2141,7 +2144,7 @@ await test('retry: a first turn cut off after Codex began it goes on in its own 
   fs.writeFileSync(path.join(tmp, 'cut.md'), 'x\n');
   const r = duet(['start', '--kind', 'file', '--subject', 'cut.md'], { cwd: tmp, env: cutOff });
   assert.equal(r.code, 1);
-  assert.match(r.err, /did not finish within 500 ms/);
+  assert.match(r.err, new RegExp(`did not finish within ${CUT_MS} ms`));
   const sid = retrySid(r.err);
   const thread = state(sid).pending.threadId;
   assert.ok(thread, 'the cut-off turn keeps its thread');
