@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Have Codex or agy review, build and audit alongside Claude.</b><br>
-  The two settle each issue between themselves. You step in only for a deadlock.
+  The two settle each issue between themselves. You step in only for what they cannot settle.
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@ Another model catches what the first one missed. Getting that second opinion usu
 
 - **No copy-paste.** Claude hands your plan, diff or files to the delegate (Codex or agy) and gets structured issues back.
 - **Every issue ends in a verdict.** Claude fixes it, disputes it with evidence, or parks it for you, and the delegate checks the answer. Nothing is dropped silently.
-- **You decide only what they cannot.** A deadlock or the round limit comes to you with both positions side by side.
+- **You decide only what they cannot.** A deadlock, a stalled loop, a decision that is yours to make, a narrowed request or the round limit comes to you with both positions side by side.
 - **A second allowance.** In build mode the delegate explores, codes and tests, while Claude writes the specification and reviews. The heavy work runs on the other subscription.
 
 ## Install
@@ -114,7 +114,7 @@ A script, not a model, owns the mechanics: the delegate's turns, the issue ledge
 - **Your words stay the reference.** Your request travels verbatim, and both sides must say whether the work still delivers it. A narrowed request comes to you.
 - **It says what it does not enforce.** agy has no enforced read-only mode, MCP tools are limited by the prompt alone, and the commit guard is not a sandbox. [Security](#security) lists every such limit.
 - **Tested and audited.** More than 780 automated tests run on macOS and Linux on every push. The plugin is built with itself: Codex implements, Claude reviews. Before 0.14 the whole plugin was audited independently by Codex and by agy, and 0.14 fixes what they found in retries, approvals, the agy engine, the commit guard and the receipts. See the [changelog](CHANGELOG.md).
-- **Nothing leaves your machine through the plugin.** It makes no network calls of its own and has no telemetry: it starts the engine CLIs you already use and keeps sessions as plain files under `~/.local/state/agent-duet`.
+- **The plugin itself sends nothing anywhere.** It makes no network calls of its own and has no telemetry. It starts the engine CLIs you already use, so your code and prompts reach the model provider you chose through its CLI, the same way as when you run that CLI yourself. Sessions stay as plain files under `~/.local/state/agent-duet`.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
