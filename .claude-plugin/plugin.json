@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "agent-duet",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "engines": {
     "claude-code": ">=2.1.300"
   },

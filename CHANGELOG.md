@@ -2,11 +2,22 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
-## Unreleased
+## 0.15.0 (2026-12-01)
 
-- The `/duet` pane puts the task status beside its title. A running round shows the delegate’s current action and plan. Issues show their severity and status, and the scoreboard and round history share a collapsed Details section.
-- A decision card brings both positions together. For a single disputed issue, click a side or focus the pane and press `1` or `2` to send the decision immediately. With several issues, send the choices you’ve made together. Each answered card shows which side you sent to Claude.
-- The minimized desktop pane shows the current action, pending decision or outcome in two lines. The plugin now requires Claude Code 2.1.300 or newer.
+A redesigned `/duet` pane: what is happening and whether anything is asked of you is visible at a glance.
+
+### Changed
+
+- **Status first.** The pane opens with the task in plain words (“Code review”, “Build”, “Audit”) and a status chip beside it. The session id, the policy's decision line, the scoreboard and the round history share one folded Details section.
+- **Decisions in a card.** A deadlock shows the issue, both positions and the two choices in one card. For a single disputed issue, click a side, or focus the pane and press `1` or `2`, and the decision goes to Claude at once. With several issues, pick a side on each and send them together. An answered card shows which side you sent, so a second press sends nothing.
+- **A running round** shows the delegate's current action, its latest words and its plan in one card.
+- **Issues** show their severity and status as marks, with one progress line for how many are closed. Empty blocks are not drawn.
+- Colors come from your Claude theme. The pane uses the host's native progress bar where the surface has one.
+- The plugin now requires Claude Code 2.1.300 or newer. On a host that refuses the new layout, the pane falls back to a plain view instead of disappearing.
+
+### Added
+
+- A minimized desktop pane shows the current action, the pending decision or the outcome in two lines.
 
 ## 0.14.1 (2026-11-20)
 
