@@ -2,6 +2,26 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.15.2 (2026-12-02)
+
+The remaining findings of the Codex audit of 0.15.0.
+
+### Fixed
+
+- **Quotes.** A multi-line quote is checked as one contiguous fragment. Before, one matching line was enough for `ok`. When the fragment is absent but one of its lines of 12 characters or more is in the cited file, the quote gets the new mark `partial:<L>`, shown as a quote problem in summaries, the report and the `/duet` pane.
+- **`revise` never ends in `DONE` by itself.** A plan or file review whose reviewer returns `revise` with no issues no longer finishes. The runner asks the reviewer once for specifics, and a second empty `revise` comes to you. Code reviews and builds already came to you in that case.
+- **Build turns check their worktree.** `review`, `retry` and a turn that waited in the queue verify the build worktree and its branch before the delegate starts. After a manual branch switch the turn is refused instead of writing there.
+- **Large plans and files.** When documents are too large to put in the prompt, the delegate reads the copies saved for the round, the same ones its quotes are checked against. Before, it read the live files.
+- **Staged changes.** When the working files match the base while a different version is staged, `start` names those paths and says how to review them, instead of answering `nothing to review`. A review of partly staged paths says which version it covers.
+- **Snapshots survive `git gc`.** Each round's snapshot of a code review or a build is held by a ref under `refs/agent-duet/<session>/` in the reviewed repository. The refs are removed on `finish` and `discard`, and `start` prunes those of sessions that are gone or idle for 30 days. If a snapshot is lost anyway, the runner says so and how to go on.
+- **The pane keeps a request to you.** A task of your Claude session that waits for your decision stays in the pane, the band and the footer after 12 hours.
+- **Session folders are private.** New ones are created with mode `0700`, and older ones are tightened when loaded.
+
+### Changed
+
+- `start --kind build` and `start --kind audit` refuse `--focus`, which they used to accept and drop. Put the focus in the specification or the task.
+- The README names every case in which the loop comes to you, and says that the engine CLIs send your code and prompts to the model provider you chose. The plugin itself still sends nothing.
+
 ## 0.15.1 (2026-12-02)
 
 Fixes for the three most serious findings of an independent Codex audit of 0.15.0.
