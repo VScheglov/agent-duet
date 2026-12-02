@@ -27,9 +27,12 @@ jobs:
         run: node tests/run.mjs
       - name: mod on the stand-in engine
         run: ESBUILD="$(npm root -g)/esbuild" node tests/mod.mjs
-      # The manifest and the hooks module, read the way Claude Code reads them. No sign-in is needed.
-      # The version is pinned so that a new validator fails here only when it is raised on purpose.
+      # Claude Code itself, for the two checks below. No sign-in is needed. The version is pinned so that
+      # a new validator or host kit fails here only when it is raised on purpose.
+      - run: npm install -g @anthropic-ai/claude-code@2.1.332
+      # The manifest and the hooks module, read the way Claude Code reads them.
       - name: plugin manifest and module (claude plugin validate)
-        run: |
-          npm install -g @anthropic-ai/claude-code@2.1.332
-          claude plugin validate .
+        run: claude plugin validate .
+      # tests/pane.test.tsx: the pane on Claude Code's own test kit, on the terminal, desktop and mobile surfaces.
+      - name: pane on the host kit (claude plugin test)
+        run: claude plugin test .
