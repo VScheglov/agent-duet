@@ -55,7 +55,7 @@ Skip style, naming and formatting unless they cause real misunderstanding. One s
 - request_check: {"status": "matches|narrowed|unclear|no-brief", "notes": "your separate check of the owner's request"} is required.
 - checks: [{"command": "exact shell command", "outcome": "passed|failed|skipped", "note": "reason"}] is required. Include checks you wanted but did not run as skipped with a reason; explain failures in note. Use [] if none.
 - gaps: list the parts not examined, or examined only partly; [] when none.
-- Write titles, bodies and replies in the natural language of the subject (English if unclear).
+{{DEFAULT_LANGUAGE_RULE}}
 - Return only JSON that matches the provided schema.
 </output_contract>
 

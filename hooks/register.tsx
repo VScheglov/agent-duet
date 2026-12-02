@@ -17,7 +17,7 @@ const PANE = 'agent-duet'
 const TITLE = 'Agent Duet'
 const POLL_MS = 2000
 const ACTIVE_MS = 12 * 60 * 60 * 1000 // a session counts as active this long after its last write
-const DEFAULT_PREFS: DuetPrefs = { band: true, toasts: true, score: true, sound: true }
+const DEFAULT_PREFS: DuetPrefs = { band: true, toasts: true, sound: false }
 const ACTIVE_PHASES = ['queued', 'awaiting-codex', 'awaiting-author', 'awaiting-review', 'escalated', 'codex-failed']
 // Phases where the loop waits on Claude; the Stop hold sends Claude back to them once.
 const CLAUDE_PHASES = ['awaiting-author', 'awaiting-review']
@@ -133,7 +133,8 @@ function wordsAge(v: DuetView) {
 function nowText(v: DuetView) {
   const quiet = v.quietMs !== null && v.quietMs >= STALE_MS ? ago(v.quietMs) : ''
   const what = v.current ? `${v.current}${quiet ? ` · ${quiet}` : ''}` : quiet ? locale.thinkingFor(quiet) : locale.thinking
-  return v.logAgeMs === null ? what : locale.logUpdated(what, ago(v.logAgeMs), engineName(v))
+  const freshness = v.logAgeMs === null ? '' : locale.logUpdated(ago(v.logAgeMs), engineName(v))
+  return { what, freshness }
 }
 
 // The band's short form: a command it runs, else its words while fresh, else how long it has been quiet.
@@ -324,6 +325,16 @@ async function stateRoot($: EngineInterface) {
   const legacy = `${base}/codex-duet`
   cache.root = (await $.fs.stat(legacy).catch(() => null))?.kind === 'dir' ? legacy : current
   return cache.root
+}
+
+// Publish before the first runner starts, including on an installation without a state directory.
+async function publishLanguage($: EngineInterface, code: string) {
+  const root = await stateRoot($)
+  if (!(await $.fs.stat(root).catch(() => null))) {
+    const made = await $.process.run(['mkdir', '-p', '--', root])
+    if (made.exitCode !== 0) return
+  }
+  await $.fs.write(`${root}/pane-language`, code)
 }
 
 // A short name for a task in lists and toasts: a build's branch, a review's repository or files.
@@ -1105,6 +1116,32 @@ function card({ Box }: PaneKit, key: string, borderColor: ThemeKey, content: Ren
   )
 }
 
+function settingsBlock($: EngineInterface, kit: PaneKit, prefs: DuetPrefs, expanded: boolean, toggle: ToggleFold) {
+  const { Box, Button, Text } = kit
+  const row = (key: keyof DuetPrefs) => (
+    <Box key={`row-${key}`} gap="sm" alignItems="flex-start">
+      <Box key={`control-${key}`} width={8} flexShrink={0}>
+        <Button key={`pref-${key}`} label={locale.prefState(prefs[key])} variant={prefs[key] ? 'primary' : 'secondary'}
+          onPress={() => { void setPref($, key) }} />
+      </Box>
+      <Box flexDirection="column" flexShrink={1} minWidth={0}>
+        <Box gap="sm" flexWrap="wrap" alignItems="center">
+          <Text weight="semibold" wrap="wrap">{locale.prefNames[key]}</Text>
+          {key === 'sound'
+            ? <Button key="sound-test" label={locale.soundsButton} plain onPress={() => { void playAll($) }} /> : null}
+        </Box>
+        <Text size="caption" color="subtle" wrap="wrap">{locale.prefHints[key]}</Text>
+      </Box>
+    </Box>
+  )
+  return (
+    <Box flexDirection="column">
+      <Button key="settings" label={locale.settings(expanded)} plain dimColor onPress={toggle('settings')} />
+      {expanded ? card(kit, 'settings-card', 'subtle', (['band', 'toasts', 'sound'] as const).map(row)) : null}
+    </Box>
+  )
+}
+
 const paneTitle = (view: DuetView) => (locale.paneTitles as Record<string, string>)[view.kind] ?? TITLE
 
 function escalationFor(view: DuetView | null, all: Record<string, DuetEscalation>) {
@@ -1175,8 +1212,10 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
     if (!view.isMine) detail = locale.otherSession
     else if (!escalation || remaining.length) detail = locale.widgetDecision(remaining.join(', '))
     else detail = (view.decision?.issues ?? []).map((id) => `${id} · ${escalation.sent[id] === 'codex' ? engineName(view) : 'Claude'}`).join(', ')
-  } else if (view.runningRound) detail = nowText(view)
-  else if (view.isQueued) detail = `${clock(view.elapsedMs)} · ${detail}`
+  } else if (view.runningRound) {
+    const { what, freshness } = nowText(view)
+    detail = [what, freshness].filter(Boolean).join(' · ')
+  } else if (view.isQueued) detail = `${clock(view.elapsedMs)} · ${detail}`
   else if (CLAUDE_PHASES.includes(view.phase)) {
     const open = view.issues.filter((issue) => issue.status === 'open' && !issue.parked)
     detail = [locale.roundOf(view.round, view.maxRounds), open.length && locale.openIssues(open.length)].filter(Boolean).join(' · ')
@@ -1297,9 +1336,11 @@ function turnActivity({ Box, Markdown, Text }: PaneKit, view: DuetView) {
 
 function nowBlock(kit: PaneKit, view: DuetView) {
   const { Progress, Text } = kit
-  const now = locale.now(nowText(view))
+  const { what, freshness } = nowText(view)
+  const now = locale.now(what)
   return card(kit, 'now', 'subtle', [
-    Progress ? <Progress label={now} color="suggestion" /> : <Text wrap="wrap">{now}</Text>,
+    Progress ? <Progress label={freshness ? now : locale.nowHeading} valueText={freshness || what} color="suggestion" />
+      : <Text wrap="wrap">{[now, freshness].filter(Boolean).join(' · ')}</Text>,
     ...turnActivity(kit, view),
   ])
 }
@@ -1400,13 +1441,13 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
   )
 }
 
-async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, prefs: DuetPrefs, expanded: Record<string, boolean>, toggle: ToggleFold, root: string) {
+async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold, root: string) {
   const { Box, Button, Text } = kit
   const key = `${view.id}:details`
   const shown = expanded[key] ?? false
   const elapsed = clock(view.rounds.reduce((sum, round) => sum + round.seconds, 0) * 1000)
   const score = view.score
-  const showScore = view.kind !== 'audit' && prefs.score && Object.values(score).some((n) => n > 0)
+  const showScore = view.kind !== 'audit' && Object.values(score).some((n) => n > 0)
   const report = `${root}/${view.id}/report.md`
   const hasReport = shown && root && (await $.fs.stat(report).catch(() => null))?.kind === 'file'
   const counts = view.rounds.map((r) => r.open)
@@ -1544,15 +1585,15 @@ async function preferredLanguage($: EngineInterface) {
 }
 
 export const register: Register = (on, options) => {
-  let language = options.language
-  locale = language === 'ru' ? ru : language === 'zh' ? zh : en
+  locale = options.language === 'ru' ? ru : options.language === 'zh' ? zh : en
   on('session.start', async ($, e, next) => {
-    language = await languageOption($, options.language)
-    locale = language === 'ru' ? ru : language === 'zh' ? zh : en
+    let language = await languageOption($, options.language)
     if (language !== 'en' && language !== 'ru' && language !== 'zh') {
       const code = (await preferredLanguage($)).toLowerCase()
-      locale = code.startsWith('ru') ? ru : code.startsWith('zh') ? zh : en
+      language = code.startsWith('ru') ? 'ru' : code.startsWith('zh') ? 'zh' : 'en'
     }
+    locale = language === 'ru' ? ru : language === 'zh' ? zh : en
+    await publishLanguage($, language).catch(() => {}) // A read-only root still works for the pane.
     await $.command.register({
       name: 'duet',
       description: locale.commandDescription,
@@ -1574,9 +1615,10 @@ export const register: Register = (on, options) => {
       void playAll($)
       return { text: locale.soundPreview }
     }
-    if (what === 'band' || what === 'toasts' || what === 'score' || what === 'sound') {
+    if (what === 'score') return { text: locale.scoreAlways }
+    if (what === 'band' || what === 'toasts' || what === 'sound') {
       const isOn = await setPref($, what, value === 'on' ? true : value === 'off' ? false : undefined)
-      return { text: locale.commandSetting(what, isOn) }
+      return { text: locale.commandSetting(locale.prefNames[what], isOn) }
     }
     return { text: locale.commandUsage }
   })
@@ -1723,21 +1765,7 @@ export const register: Register = (on, options) => {
     const toggle: ToggleFold = (key, fallback = false) => () => {
       void update($, expandedAtom, (all) => ({ ...all, [key]: !(all?.[key] ?? fallback) }))
     }
-    const settings = (
-      <Box flexDirection="column">
-        <Button key="settings" label={locale.settings(!!expanded.settings, prefs.band, prefs.sound)}
-          plain dimColor onPress={toggle('settings')} />
-        {expanded.settings ? (
-          <Box flexWrap="wrap" gap="sm">
-            <Button key="pref-band" label={locale.prefBand(prefs.band)} onPress={() => { void setPref($, 'band') }} />
-            <Button key="pref-toasts" label={locale.prefToasts(prefs.toasts)} onPress={() => { void setPref($, 'toasts') }} />
-            <Button key="pref-score" label={locale.prefScore(prefs.score)} onPress={() => { void setPref($, 'score') }} />
-            <Button key="pref-sound" label={locale.prefSound(prefs.sound)} onPress={() => { void setPref($, 'sound') }} />
-            <Button key="sound-test" label={locale.soundsButton} plain onPress={() => { void playAll($) }} />
-          </Box>
-        ) : null}
-      </Box>
-    )
+    const settings = settingsBlock($, kit, prefs, !!expanded.settings, toggle)
     const tasks = list.length > 1 || (list.length && !view) ? (
       <Box flexDirection="column">
         <Text size="caption" color="subtle" wrap="wrap">
@@ -1813,7 +1841,7 @@ export const register: Register = (on, options) => {
           ? null : <Text key={`verification-${n}`} size="caption" dimColor wrap="wrap">{text}</Text>)}
         {view.runningRound && !view.isProcessGone ? nowBlock(kit, view) : null}
         {issuesBlock(kit, view, expanded, toggle)}
-        {await detailsBlock($, kit, view, prefs, expanded, toggle, diag.root)}
+        {await detailsBlock($, kit, view, expanded, toggle, diag.root)}
         {settings}
       </Box>
     )

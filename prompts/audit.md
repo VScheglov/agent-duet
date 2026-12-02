@@ -23,6 +23,6 @@ You are an auditor. The task below comes from another AI agent (Claude) working 
 - summary: the overall result in 1-5 sentences.
 - findings: id A1, A2, ... most important first; severity; title; body with the evidence; location; recommendation; confidence 0..1. [] if nothing is wrong.
 - coverage: as above. notes: anything else the task asked for, as Markdown; "" if nothing.
-- Write in the natural language of the task (English if unclear).
+{{DEFAULT_LANGUAGE_RULE}}
 - Return only JSON that matches the provided schema.
 </output_contract>

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
+import { layout as captureLayout } from '../assets/capture/pane.mjs';
 
 // Check every tree this suite draws, including the band, footer and open folds.
 const themeKeys = new Set(['text', 'inverseText', 'inactive', 'subtle', 'suggestion', 'remember', 'success', 'error',
@@ -146,6 +147,20 @@ await test('rename: legacy language settings survive, with explicit new language
   }
 });
 
+await test('the pane publishes its resolved language on first use and after each language change', async () => {
+  const root = path.join(tmp, 'new-install', 'nested', 'state');
+  for (const [option, expected] of [['ru', 'ru'], ['zh', 'zh'], ['en', 'en'], ['auto', 'ru']]) {
+    const engine = await boot(compiled, {
+      cwd: repo, options: { language: option },
+      env: { HOME: os.homedir(), AGENT_DUET_HOME: root, LANG: 'ru_RU.UTF-8' },
+    });
+    assert.equal(fs.readFileSync(path.join(root, 'pane-language'), 'utf8').trim(), expected);
+    await engine.tick();
+    assert.deepEqual(engine.atoms.get('agent-duet:list'), []);
+    assert.doesNotMatch(lines(await engine.render('Pane')).join('\n'), /pane-language/);
+  }
+});
+
 await test('rename: mod prefers the new home, falls back without moving, and follows the migrated link', async () => {
   const xdg = path.join(tmp, 'mod-roots');
   const legacy = path.join(xdg, 'codex-duet');
@@ -217,8 +232,8 @@ await test('no session: nothing above the prompt or in the footer, the pane says
   await E.press(tree, 'settings');
   const pane = lines(await E.render('Pane'));
   assert.ok(pane.includes('Сессий agent-duet не найдено.'), pane.join('\n'));
-  assert.ok(pane.includes('[Звук: вкл]'));
-  assert.ok(pane.includes('[▶ Звуки]'));
+  assert.equal(byKey(await E.render('Pane'), 'pref-sound').props.label, 'Выкл');
+  assert.ok(pane.includes('[▶ Прослушать]'));
   await E.press(await E.render('Pane'), 'settings');
 });
 
@@ -646,6 +661,7 @@ await test("Stop hold: the person's message the loop did not answer lets Claude 
 });
 
 await test('escalation: decision cue and toast, footer asks for you, the pane sends the chosen side to Claude', async () => {
+  await E.command('duet', 'sound on');
   const r = duet(['reply', '--session', id, '--responses', '-'], responses([
     { id: 'C1', action: 'disputed', note: 'not reachable' },
     { id: 'C2', action: 'fixed', note: 'done' },
@@ -680,7 +696,7 @@ await test('the board: a long title wraps whole beside its badge, an issue unfol
 
 await test('the sound toggle: off silences the cues, toasts stay; the setting is saved', async () => {
   let pane = await E.render('Pane');
-  assert.ok(lines(pane).includes('[▸ Настройки: строка вкл · звук вкл]'), 'the switches fold away under one line');
+  assert.ok(lines(pane).includes('[▸ Настройки]'), 'the switches fold away under one line');
   await E.press(pane, 'settings');
   pane = await E.render('Pane');
   await E.press(pane, 'pref-sound');
@@ -692,7 +708,7 @@ await test('the sound toggle: off silences the cues, toasts stay; the setting is
   assert.ok(E.toasts.some((t) => /ревью завершено за 3/.test(t)));
   assert.match(lines(await E.render('AbovePrompt'))[0], /✅ готово · проверка: неизвестно/, 'a recently finished review shows its verification');
   assert.equal(await E.render('SessionMode'), BELOW);
-  assert.equal((await E.command('duet', 'sound on')).text, 'agent-duet sound: вкл');
+  assert.match((await E.command('duet', 'sound on')).text, /Звук.*вкл/i);
 });
 
 await test("/duet sound test: the Claude app's sounds in turn; without the app or a working afplay, the plugin's own", async () => {
@@ -717,7 +733,7 @@ await test('a failed round sounds the error cue', async () => {
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 3;\n');
   const r = duet(['start', '--kind', 'code']);
   assert.equal(r.code, 1);
-  failed = sessionId(r.out + r.err) ?? fs.readdirSync(home).filter((n) => n !== id && !n.startsWith('.')).at(-1);
+  failed = sessionId(r.out + r.err) ?? fs.readdirSync(home).filter((n) => n !== id && fs.existsSync(stateFile(n))).at(-1);
   await E.tick();
   assert.equal(E.sounds.at(-1), 'disconnected.mp3');
   assert.deepEqual(await footer(E), ['[Duet ⚠️ сбой]']);
@@ -783,7 +799,8 @@ await test('a quiet stream: the words show their age, the pane says how long Cod
   await E.tick();
   assert.match(lines(await E.render('AbovePrompt'))[0], /· думает 15 мин(?: ·|$)/, 'the band does not pass old words for news');
   let pane = lines(await E.render('Pane'));
-  assert.ok(pane.some((l) => /^Сейчас: думает 15 мин · журнал Codex обновлён 2\d с назад$/.test(l)), pane.join('\n'));
+  assert.ok(pane.includes('Сейчас: думает 15 мин'), pane.join('\n'));
+  assert.ok(pane.some((l) => /^журнал Codex обновлён 2\d с назад$/.test(l)), pane.join('\n'));
   assert.ok(pane.includes('Codex, 30 мин назад: Closing the bypass now.'), pane.join('\n'));
   // a runner from before 0.7.2 stamps nothing: the words are at least as old as the silence after them
   const bare = (e) => ({ ...e, _at: undefined });
@@ -797,7 +814,8 @@ await test('a quiet stream: the words show their age, the pane says how long Cod
   touchLog();
   await E.tick();
   pane = lines(await E.render('Pane'));
-  assert.ok(pane.some((l) => /^Сейчас: запускает scripts\/test_import\.sh · 6 мин · журнал Codex обновлён 2\d с назад$/.test(l)), pane.join('\n'));
+  assert.ok(pane.includes('Сейчас: запускает scripts/test_import.sh · 6 мин'), pane.join('\n'));
+  assert.ok(pane.some((l) => /^журнал Codex обновлён 2\d с назад$/.test(l)), pane.join('\n'));
   stream(failed, [started, said].map(bare), 0);
   await E.tick();
   pane = lines(await E.render('Pane'));
@@ -1059,7 +1077,7 @@ await test('an audit: the list names it by its task; done, the pane shows its re
   assert.match(finding, /A1/);
   assert.match(finding, /Stale outcome survives a recheck/);
   assert.match(finding, /ledger.py:38-44/);
-  assert.ok(!pane.includes('Табло') && !pane.some((l) => l.startsWith('Замечания')), 'nothing to negotiate or score');
+  assert.ok(!pane.includes('Счёт по замечаниям') && !pane.some((l) => l.startsWith('Замечания')), 'nothing to negotiate or score');
   assert.ok(E.toasts.slice(before).some((t) => t.endsWith('agent-duet: аудит готов, находок 2 ✓')), E.toasts.slice(before).join('\n'));
 });
 
@@ -1132,6 +1150,127 @@ async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptio
 
 const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
+
+// Draw a terminal settings row from its fixed controls and flexible caption. Count display
+// cells for the three locales and keep overlong words intact so overflow fails the test.
+function terminalSettingLines(row, columns, language) {
+  const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
+  const [slot, description] = row.children;
+  const [toggle] = slot.children;
+  const [heading, hint] = description.children;
+  const [name, preview] = heading.children;
+  assert.equal(toggle.type, 'Button');
+  assert.equal(name.type, 'Text');
+  assert.equal(slot.props.flexShrink, 0);
+  assert.equal(description.props.flexDirection, 'column');
+  assert.equal(description.props.flexShrink, 1);
+  assert.equal(description.props.minWidth, 0);
+  assert.equal(hint.props.size, 'caption');
+  const label = lines(toggle)[0];
+  assert.ok(cells(label) <= slot.props.width, `${label} exceeds the toggle column`);
+  const prefix = `│ ${label}${' '.repeat(slot.props.width - cells(label))} `;
+  const room = columns - cells(prefix) - 2; // right padding and border
+  const title = [name, preview].filter(Boolean).map((part) => lines(part)[0]).join(' ');
+  const wrapped = [title, ''];
+  for (const { segment } of new Intl.Segmenter(language, { granularity: 'word' }).segment(lines(hint)[0])) {
+    const last = wrapped.length - 1;
+    if (hint.props.wrap === 'wrap' && wrapped[last] && cells(wrapped[last] + segment) > room) {
+      wrapped.push(segment.trimStart());
+    } else {
+      wrapped[last] += segment;
+    }
+  }
+  return wrapped.map((text, i) => {
+    const left = i === 0 ? prefix : '│' + ' '.repeat(cells(prefix) - 1);
+    const line = left + text.trimEnd() + ' '.repeat(Math.max(0, room - cells(text.trimEnd()))) + ' │';
+    assert.ok(cells(line) <= columns, `${row.props.key} overflows ${columns} columns:\n${line}`);
+    return line;
+  });
+}
+
+await test('escalation, completion and failure are quiet on a fresh install and audible with stored sound on', async () => {
+  for (const enabled of [false, true]) {
+    const store = enabled ? new Map([['prefs', { sound: true }]]) : new Map();
+    const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { store });
+    for (const filename of APP_SOUNDS) engine.setFile(`${APP_SFX}/${filename}`, false);
+    for (const next of [escalation('C1'), { phase: 'done' }, { phase: 'codex-failed', pending: { round: 2, error: 'failed' } }]) {
+      write(next);
+      await engine.tick();
+    }
+    assert.equal(engine.toasts.length, 3, 'all three transitions were announced');
+    assert.deepEqual(engine.sounds, enabled ? SYNTH_SOUNDS : []);
+  }
+});
+
+for (const [language, names, details] of [
+  ['en', ['Line above the prompt', 'Notifications', 'Sound'], /Details/],
+  ['ru', ['Строка над вводом', 'Уведомления', 'Звук'], /Подробност/],
+  ['zh', ['输入框上方状态行', '通知', '声音'], /详情/],
+]) {
+  await test(`${language}: settings controls and names each align in the capture renderer`, async () => {
+    const { engine } = await languageEngine({ language });
+    await engine.press(await engine.render('Pane'), 'settings');
+    for (const [surface, bodyColumns] of [['desktop', 100], ['mobile', 44]]) {
+      const pane = await engine.render('Pane', { surface, bodyColumns });
+      const bounds = new Map();
+      const measure = (box, left) => {
+        for (const { node, part, x } of box.placements ?? []) {
+          bounds.set(node, { left: left + x, right: left + x + part.w });
+          measure(part, left + x);
+        }
+      };
+      measure(captureLayout(pane), 0);
+      const controls = ['band', 'toasts', 'sound'].map((key) => bounds.get(byKey(pane, `pref-${key}`)));
+      const titles = names.map((name) => bounds.get(nodes(pane).find((n) => n.type === 'Text' && lines(n)[0] === name)));
+      for (const [i, control] of controls.entries()) {
+        assert.equal(control.left, controls[0].left, `${surface}: ${names[i]} toggle`);
+        assert.equal(titles[i].left, titles[0].left, `${surface}: ${names[i]} heading`);
+        assert.ok(control.right < titles[i].left, `${surface}: toggle overlaps ${names[i]}`);
+      }
+    }
+  });
+
+  await test(`${language}: settings controls save all three preferences, preview plays all cues and commands use their names`, async () => {
+    const { engine } = await languageEngine({ language });
+    for (const filename of APP_SOUNDS) engine.setFile(`${APP_SFX}/${filename}`, false);
+    await engine.press(await engine.render('Pane'), 'settings');
+    const keys = ['band', 'toasts', 'sound'];
+    const usage = (await engine.command('duet', 'help')).text;
+    assert.doesNotMatch(usage, /\bscore\b/);
+    for (const [index, key] of keys.entries()) {
+      const original = key !== 'sound';
+      for (const state of [!original, original]) {
+        await engine.press(await engine.render('Pane'), `pref-${key}`);
+        assert.equal(engine.stored.get('prefs')[key], state);
+      }
+      assert.ok(usage.includes(key) && usage.includes(names[index]), usage);
+      for (const [value, state] of [['on', true], ['off', false]]) {
+        const answer = (await engine.command('duet', `${key} ${value}`)).text;
+        assert.ok(answer.includes(names[index]), answer);
+        assert.equal(engine.stored.get('prefs')[key], state);
+      }
+    }
+    const prefs = { ...engine.stored.get('prefs') };
+    for (const value of ['off', 'on']) {
+      const answer = (await engine.command('duet', `score ${value}`)).text;
+      assert.match(answer, details);
+      assert.ok(!answer.includes('\n'), answer);
+      assert.deepEqual(engine.stored.get('prefs'), prefs);
+    }
+    const terminal = await engine.render('Pane', { surface: 'terminal', bodyColumns: 80 });
+    const card = byKey(terminal, 'settings-card');
+    assert.equal(terminal.props.width, 80);
+    assert.deepEqual(card.children.map((row) => row.props.key), keys.map((key) => 'row-' + key));
+    for (const row of card.children) {
+      const drawn = terminalSettingLines(row, terminal.props.width, language);
+      if (row.props.key === 'row-toasts' && language === 'ru') assert.ok(drawn.length > 2, 'the full Russian hint wraps under the name');
+    }
+    await engine.press(await engine.render('Pane'), 'sound-test');
+    await waitFor(() => engine.sounds.length === 3);
+    assert.deepEqual(engine.sounds, SYNTH_SOUNDS);
+    assert.equal(engine.stored.get('prefs').sound, false, 'preview preserves the muted state');
+  });
+}
 
 await test('an owned escalation stays actionable after 12 hours without extending the commit guard or session note', async () => {
   const { engine, sid, write } = await languageEngine({ language: 'en' });
@@ -1343,8 +1482,10 @@ await test('partial decisions survive switching tasks and reloading the module; 
   assert.doesNotMatch(reloaded.submitted[0], /C1:/);
 });
 
-await test('Details folds the session, policy, score and round history; history stays readable with score off', async () => {
-  const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
+await test('Details folds the session, policy, score and round history, even with score off in legacy preferences', async () => {
+  const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' }, {}, undefined, {
+    store: new Map([['prefs', { score: false }]]),
+  });
   write({ issues: { C1: issue('C1', 'resolved', 'medium', { history: [{ by: 'claude', action: 'fixed' }] }) } });
   const report = path.join(stateHome, sid, 'report.md');
   fs.writeFileSync(report, '# Round 1');
@@ -1359,9 +1500,9 @@ await test('Details folds the session, policy, score and round history; history 
     assert.ok(paneText(pane).includes(text), text);
   }
   await engine.press(pane, 'settings');
-  await engine.press(await engine.render('Pane'), 'pref-score');
   pane = await engine.render('Pane');
-  assert.doesNotMatch(paneText(pane), /Claude: fixed/);
+  assert.equal(byKey(pane, 'pref-score'), undefined);
+  assert.match(paneText(pane), /Claude: fixed 1/);
   assert.match(paneText(pane), /r1 ·.*revise/);
   await engine.press(pane, 'details');
   assert.ok(!paneText(await engine.render('Pane')).includes(sid));
@@ -1378,7 +1519,7 @@ for (const hasProgress of [true, false]) {
     assert.equal(now?.props.borderStyle, 'round');
     const running = nodes(now).find((n) => n.type === 'Progress');
     if (hasProgress) {
-      assert.match(running?.props.label ?? '', /think/i);
+      assert.match(running?.props.valueText ?? '', /think/i);
       assert.equal(running.props.value, undefined);
     } else {
       assert.equal(running, undefined);
@@ -2019,6 +2160,8 @@ for (const language of ['en', 'ru', 'zh']) {
     await engine.tick();
     let tree = await openDetails(engine);
     assert.equal(nodes(tree).find((n) => n.props.key === 'pick-codex-C1')?.props.label, expected.choice);
+    const heading = { en: 'Issue counts', ru: 'Счёт по замечаниям', zh: '问题统计' }[language];
+    assert.ok(lines(tree).includes(heading), lines(tree).join('\n'));
     const score = { en: 'agy: fixed 1', ru: 'agy: исправил 1', zh: 'agy：修复 1' }[language];
     assert.ok(lines(tree).some((line) => line.startsWith(score)), lines(tree).join('\n'));
     await engine.press(tree, 'pick-codex-C1');
@@ -2134,8 +2277,10 @@ for (const [language, freshLog] of [
     fs.utimesSync(db, past(6 * MIN), past(6 * MIN));
     fs.utimesSync(wal, past(20_000), past(20_000));
     await engine.tick();
-    let pane = lines(await engine.render('Pane')).join('\n');
-    assert.match(pane, freshLog, 'recent WAL keeps a quiet conversation fresh');
+    const tree = await engine.render('Pane');
+    let pane = lines(tree).join('\n');
+    const progress = nodes(byKey(tree, 'now')).find((node) => node.type === 'Progress');
+    assert.match(progress.props.valueText, freshLog, 'recent WAL keeps a quiet conversation fresh');
     assert.doesNotMatch(pane, /Codex/);
     // A newer DB wins too, and a missing sidecar must not hide the DB's freshness.
     fs.utimesSync(db, past(20_000), past(20_000));

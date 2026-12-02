@@ -35,6 +35,7 @@ const KILL_GRACE_MS = Number(duetEnv('KILL_GRACE_MS')) || 5000; // SIGTERM → S
 const TIER_POLL_MS = 3000; // a running turn's log is read for its service tier this often,
 const TIER_LOOKS = 20; // this many times at most, and once more when the turn is over
 const KINDS = ['plan', 'code', 'file', 'build', 'audit'];
+const LANGUAGES = { en: 'English', ru: 'Russian', zh: 'Simplified Chinese' };
 const SANDBOXES = ['inherit', 'read-only', 'workspace-write', 'danger-full-access'];
 const ACTIONS = ['fixed', 'disputed', 'needs-user', 'owner-decided'];
 const STATUSES = ['open', 'resolved', 'withdrawn'];
@@ -56,9 +57,27 @@ function guardEngine(st, o) {
   }
 }
 
+function startLanguage(option) {
+  const configured = process.env.AGENT_DUET_LANGUAGE;
+  const env = configured?.trim() ? configured : undefined;
+  for (const [source, value] of [['--language', option], ['AGENT_DUET_LANGUAGE', env]]) {
+    if (value !== undefined && !Object.hasOwn(LANGUAGES, value)) {
+      throw new UsageError(`${source} must be one of: en, ru, zh`);
+    }
+  }
+  if (option !== undefined || env !== undefined) return option ?? env;
+  try {
+    const pane = fs.readFileSync(path.join(STATE_HOME, 'pane-language'), 'utf8').trim();
+    return Object.hasOwn(LANGUAGES, pane) ? pane : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const USAGE = `Usage: duet.mjs <command> [options]
 
   start   --engine codex|agy (default: AGENT_DUET_ENGINE, else codex)
+          [--language en|ru|zh] (all kinds: AGENT_DUET_LANGUAGE, then the pane language)
           --kind plan|code|file [--subject <path>|-]... [--base <ref>] [--focus <text>]
           [--brief <file>|-]  owner's request, accepted amendments and claimed result
           [--max-rounds 10] [--model <name>] [--effort <level>] [--timeout-min 0]
@@ -972,6 +991,7 @@ function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false
       throw new UsageError('nothing to review: the subject is empty');
     }
     return fill(template('round1.md'), {
+      DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write titles, bodies and replies in the natural language of the subject (English if unclear).',
       SUBJECT_HEADER: subject.header,
       TOOLING: toolingNote(st, Boolean(copies)),
       KIND_GUIDANCE: template(`kind-${st.kind}.md`).trim(),
@@ -1080,6 +1100,11 @@ function noteTier(st, tier) {
 
 // The prompt goes through stdin, which is then closed: `codex exec` waits for EOF on a piped stdin.
 function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
+  if (st.language) {
+    prompt = `Write everything meant for people in ${LANGUAGES[st.language]}, including short progress notes while working, `
+      + 'summaries, questions, findings, issue titles, bodies, recommendations and replies, and notes for checks and request_check. '
+      + `Keep code, commands, paths, identifiers, field names, status values and quoted lines exactly as they are.\n\n${prompt}`;
+  }
   const agy = engineOf(st) === 'agy';
   const normalizer = agy ? new AgyEvents() : null;
   if (agy && (st.codex.sandbox === 'read-only' || st.kind === 'audit')) {
@@ -2057,7 +2082,11 @@ function issuesForAuthor(st) {
 async function runBuildTurn(st, round, review) {
   clearApproval(st);
   const conversation = await roundConversation(st, round);
-  const initial = () => fill(template('build-round1.md'), { WORKSPACE: workspaceText(st), SPEC: fs.readFileSync(st.subject.spec, 'utf8').trim() });
+  const initial = () => fill(template('build-round1.md'), {
+    DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write in the natural language of the specification (English if unclear).',
+    WORKSPACE: workspaceText(st),
+    SPEC: fs.readFileSync(st.subject.spec, 'utf8').trim(),
+  });
   let prompt = conversation.promptDelivered
     ? template('resume.md')
     : round === 1
@@ -2563,7 +2592,11 @@ async function runAuditTurn(st) {
   const conversation = await roundConversation(st, round);
   const prompt = conversation.promptDelivered
     ? template('resume.md')
-    : fill(template('audit.md'), { TASK: fs.readFileSync(st.subject.task, 'utf8').trim(), WORKSPACE: auditWorkspace(st) });
+    : fill(template('audit.md'), {
+      DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write in the natural language of the task (English if unclear).',
+      TASK: fs.readFileSync(st.subject.task, 'utf8').trim(),
+      WORKSPACE: auditWorkspace(st),
+    });
   const release = await beginAttempt(st, round, conversation);
   const { startedAt } = st.pending;
 
@@ -2938,6 +2971,7 @@ function initCodeSubject(st, o) {
 }
 
 async function cmdStart(o) {
+  const language = startLanguage(o.language);
   const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
   if (!KINDS.includes(o.kind)) throw new UsageError(`--kind must be one of: ${KINDS.join(', ')}`);
   if (o.focus != null && ['build', 'audit'].includes(o.kind)) {
@@ -2977,6 +3011,7 @@ async function cmdStart(o) {
   const st = {
     version: 1,
     engine,
+    language,
     id,
     kind: o.kind,
     cwd: fs.realpathSync(process.cwd()),

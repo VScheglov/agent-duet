@@ -86,7 +86,7 @@ Every command and option is in [Usage](#usage).
 | **Build**: the delegate implements Claude's specification in its own worktree and branch | [Build mode](#build-mode-the-delegate-writes-claude-reviews) |
 | **Audit**: a one-off read-only report with evidence | [Audit mode](#audit-mode-the-delegate-checks-without-changing-anything) |
 | **Two engines**, Codex or agy, chosen per session | [Engine differences](#engine-differences) |
-| **A live pane**, a status band above the prompt, toasts and sounds | [The `/duet` pane](#the-duet-pane-and-safeguards) |
+| **A live pane**, a line above the prompt, notifications and sounds | [The `/duet` pane](#the-duet-pane-and-safeguards) |
 | **Long turns**: hours per round, resume after an interruption, several tasks in a queue | [Long turns, retries and parallel tasks](#long-turns-retries-and-parallel-tasks) |
 | **Checks on what both sides claim**: your request, the approved content, quotes, test runs | [Verification and integrity checks](#verification-and-integrity-checks) |
 | **A commit guard** that keeps Claude from committing in the middle of a review | [Git write guard](#git-write-guard) |
@@ -142,7 +142,7 @@ The plugin has two parts. The **runner** (`scripts/duet.mjs`) runs the delegate'
 | Platform | Support |
 |---|---|
 | macOS | Everything |
-| Linux | Everything except sound: Claude Code has no audio player on Linux, but toasts and the status band work. If a runner was killed with `kill -9` or the machine crashed, delete its leftover session lock yourself: the `stale lock` error names the file. (On macOS the kernel releases that lock automatically, `O_EXLOCK`.) |
+| Linux | Everything except sound: Claude Code has no audio player on Linux, but notifications and the status band work. If a runner was killed with `kill -9` or the machine crashed, delete its leftover session lock yourself: the `stale lock` error names the file. (On macOS the kernel releases that lock automatically, `O_EXLOCK`.) |
 | Windows | Not supported: the runner and the module call `kill`, `tail`, `head`, `grep` and `diff`. WSL should behave like Linux but has not been tested |
 
 If your organization manages Claude Code through managed settings, the `Stop` hook does not run for plugins you installed yourself, so the module cannot bring Claude back to the loop after its turn ends (see [Keeping the loop going](#keeping-the-loop-going)). Everything else works.
@@ -287,15 +287,15 @@ Each event can confirm one check. After removing a recognized shell wrapper such
 
 ## The `/duet` pane and safeguards
 
-The module reads the session files every 2 seconds and shows the review that belongs to **this** Claude session: the runner records the calling session (`CLAUDE_CODE_SESSION_ID`) and updates it on every turn. If you continue a review from another session, the first `reply` or `retry` moves it there. Reviews owned by another session appear only in the `/duet` pane, labeled and without decision buttons; they produce no band, footer, toasts or sounds. Reviews started before 0.6.0 have no owner and are visible everywhere, as before.
+The module reads the session files every 2 seconds and shows the review that belongs to **this** Claude session: the runner records the calling session (`CLAUDE_CODE_SESSION_ID`) and updates it on every turn. If you continue a review from another session, the first `reply` or `retry` moves it there. Reviews owned by another session appear only in the `/duet` pane, labeled and without decision buttons; they produce no band, footer, notifications or sounds. Reviews started before 0.6.0 have no owner and are visible everywhere, as before.
 
 | Surface | Contents |
 |---|---|
 | **Pane** (`/duet`) | Everything about the session; see the list below |
-| **Status band** above the prompt | Phase, timer, current delegate action; other modules' bands stay below it |
+| **Line above the prompt** | Shows the current task on one line, with its phase, timer and the delegate's current action. Other modules’ lines appear below it |
 | **Footer** | A label such as “Duet r3 ⏳ 4:12”; click it to open the pane. Visible even when the band is turned off |
-| **Toasts** | Round start and end, escalation, failure; after a round, a “continue agent-duet” suggestion (Tab) |
-| **Sound** | Escalation (your decision is needed), review completion, round failure, or a missing delegate process; Claude's own turns make no sound. Uses the Claude app's built-in sounds `tool_approval_needed`, `enter_voice_mode` and `disconnected`, played by the app rather than copied into the plugin. Without the app, fallback sounds from `sounds/` play |
+| **Notifications** | Pop up when a round starts or ends, your decision is needed, a task finishes or a turn fails. After a review round you can accept the “continue agent-duet” suggestion with Tab |
+| **Sound** | Off by default. Turn it on for a short cue when your decision is needed, a task finishes, or a turn fails or its process disappears. Previews and alerts use the Claude app's built-in sounds (`tool_approval_needed`, `enter_voice_mode` and `disconnected`) or the files in `sounds/` when the app is unavailable |
 
 Each live Claude session carries its own selected task, pending choices and expanded issues over from codex-duet once. Saved settings apply across sessions.
 
@@ -306,7 +306,7 @@ When you open `/duet`, the status beside the task title tells you whose turn it 
 - **Your decision.** Each disputed issue has a card with its severity, both positions and two buttons. For one issue, click a side to send your decision immediately. With the pane focused, `1` chooses the delegate and `2` chooses Claude. For several issues, choose sides for as many as you’re ready to settle, then send those decisions together. Each submitted card shows the side you chose. The other cards stay open for your next batch. A disagreement about the original request shows both assessments. After a round failure, the card explains what happened and how to retry. A warning card flags read-only violations and checks that failed or lack confirming evidence. For a confirmed failure it shows the command and exit code.
 - **Now.** During a round, follow the current action, the delegate’s latest message in Markdown, its checklist and recent commands. After two quiet minutes, the pane shows how long the delegate has been running its command or thinking. It also shows when its log last changed, if known.
 - **Issues.** Each row shows the ID, severity, title and status. Expand it to read both sides. A progress bar tracks closed issues, using ▰▱ on hosts without a native bar. Closed rows fold away while any issues remain open. A completed audit shows the result, the location of each finding and where to read the report.
-- **Details.** Expand this line for the session ID, model, policy decision, scoreboard and round history. The scoreboard counts owner rulings and reviewer concessions separately. **Settings** is the last fold.
+- **Details.** Expand this line for the session ID, model, policy decision and round history. Issue counts appear here whenever there is anything to count, with separate totals for owner rulings and reviewer concessions. Expand **Settings** below to see what each of the three switches controls.
 
 The minimized desktop pane shows the status and the current action, pending decision or outcome in two lines. An empty pane offers example commands to start a task.
 
@@ -335,9 +335,11 @@ Your messages in the reviewed project get a session summary attached, so Claude 
 
 ### Pane commands
 
-`/duet` opens the pane. The Stop button and `/duet stop` stop the selected running or queued round. Before sending TERM, the module checks the Claude session and the selected attempt. It uses `ps` to verify the runner command and start time for the PID in the session lock. A PID can still be reused between that check and the signal. If the host cannot verify the process identity, Stop explains why it refused. Resume a stopped round with `retry`. Use `/duet band|toasts|score|sound on|off` or the Settings buttons to toggle interface features. Use `/duet sound test` or “▶ Sounds” to play the three sounds in turn. The module leaves a one-line `.ui-trace.json` trace for debugging. The runner handles session file updates.
+`/duet` opens the pane. The Stop button and `/duet stop` stop the selected running or queued round. Before sending TERM, the module checks the Claude session and the selected attempt. It uses `ps` to verify the runner command and start time for the PID in the session lock. A PID can still be reused between that check and the signal. If the host cannot verify the process identity, Stop explains why it refused. Resume a stopped round with `retry`.
 
-Once a failed task's runner exits, `/duet` offers an action for tasks owned by the current Claude session or without an owner. For an audit or review, **Dismiss** rechecks that the task is still failed, runs `discard --session <id>` and shows the result in a toast. For a build, **Hide** hides this failed attempt from this session's pane, band and footer. The toast names the branch, confirms that the branch and worktree are kept, and explains how to ask Claude to retry or discard the build. The task appears again on retry.
+In **Settings**, use the switch next to the line above the prompt (`/duet band on|off`), notifications (`/duet toasts on|off`) or sound (`/duet sound on|off`). Select **▶ Preview** or run `/duet sound test` to hear the three cues, even with sound turned off. The module leaves a one-line `.ui-trace.json` trace for debugging. The runner handles session file updates.
+
+Once a failed task's runner exits, `/duet` offers an action for tasks owned by the current Claude session or without an owner. For an audit or review, **Dismiss** rechecks that the task is still failed, runs `discard --session <id>` and shows the result in a notification. For a build, **Hide** hides this failed attempt from this session's pane, band and footer. The notification names the branch, confirms that the branch and worktree are kept, and explains how to ask Claude to retry or discard the build. The task appears again on retry.
 
 `discard` works for every session kind. For an audit or a plan, code or file review, it keeps the session directory, prompts and replies. The closed session stays in recent tasks for inspection and stops counting as active. For a build, the same command removes the worktree and branch.
 
@@ -385,7 +387,9 @@ There is no separate flag: Codex takes its speed mode from `config.toml` (`servi
 
 ## Language
 
-The plugin's `language` setting is `auto` (the default), `en` (English), `ru` (Russian) or `zh` (Simplified Chinese). It covers the plugin's interface and the notes and messages it sends to Claude; the runner's output stays in English. The module reloads when the setting changes.
+The plugin's `language` setting is `auto` (the default), `en` (English), `ru` (Russian) or `zh` (Simplified Chinese). It controls the pane and the messages the module sends to Claude. The module saves the resolved language in `pane-language` in the state directory on startup and whenever the setting changes. The runner's own status messages are in English.
+
+Codex and agy use the interface language for progress notes, summaries, findings, issues and questions. To override it for one session, pass `start --language en|ru|zh`. The runner checks that option first, then `AGENT_DUET_LANGUAGE`, then the language published by the pane. It treats an empty or whitespace-only variable as unset. An empty `--language` or an unsupported language code prevents the session from starting. The session keeps its language across rounds and retries, even if you change the pane language. Without a saved language the delegate follows the review subject, build specification or audit task. The delegate preserves code, commands, paths, identifiers, field names, status values and quoted lines verbatim. Claude answers each issue in the language of the issue text.
 
 To set Russian from a shell:
 
@@ -416,7 +420,7 @@ Replace `ru` with `en`, `zh` or `auto` as needed. `--values-stdin` reads a JSON 
 | `scripts/duet.mjs` | Runner: engine calls, issue ledger, snapshots, output |
 | `scripts/policy.mjs` | **Your** `decideNextStep` stop policy |
 | `prompts/`, `schemas/` | Delegate prompts and response JSON schemas |
-| `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, toasts, sound, loop reminder, commit guard, context summary |
+| `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, notifications, sound, loop reminder, commit guard, context summary |
 | `hooks/locales/en.ts`, `hooks/locales/ru.ts`, `hooks/locales/zh.ts` | Interface and session-message translations; English defines the set of keys |
 | `sounds/` | Fallback sounds for when the Claude app is unavailable; `node sounds/make.mjs` synthesizes them again |
 | `assets/` | README images; `assets/capture/pane.mjs` redraws the pane images from a scripted demo review |
@@ -435,6 +439,7 @@ Use the `AGENT_DUET_*` names below. The old `CODEX_DUET_*` names still work; whe
 | Variable | Purpose |
 |---|---|
 | `AGENT_DUET_ENGINE` | Default engine at start: `codex` or `agy` (default `codex`) |
+| `AGENT_DUET_LANGUAGE` | Delegate language for new sessions (`en`, `ru` or `zh`). An empty or whitespace-only value falls back to the pane language. `start --language` takes precedence |
 | `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Default model and effort |
 | `AGENT_DUET_TIMEOUT_MIN` | Limit per delegate turn in minutes (default 0, unlimited) |
 | `AGENT_DUET_TIMEOUT_MS` | Overrides the per-turn limit in milliseconds (mainly for tests) |
@@ -452,7 +457,7 @@ Use the `AGENT_DUET_*` names below. The old `CODEX_DUET_*` names still work; whe
 
 The plugin was called codex-duet up to 0.12.0. Everything carries over without manual steps:
 
-- **Sessions.** On the first runner call, the old default state directory (`…/codex-duet`, usually `~/.local/state/codex-duet`) moves to the new default (`…/agent-duet`), and a symlink at the old path keeps old absolute paths working, such as those of running processes and of old builds' worktrees. If both directories exist, only the new one is used. A home set explicitly with `AGENT_DUET_HOME` or `CODEX_DUET_HOME` is never moved. The module only reads these paths, and its debug trace (`.ui-trace.json`) stays beside the sessions. The next invocation repairs a missing compatibility link after an interrupted move.
+- **Sessions.** On the first runner call, the old default state directory (`…/codex-duet`, usually `~/.local/state/codex-duet`) moves to the new default (`…/agent-duet`), and a symlink at the old path keeps old absolute paths working, such as those of running processes and of old builds' worktrees. If both directories exist, only the new one is used. A home set explicitly with `AGENT_DUET_HOME` or `CODEX_DUET_HOME` is never moved. The module stores its interface language (`pane-language`) and debug trace (`.ui-trace.json`) alongside the sessions. The next invocation repairs a missing compatibility link after an interrupted move.
 - **Environment variables.** The `CODEX_DUET_*` names still work; see [Environment variables](#environment-variables).
 - **Branches.** Build branches named `codex-duet/<id>` are still recognized; new ones are named `agent-duet/<id>`.
 - **Pane state.** Claude Code keeps the module's state across hot reloads. Your preferences, the selected task, decisions picked on the pane and expanded issues are imported from codex-duet once; agent-duet's own preferences take precedence.
@@ -495,7 +500,7 @@ Run these from the plugin directory. `run.mjs` and `mod.mjs` also run in GitHub 
 
 `run.mjs` tests the runner with a fake Codex (`tests/fake-codex.mjs`): the ledger, disputes, escalation, `retry`, read-only on `resume`, diffs between rounds and the policy's English reasons. It also runs the verification and compatibility suites and the agy suite on a fake agy (`tests/agy.mjs`); the agy suite also runs on its own with `node tests/agy.mjs` and needs neither a real agy nor the network.
 
-`mod.mjs` transpiles the real `hooks/register.tsx` and its local static imports, then runs its hooks against a stand-in for Claude Code's plugin runtime (`tests/mod-engine.mjs`). `duet.mjs` creates the sessions with the same fake Codex. The tests cover the pane, band, footer, toasts, sound, loop reminder, commit guard and context summary, including English by default, explicit Russian and Chinese, locale priority in `auto`, the macOS preferred-language fallback and English on lookup failure, translated session messages and decisions, and matching keys across the three locale tables. Transpiling needs esbuild (the copy bundled with a global `tsx` works) or `typescript`; set its path through `ESBUILD` or `TYPESCRIPT`. The stand-in catches logic errors but not misunderstandings of the plugin API: check new API calls against `claude-code.d.ts` and `claude plugin validate`. The idea comes from plan-progress ([zycck/claude-mods](https://github.com/zycck/claude-mods)).
+`mod.mjs` transpiles the real `hooks/register.tsx` and its local static imports, then runs its hooks against a stand-in for Claude Code's plugin runtime (`tests/mod-engine.mjs`). `duet.mjs` creates the sessions with the same fake Codex. The tests cover the pane, band, footer, notifications, sound, loop reminder, commit guard and context summary, including English by default, explicit Russian and Chinese, locale priority in `auto`, the macOS preferred-language fallback and English on lookup failure, translated session messages and decisions, and matching keys across the three locale tables. Transpiling needs esbuild (the copy bundled with a global `tsx` works) or `typescript`; set its path through `ESBUILD` or `TYPESCRIPT`. The stand-in catches logic errors but not misunderstandings of the plugin API: check new API calls against `claude-code.d.ts` and `claude plugin validate`. The idea comes from plan-progress ([zycck/claude-mods](https://github.com/zycck/claude-mods)).
 
 `tests/pane.test.tsx` renders the pane through Claude Code's own plugin test kit (`claude plugin test`) on the terminal, desktop and mobile surfaces in English, Russian and Chinese. Each surface's component registry validates the tree, which the stand-in cannot do. The review session lives in test memory. The tests check that long titles and the label for another session's review are fully visible, that issues expand, and that the delegate's words render as Markdown; the narrow 44-column layout also checks wrapping with double-width Chinese characters.
 

@@ -122,6 +122,7 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   const dirs = [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
   on('fs.list', ($, e) => ({ value: e.path === STATE_ROOT ? dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) : [] }))
   on('fs.stat', ($, e) => {
+    if (e.path === STATE_ROOT) return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
     const file = at(e.path)
     return file === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: file.length, mtimeMs: NOW - 5000, isLink: false } }
   })
@@ -141,7 +142,7 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   return $.ui.mount({
     plugin: 'agent-duet', surface, component: 'Pane', requestId: 'agent-duet',
     props: { title: 'Agent Duet', isFocused: false, bodyColumns, placement, scroll: { offset: 0, bodyRows: 60 }, view: {} },
-    viewport: { columns: 120, rows: 60, isFullscreen: true },
+    viewport: { columns: bodyColumns, rows: 60, isFullscreen: true },
   })
 }
 
@@ -191,7 +192,7 @@ test('executed receipt shows the outstanding failure and its exit code', { optio
 const TEXT = {
   ru: {
     title: JSON.parse(STATE).issues.C1.title as string,
-    foreign: /ведёт другая сессия Claude: строка, тосты и звуки — там, решения отправляй оттуда\.$/,
+    foreign: /ведёт другая сессия Claude\. Строка над вводом, уведомления и звук работают там/,
     disputed: /^Claude \(возразил\): validate runs in CI/,
     runsTests: '  · запускает тесты tests.test_importer_parse_rows',
     closed: 'Закрыто', fraction: /1 из 6/,
@@ -199,7 +200,7 @@ const TEXT = {
   },
   en: {
     title: 'A row with the same fields in a different order passes validation even though the schema fixes the column order, and the parser counts it as a match',
-    foreign: /^Another Claude session drives this review:/,
+    foreign: /^Another Claude session drives this review\./,
     disputed: /^Claude \(disputed\): validate runs in CI/,
     runsTests: '  · runs tests tests.test_importer_parse_rows',
     closed: 'Closed', fraction: /1 of 6/,
@@ -215,6 +216,33 @@ const TEXT = {
   },
 }
 
+const SETTINGS = {
+  en: {
+    fold: 'Settings', on: 'On', off: 'Off', preview: '▶ Preview',
+    rows: [
+      ['band', 'Line above the prompt', 'Show the current task on one line above the input field.'],
+      ['toasts', 'Notifications', 'Pop up when a round starts, you need to decide, a task finishes, or a turn fails.'],
+      ['sound', 'Sound', 'Play a short sound when you need to decide, a task finishes, or a turn fails.'],
+    ],
+  },
+  ru: {
+    fold: 'Настройки', on: 'Вкл', off: 'Выкл', preview: '▶ Прослушать',
+    rows: [
+      ['band', 'Строка над вводом', 'Текущая задача одной строкой над полем ввода.'],
+      ['toasts', 'Уведомления', 'Всплывают при событиях: раунд начался, нужно твоё решение, задача закончена, ход упал.'],
+      ['sound', 'Звук', 'Короткий сигнал, когда нужно твоё решение, задача закончена или ход упал.'],
+    ],
+  },
+  zh: {
+    fold: '设置', on: '开启', off: '关闭', preview: '▶ 试听',
+    rows: [
+      ['band', '输入框上方状态行', '在输入框上方用一行显示当前任务。'],
+      ['toasts', '通知', '新一轮开始、需要你决定、任务完成或本轮失败时弹出通知。'],
+      ['sound', '声音', '需要你决定、任务完成或本轮失败时，播放一声简短的提示音。'],
+    ],
+  },
+} as const
+
 for (const hasNewPrefs of [false, true]) {
   test(`renamed pane imports legacy atom preferences through the real host; new prefs win: ${hasNewPrefs}`, { options: { language: 'en' } }, async ($, on) => {
     let legacyReads = 0
@@ -229,7 +257,7 @@ for (const hasNewPrefs of [false, true]) {
     const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: STATE }, { stored })
     await ui.press({ key: 'settings' })
     expect(legacyReads).toBe(hasNewPrefs ? 0 : 1)
-    expect((await ui.find({ key: 'pref-sound' }))?.props.label).toBe(hasNewPrefs ? 'Sound: on' : 'Sound: off')
+    expect((await ui.find({ key: 'pref-sound' }))?.props.label).toBe(hasNewPrefs ? 'On' : 'Off')
     await ui.unmount()
   })
 }
@@ -350,7 +378,7 @@ for (const language of LANGUAGES) {
       if (surface === 'mobile') {
         const progress = (await ui.findAll({ type: 'Progress' })).map(({ props }) => props)
         expect(progress).toHaveLength(2)
-        expect(progress[0]).toMatchObject({ label: expect.any(String), value: undefined })
+        expect(progress[0]).toMatchObject({ value: undefined, valueText: { en: 'thinking…', ru: 'думает…', zh: '正在思考…' }[language] })
         expect(progress[1]).toMatchObject({ label: TEXT[language].closed, value: 1 / 6, valueText: expect.stringMatching(TEXT[language].fraction) })
       } else {
         expect(await ui.find({ type: 'Text', text: TEXT[language].fraction })).toBeDefined()
@@ -457,13 +485,47 @@ for (const language of LANGUAGES) {
     })
 
     test(`the empty ${language} pane on ${surface} offers commands and settings`, { options: { language } }, async ($, on) => {
-      const ui = await paneOver($, on, surface, {})
+      const bodyColumns = surface === 'terminal' ? 80 : 44
+      const ui = await paneOver($, on, surface, {}, { bodyColumns })
       const commands = await ui.findAll({ type: 'Text', text: /^\/agent-duet / })
       expect(commands.length).toBeGreaterThanOrEqual(2)
       expect(commands.every(({ props }) => props.mono === true)).toBe(true)
       expect(await ui.find({ type: 'Text', text: new RegExp(STATE_ROOT) })).toBeDefined()
+      const settings = SETTINGS[language]
+      expect(await ui.find({ key: 'settings' })).toMatchObject({ props: { label: '▸ ' + settings.fold } })
+      expect(await ui.find({ key: 'pref-sound' })).toBeUndefined()
       await ui.press({ key: 'settings' })
-      expect(await ui.find({ key: 'pref-sound' })).toBeDefined()
+      expect(await ui.find({ key: 'settings' })).toMatchObject({ props: { label: '▾ ' + settings.fold } })
+      expect(await ui.find({ key: 'settings-card' })).toBeDefined()
+      expect(await ui.find({ key: 'pref-score' })).toBeUndefined()
+      const controlWidth = (await ui.find({ key: 'control-band' }))?.props.width
+      expect(typeof controlWidth).toBe('number')
+      expect(controlWidth).toBeGreaterThan(0)
+      for (const [key, name, hint] of settings.rows) {
+        const row = await ui.find({ key: 'row-' + key })
+        const slotKey = 'control-' + key
+        expect(row?.children[0]).toMatchObject({
+          type: 'Box', props: { key: slotKey, width: controlWidth, flexShrink: 0 },
+          children: [{ type: 'Button', props: { key: 'pref-' + key } }],
+        })
+        const heading = [{ type: 'Text', children: [name] }]
+        const headingChildren = key === 'sound'
+          ? [...heading, { type: 'Button', props: { key: 'sound-test', label: settings.preview } }]
+          : heading
+        expect(row?.children[1]).toMatchObject({
+          type: 'Box', props: { flexDirection: 'column', minWidth: 0, flexShrink: 1 },
+          children: [{ type: 'Box', children: headingChildren }, { type: 'Text', props: { wrap: 'wrap' }, children: [hint] }],
+        })
+        const control = await ui.find({ key: 'pref-' + key })
+        expect(control?.props.label).toBe(key === 'sound' ? settings.off : settings.on)
+        await ui.press({ key: 'pref-' + key })
+        const flipped = await ui.find({ key: 'pref-' + key })
+        expect(flipped?.props.label).toBe(key === 'sound' ? settings.on : settings.off)
+        expect(flipped?.props.variant).not.toBe(control?.props.variant)
+      }
+      expect(await ui.find({ key: 'sound-test' })).toMatchObject({ props: { label: settings.preview } })
+      await ui.press({ key: 'settings' })
+      expect(await ui.find({ key: 'settings-card' })).toBeUndefined()
       await ui.unmount()
     })
   }

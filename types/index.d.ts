@@ -7,7 +7,7 @@ export type DuetEscalation = {
 }
 export type DuetEngine = 'codex' | 'agy'
 
-export type DuetPrefs = { band: boolean; toasts: boolean; score: boolean; sound: boolean }
+export type DuetPrefs = { band: boolean; toasts: boolean; sound: boolean }
 
 // What the pane says about its own reading: which folder, and the last error if a read failed.
 export type DuetDiag = { root: string; error: string }

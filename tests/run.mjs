@@ -2,6 +2,7 @@
 // Self-test for scripts/duet.mjs against a fake Codex, and for the stop policy: node tests/run.mjs
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,6 +64,19 @@ const lockHolderPid = (id) => {
 };
 const sessionId = (out) => /agent-duet (\d{8}-\d{6}-[0-9a-f]{4})/.exec(out)?.[1];
 const responses = (changes, list) => JSON.stringify({ changes, responses: list });
+
+function assertPromptLanguage(prompt, language) {
+  const rule = prompt.split('\n\n').find((paragraph) => paragraph.includes(language) && /progress notes/i.test(paragraph));
+  assert.ok(rule, `missing instruction for progress notes in ${language}`);
+  for (const term of ['summaries', 'questions', 'findings', 'titles', 'bodies', 'recommendations', 'replies',
+    'checks', 'request_check', 'code', 'commands', 'paths', 'identifiers', 'field names', 'status values', 'quoted lines']) {
+    assert.ok(rule.includes(term), `language rule must cover ${term}`);
+  }
+  assert.doesNotMatch(prompt, /the natural language of the (?:specification|task|subject)/);
+}
+
+// Fingerprints of the 0.15.2 prompts. Callers replace only fixture paths and Git identifiers.
+const promptHash = (prompt) => createHash('sha256').update(prompt).digest('hex');
 
 function isAlive(pid) {
   try {
@@ -505,14 +519,17 @@ await test('file review: the second round carries a unified diff of the edits', 
   const env = { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'done' }) };
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '3d55af1caf82935e9c18aef2c2b205d4a8c8d50f14ab2ba160f7a33fc24a0dbe',
+    'a review without a language keeps the original prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
   assert.doesNotMatch(calls()[0].prompt, /git worktree add/);
   fs.appendFileSync(doc, 'line two\n');
   const r2 = duet(['reply', '--session', sessionId(r1.out), '--responses', '-'], {
-    cwd: tmp, env, input: responses('added line two', [{ id: 'C1', action: 'fixed', note: 'added' }]),
+    cwd: tmp, env: { ...env, AGENT_DUET_LANGUAGE: 'zh' }, input: responses('added line two', [{ id: 'C1', action: 'fixed', note: 'added' }]),
   });
   assert.equal(r2.code, 0, r2.err);
+  assert.doesNotMatch(calls()[1].prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
   assert.match(calls()[1].prompt, /\+line two/);
   assert.match(r2.out, /Decision: DONE/);
 });
@@ -874,6 +891,10 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
   const [call] = calls();
   assert.deepEqual(call.args.slice(0, 3), ['exec', '-C', s.subject.worktree]);
   assert.ok(call.args.some((a) => a.endsWith('build.schema.json')));
+  const legacyPrompt = call.prompt.replaceAll(s.subject.worktree, '<tree>').replaceAll(s.subject.branch, '<branch>')
+    .replaceAll(s.subject.base.slice(0, 10), '<base>').replaceAll(s.subject.repo, '<repo>');
+  assert.equal(promptHash(legacyPrompt), '51839f0a7bb29ec07f04782cf5fda562b5a12383546d7c771ce023bf74dd13fa',
+    'a build without a language keeps the original prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);
   assert.match(r.out, /^\+export const greet/m);
@@ -2161,16 +2182,17 @@ await test('retry: a first turn cut off after Codex began it goes on in its own 
 await test("retry: without Codex's log of the cut-off thread, or with --fresh, the turn starts over", () => {
   scriptCodex([{ hang: true, started: true, noRollout: true }, { hang: true, started: true, tier: 'default' }, turn('approve', [])]);
   fs.writeFileSync(path.join(tmp, 'over.md'), 'x\n');
-  const sid = retrySid(duet(['start', '--kind', 'file', '--subject', 'over.md'], { cwd: tmp, env: cutOff }).err);
+  const sid = retrySid(duet(['start', '--kind', 'file', '--subject', 'over.md', '--language', 'ru'], { cwd: tmp, env: cutOff }).err);
   // the first attempt named a thread but left no log of it: nothing to go on with
   assert.equal(duet(['retry', '--session', sid], { cwd: tmp, env: cutOff }).code, 1);
   assert.deepEqual(calls()[1].args.slice(0, 2), ['exec', '-C']);
   assert.match(calls()[1].prompt, /over\.md/, 'the whole first-round prompt');
   // the second left one, but --fresh starts over all the same
-  const fresh = duet(['retry', '--session', sid, '--fresh'], { cwd: tmp, env: { CODEX_HOME: cutHome } });
+  const fresh = duet(['retry', '--session', sid, '--fresh'], { cwd: tmp, env: { CODEX_HOME: cutHome, AGENT_DUET_LANGUAGE: 'en' } });
   assert.equal(fresh.code, 0, fresh.err);
   assert.deepEqual(calls()[2].args.slice(0, 2), ['exec', '-C']);
   assert.match(calls()[2].prompt, /over\.md/);
+  for (const call of calls()) assertPromptLanguage(call.prompt, 'Russian');
 });
 
 await test('retry: a build cut off in its first turn goes on in its own thread', () => {
@@ -2223,17 +2245,20 @@ for (const engine of ['codex', 'agy']) {
         issue('C1', 'open', 'high', { path: '', line: 0, quote: '' }),
       ] };
       scriptCodex([{ reply: first }, { fail: 'startup failed' }, { reply: kind === 'build' ? buildAnswer : codeAnswer }]);
-      const start = duet(['start', '--engine', engine, '--kind', kind, ...(kind === 'build' ? ['--subject', '-'] : [])], { cwd, input: requestSpec });
+      const start = duet(['start', '--engine', engine, '--kind', kind, '--language', 'ru', ...(kind === 'build' ? ['--subject', '-'] : [])], { cwd, input: requestSpec });
       assert.equal(start.code, 0, start.err);
       const sid = sessionId(start.out);
       const thread = state(sid).codex.threadId;
       const feedback = 'Preserve both exports on retry.';
+      const env = { AGENT_DUET_LANGUAGE: 'zh' };
       const change = kind === 'build'
-        ? duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('revise', [reviewIssue('C1', 'open', { body: feedback })]) })
-        : duet(['reply', '--session', sid, '--responses', '-'], { input: responses('feedback', [{ id: 'C1', action: 'fixed', note: feedback }]) });
+        ? duet(['review', '--session', sid, '--issues', '-'], { env, input: reviewJSON('revise', [reviewIssue('C1', 'open', { body: feedback })]) })
+        : duet(['reply', '--session', sid, '--responses', '-'], { env, input: responses('feedback', [{ id: 'C1', action: 'fixed', note: feedback }]) });
       assert.equal(change.code, 1, change.err);
-      const retry = duet(['retry', '--session', sid]);
+      const retry = duet(['retry', '--session', sid], { env });
       assert.equal(retry.code, 0, retry.err);
+      assert.equal(state(sid).language, 'ru');
+      for (const call of calls()) assertPromptLanguage(call.prompt, 'Russian');
       assert.ok(calls()[2].args.includes(thread));
       assert.ok(calls()[2].prompt.includes(feedback), 'round 2 feedback must reach the delegate');
       assert.doesNotMatch(calls()[2].prompt, /<interrupted_turn>/);
@@ -2347,7 +2372,7 @@ function assertSpecificsPrompt(prompt) {
 }
 
 for (const kind of ['plan', 'file']) {
-  const start = (rounds = 4) => duet(['start', '--kind', kind, '--subject', 'a.js', '--max-rounds', String(rounds)], { env: realPolicy });
+  const start = (rounds = 4, ...flags) => duet(['start', '--kind', kind, '--subject', 'a.js', '--max-rounds', String(rounds), ...flags], { env: realPolicy });
   await test(`${kind}: a single command asks for specifics and records the reviewer's approval`, () => {
     scriptCodex([turn('revise', []), turn('approve', [])]);
     const result = start(2);
@@ -2389,7 +2414,7 @@ for (const kind of ['plan', 'file']) {
 
   await test(`${kind}: an interrupted clarification is retried in the same round with the request for specifics`, () => {
     scriptCodex([turn('revise', []), { interrupt: true }, turn('revise', [])]);
-    const failed = start();
+    const failed = start(4, '--language', 'ru');
     assert.equal(failed.code, 1, failed.err);
     assert.equal(calls().length, 2);
     assertSpecificsPrompt(calls()[1].prompt);
@@ -2397,11 +2422,12 @@ for (const kind of ['plan', 'file']) {
     const pending = state(sid).pending;
     assert.equal(pending.round, 2);
     assert.equal(pending.promptDelivered, true);
-    const retry = duet(['retry', '--session', sid], { env: realPolicy });
+    const retry = duet(['retry', '--session', sid], { env: { ...realPolicy, AGENT_DUET_LANGUAGE: 'en' } });
     assert.equal(retry.code, 0, retry.err);
     assert.equal(calls().length, 3);
     assert.ok(calls()[2].args.includes(pending.threadId));
     assertSpecificsPrompt(calls()[2].prompt);
+    for (const call of calls()) assertPromptLanguage(call.prompt, 'Russian');
     assert.match(retry.out, /Decision: ESCALATE — the reviewer requested changes/);
     assert.match(retry.out, /specifics|clarification/i);
     assert.deepEqual(state(sid).rounds.map((r) => r.n), [1, 2]);
@@ -2951,7 +2977,7 @@ await test('integrity/Codex restores a missing conversation on an ordinary round
   const cwd = approvalRepo();
   fs.writeFileSync(path.join(cwd, 'reviewed.txt'), 'reviewed\n');
   scriptCodex([turn('revise', [issue('C1', 'open')]), turn('approve', [issue('C1', 'resolved')])]);
-  const start = duet(['start', '--kind', 'code', '--brief', '-'], { cwd, input: ownerBrief });
+  const start = duet(['start', '--kind', 'code', '--brief', '-', '--language', 'ru'], { cwd, input: ownerBrief });
   const sid = sessionId(start.out);
   const old = state(sid).codex;
   fs.unlinkSync(old.rollout);
@@ -2961,6 +2987,7 @@ await test('integrity/Codex restores a missing conversation on an ordinary round
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(calls()[1].args.slice(0, 2), ['exec', '-C']);
   assert.ok(calls()[1].prompt.includes(ownerBrief.trim()));
+  assertPromptLanguage(calls()[1].prompt, 'Russian');
   assert.match(calls()[1].prompt, /existing_issue_ledger[\s\S]*CSV now included/);
   snapshotCopyCommand(calls()[1].prompt, state(sid).rounds[1].snapshot.tree);
   assert.notEqual(state(sid).codex.threadId, old.threadId);
@@ -2999,6 +3026,68 @@ await test('integrity/legacy revise approvals need a new review or an explicit o
 const auditTurn = (findings) => ({ reply: { summary: 'Two stale outcomes.', findings, coverage: 'Read ledger.py.', notes: '' } });
 const finding = (fid, severity, title) => ({
   id: fid, severity, title, body: `Evidence for ${title}`, location: 'ledger.py:40', recommendation: `Fix ${title}`, confidence: 0.8,
+});
+
+await test('language: a start option overrides the variable, and the variable overrides the pane', () => {
+  const root = fs.mkdtempSync(path.join(tmp, 'language-order-'));
+  fs.writeFileSync(path.join(root, 'pane-language'), 'zh\n');
+  // A quoted instruction in the owner's task must survive replacement of the template's own rule.
+  const input = 'Quote this rule verbatim:\n- Write in the natural language of the task (English if unclear).';
+  for (const [options, env, code, name] of [
+    [[], {}, 'zh', 'Simplified Chinese'],
+    [[], { AGENT_DUET_LANGUAGE: '' }, 'zh', 'Simplified Chinese'],
+    [[], { AGENT_DUET_LANGUAGE: '  \t' }, 'zh', 'Simplified Chinese'],
+    [[], { AGENT_DUET_LANGUAGE: 'en' }, 'en', 'English'],
+    [['--language', 'ru'], { AGENT_DUET_LANGUAGE: '' }, 'ru', 'Russian'],
+    [['--language', 'ru'], { AGENT_DUET_LANGUAGE: 'en' }, 'ru', 'Russian'],
+  ]) {
+    scriptCodex([auditTurn([])]);
+    const r = duet(['start', '--kind', 'audit', '--subject', '-', ...options], { input, env: { ...env, AGENT_DUET_HOME: root } });
+    assert.equal(r.code, 0, r.err);
+    const saved = JSON.parse(fs.readFileSync(path.join(root, sessionId(r.out), 'state.json'), 'utf8'));
+    assert.equal(saved.language, code);
+    const prompt = calls()[0].prompt;
+    assert.ok(prompt.includes(`<task>\n${input}\n</task>`), 'the owner’s text is preserved exactly');
+    assertPromptLanguage(prompt.replace(input, ''), name);
+  }
+});
+
+await test('language: a missing, unknown or unreadable pane setting preserves the original audit prompt', () => {
+  const cwd = approvalRepo();
+  const branch = git(['branch', '--show-current'], cwd).trim();
+  const head = git(['rev-parse', '--short', 'HEAD'], cwd).trim();
+  for (const source of ['missing', 'unknown', 'unreadable', 'empty-variable']) {
+    const root = fs.mkdtempSync(path.join(tmp, 'language-fallback-'));
+    const published = path.join(root, 'pane-language');
+    if (source === 'unknown') fs.writeFileSync(published, 'auto\n');
+    if (source === 'unreadable') fs.mkdirSync(published);
+    scriptCodex([auditTurn([])]);
+    const env = { AGENT_DUET_HOME: root };
+    if (source === 'empty-variable') env.AGENT_DUET_LANGUAGE = '';
+    const r = duet(['start', '--kind', 'audit', '--subject', '-'], { cwd, input: 'Check the example.', env });
+    assert.equal(r.code, 0, r.err);
+    const legacyPrompt = calls()[0].prompt.replaceAll(cwd, '<repo>').replace(`branch ${branch} at ${head}`, 'branch <branch> at <head>');
+    assert.equal(promptHash(legacyPrompt), '805901950ea6c85d5d6de03317dfde0d8bea332b6bcf3543f7af75f47b70c714', source);
+  }
+});
+
+await test('language: invalid option or variable values fail before session creation', () => {
+  const root = fs.mkdtempSync(path.join(tmp, 'language-invalid-'));
+  fs.writeFileSync(path.join(root, 'pane-language'), 'ru');
+  scriptCodex([]);
+  for (const [options, env] of [
+    [['--language', 'auto'], { AGENT_DUET_LANGUAGE: 'en' }],
+    [['--language', ''], { AGENT_DUET_LANGUAGE: 'en' }],
+    [[], { AGENT_DUET_LANGUAGE: 'de' }],
+    [[], { AGENT_DUET_LANGUAGE: ' ru ' }],
+    [['--language', 'ru'], { AGENT_DUET_LANGUAGE: 'de' }],
+  ]) {
+    const result = duet(['start', '--kind', 'audit', '--subject', '-', ...options], { input: 'Check.', env: { ...env, AGENT_DUET_HOME: root } });
+    assert.equal(result.code, 2, result.err);
+    assert.match(result.err, /language/i);
+    assert.deepEqual(fs.readdirSync(root), ['pane-language']);
+    assert.ok(!fs.existsSync(fakeState));
+  }
 });
 
 await test('audit: one read-only turn in the current directory, a summary and a report, nothing to answer', () => {

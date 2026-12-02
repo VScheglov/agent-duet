@@ -155,6 +155,14 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         seen.procs.push(argv.join(' '));
         const result = onProcess?.(argv, options);
         if (result) return result;
+        if (argv[0] === 'mkdir') {
+          if (argv.length !== 4 || argv[1] !== '-p' || argv[2] !== '--'
+            || argv[3] !== env.AGENT_DUET_HOME || !path.resolve(argv[3]).startsWith(path.dirname(file) + path.sep)) {
+            throw new Error('unexpected state directory creation');
+          }
+          fs.mkdirSync(argv[3], { recursive: true });
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
         if (argv[0] === 'node') {
           if (argv[1] !== `${root}/scripts/duet.mjs` || argv[2] !== 'discard' || argv[3] !== '--session'
             || argv.length !== 5 || !env.AGENT_DUET_HOME || options?.env?.AGENT_DUET_HOME !== env.AGENT_DUET_HOME) {

@@ -299,7 +299,7 @@ function textLayout(paragraphs, props, width) {
   return { w: Math.max(0, ...lines.map((l) => l.w)), h: h * lines.length, svg: lines.map((l) => l.svg).join('') };
 }
 
-function layout(node, width) {
+export function layout(node, width = BODY_WIDTH) {
   const p = node.props;
   if (node.type === 'Text') {
     const text = node.children.filter((c) => typeof c !== 'object').join('');
@@ -361,25 +361,25 @@ function layout(node, width) {
       x = 0;
     }
     if (x + part.w > inner && x > 0) part = layout(kid, Math.max(1, inner - x));
-    row.push({ part, x });
+    row.push({ node: kid, part, x });
     end = x + part.w;
   }
   if (row.length) rows.push(row);
   let y = top, contentW = 0;
-  const painted = [];
+  const placements = [];
   for (const siblings of rows) {
-    if (painted.length) y += yGap;
+    if (placements.length) y += yGap;
     const h = Math.max(...siblings.map(({ part }) => part.h));
-    for (const { part, x } of siblings) {
+    for (const { node, part, x } of siblings) {
       contentW = Math.max(contentW, x + part.w);
-      painted.push(place(part, left + x, y + (p.alignItems === 'center' ? (h - part.h) / 2 : 0)));
+      placements.push({ node, part, x: left + x, y: y + (p.alignItems === 'center' ? (h - part.h) / 2 : 0) });
     }
     y += h;
   }
   const w = fixed ?? (border || p.backgroundColor ? width : left + contentW + right);
   const h = y + bottom;
   const frame = border || p.backgroundColor ? rect(w, h, INK[p.backgroundColor] ?? 'none', border ? INK[p.borderColor] ?? INK.subtle : 'none', p.borderStyle === 'round' ? 8 : 0) : '';
-  return { w, h, svg: frame + painted.join('') };
+  return { w, h, placements, svg: frame + placements.map(({ part, x, y }) => place(part, x, y)).join('') };
 }
 
 function svg(t, shots, still) {
@@ -477,5 +477,7 @@ async function capture(language) {
   }
 }
 
-for (const language of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(TEXT)) await capture(language);
-process.exit(0);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  for (const language of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(TEXT)) await capture(language);
+  process.exit(0);
+}
