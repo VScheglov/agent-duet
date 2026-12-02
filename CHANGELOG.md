@@ -2,6 +2,21 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.16.0 (2026-12-03)
+
+The delegate now writes in your interface language, and the pane's settings say what they do.
+
+### Added
+
+- **The delegate writes for you in the interface language.** Codex and agy write their progress notes, summaries, questions, findings and issue text in the language of the `/duet` pane: English, Russian or Simplified Chinese. Before, they followed the language of the specification, task or subject, so an English spec gave English notes in a Russian pane. Code, commands, paths and quoted lines stay as they are. `start --language en|ru|zh` or `AGENT_DUET_LANGUAGE` sets the language for one session. Where the pane has not run and neither is given, the old rule applies.
+
+### Changed
+
+- **Sound is off by default.** A choice you already saved is kept.
+- **Settings you can read.** Three settings, each with a plain name and a one-line hint: the line above the prompt, notifications (they were “toasts”) and sound. They sit in one card with their switches in one column. The score switch is gone: the issue counts are always shown in Details, and `/duet score on|off` now only says so.
+- The card of a running round no longer shows the host's untranslated “Running...”.
+- On a new installation the pane module creates the state folder when a session starts, to leave its language there for the runner.
+
 ## 0.15.2 (2026-12-02)
 
 The remaining findings of the Codex audit of 0.15.0.
