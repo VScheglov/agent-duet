@@ -1475,7 +1475,9 @@ function mergeReply(st, reply, round) {
         line: it.line,
         quote: it.quote,
         quoteCheck: it.quoteCheck,
-        history: [{ round, by: reviewerOf(st), status: 'open', reply: it.reply, ...(owner ? { owner: true } : {}), quoteCheck: it.quoteCheck }],
+        // The first entry keeps the wording the issue was raised with: a later reply may restate it.
+        history: [{ round, by: reviewerOf(st), status: 'open', reply: it.reply, ...(owner ? { owner: true } : {}), quoteCheck: it.quoteCheck,
+          body: it.body, recommendation: it.recommendation }],
       };
       added.push(it.id);
       continue;
@@ -1510,6 +1512,14 @@ function mergeReply(st, reply, round) {
       issue.parked = false;
       closed.push(issue.id);
     }
+    // A reply may restate the issue. Keep each wording in the history: the ledger itself holds only the latest.
+    const restated = {};
+    for (const key of ['body', 'recommendation']) {
+      if (!it[key] || it[key] === issue[key]) continue;
+      restated[key] = it[key];
+      // An issue raised by an older runner has no saved wording yet: save the one about to be replaced.
+      if (issue.history[0] && issue.history[0][key] === undefined) issue.history[0][key] = issue[key];
+    }
     Object.assign(issue, {
       status,
       severity: it.severity,
@@ -1521,7 +1531,7 @@ function mergeReply(st, reply, round) {
       ...(recitesQuote(it, issue) ? { path: it.path, line: it.line, quote: it.quote } : {}),
       quoteCheck: it.quoteCheck,
     });
-    issue.history.push({ round, by: reviewerOf(st), status, reply: it.reply, ...(owner ? { owner: true } : {}), quoteCheck: it.quoteCheck });
+    issue.history.push({ round, by: reviewerOf(st), status, reply: it.reply, ...(owner ? { owner: true } : {}), quoteCheck: it.quoteCheck, ...restated });
   }
   for (const issue of Object.values(st.issues)) {
     if (seen.has(issue.id) || issue.status !== 'open' || issue.openedRound >= round) continue;
@@ -2881,6 +2891,10 @@ function renderReport(st) {
     if (i.location) L.push(`Location: ${i.location}`);
     L.push(quoteCheckLine(i, { includeOk: true, includeUnchecked: true }));
     L.push('', i.body || '(no description)', '');
+    // The text above is the latest wording. Show the one the issue was raised with when it differs.
+    // The history in state.json keeps every restated body and recommendation.
+    const first = i.history[0];
+    if (first?.body && first.body !== i.body) L.push(`Raised in round ${first.round} as: ${indent(first.body, '  ')}`, '');
     for (const h of i.history) {
       const text = h.note || h.reply;
       if (text) L.push(`- r${h.round} ${h.by === 'codex' && engineOf(st) === 'agy' ? 'agy' : h.by}${h.action ? ` (${h.action})` : ''}${h.status ? ` → ${h.status}` : ''}: ${indent(text, '  ')}`);

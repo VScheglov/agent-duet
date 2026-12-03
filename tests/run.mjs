@@ -534,6 +534,68 @@ await test('file review: the second round carries a unified diff of the edits', 
   assert.match(r2.out, /Decision: DONE/);
 });
 
+await test('an issue keeps the wording it was raised with when the reviewer restates it', () => {
+  const raised = issue('C1', 'open', 'high', { body: 'The parser drops the last row.', recommendation: 'Read until the end of the file.' });
+  const restated = { ...raised, body: 'The parser also drops every row after an empty line.', recommendation: 'Skip empty lines instead of stopping.' };
+  scriptCodex([
+    turn('revise', [raised]),
+    turn('revise', [restated]),
+    turn('revise', [{ ...restated, body: '', recommendation: '' }]),
+    turn('approve', [{ ...restated, status: 'resolved' }]),
+  ]);
+  fs.writeFileSync(path.join(tmp, 'restated.md'), '# Parser\n');
+  const env = { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'continue', 3: 'continue', 4: 'done' }) };
+  const start = duet(['start', '--kind', 'file', '--subject', 'restated.md'], { cwd: tmp, env });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const reply = (note) => duet(['reply', '--session', sid, '--responses', '-'], {
+    cwd: tmp, env, input: responses('no change', [{ id: 'C1', action: 'disputed', note }]),
+  });
+  assert.deepEqual(state(sid).issues.C1.history[0].body, raised.body, 'the first entry carries the wording as raised');
+
+  assert.equal(reply('The last row is read.').code, 0);
+  let c1 = state(sid).issues.C1;
+  assert.equal(c1.body, restated.body, 'the ledger shows the latest wording');
+  assert.equal(c1.history[0].body, raised.body);
+  assert.equal(c1.history[0].recommendation, raised.recommendation);
+  const second = c1.history.findLast((h) => h.by === 'codex');
+  assert.deepEqual([second.round, second.body, second.recommendation], [2, restated.body, restated.recommendation]);
+
+  assert.equal(reply('Empty lines are skipped.').code, 0);
+  c1 = state(sid).issues.C1;
+  const third = c1.history.findLast((h) => h.by === 'codex');
+  assert.equal(third.round, 3);
+  assert.ok(!('body' in third) && !('recommendation' in third), 'an unchanged or empty wording is not repeated');
+  assert.equal(c1.body, restated.body);
+
+  const done = reply('See the new test.');
+  assert.equal(done.code, 0, done.err);
+  assert.match(done.out, /Decision: DONE/);
+  const report = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
+  assert.ok(report.includes(restated.body));
+  assert.ok(report.includes(`Raised in round 1 as: ${raised.body}`), report);
+
+  // An issue raised by an older runner has no saved wording: the one about to be replaced is kept.
+  scriptCodex([turn('revise', [raised]), turn('approve', [{ ...restated, status: 'resolved' }])]);
+  const old = duet(['start', '--kind', 'file', '--subject', 'restated.md'], { cwd: tmp, env: { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'done' }) } });
+  assert.equal(old.code, 0, old.err);
+  const oldSid = sessionId(old.out);
+  const legacy = state(oldSid);
+  delete legacy.issues.C1.history[0].body;
+  delete legacy.issues.C1.history[0].recommendation;
+  fs.writeFileSync(path.join(home, oldSid, 'state.json'), JSON.stringify(legacy));
+  const next = duet(['reply', '--session', oldSid, '--responses', '-'], {
+    cwd: tmp, env: { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'done' }) },
+    input: responses('fixed', [{ id: 'C1', action: 'fixed', note: 'done' }]),
+  });
+  assert.equal(next.code, 0, next.err);
+  const kept = state(oldSid).issues.C1;
+  assert.equal(kept.body, restated.body);
+  assert.equal(kept.history[0].body, raised.body);
+  assert.equal(kept.history[0].recommendation, raised.recommendation);
+  assert.ok(fs.readFileSync(path.join(home, oldSid, 'report.md'), 'utf8').includes(`Raised in round 1 as: ${raised.body}`));
+});
+
 await test('plan on stdin; the round limit overrides the policy', () => {
   scriptCodex([turn('revise', [issue('C1', 'open')])]);
   const r = duet(['start', '--kind', 'plan', '--subject', '-', '--max-rounds', '1'], {
