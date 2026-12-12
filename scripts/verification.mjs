@@ -72,10 +72,17 @@ function hidesExit(words, inlineInput) {
     if (!name) return true;
     if (['env', 'command', 'builtin', 'time', 'nohup'].includes(name)) {
       // GNU env accepts options after NAME=value too (env A=1 -S '…'): look past the assignments.
-      while (i < words.length && ASSIGNMENT.test(literalWord(words[i]) ?? '')) i++;
-      const option = literalWord(words[i]);
-      if (option === '--') i++;
-      else if (option?.startsWith('-')) return true;
+      while (i < words.length) {
+        const option = literalWord(words[i]);
+        if (ASSIGNMENT.test(option) || (name === 'env' && ASSIGNMENT.test(words[i]))) { i++; continue; }
+        if (option === '--') { i++; break; }
+        if (!option?.startsWith('-')) break;
+        // Only skip environment changes. In particular, -S can supply a whole new command.
+        if (name !== 'env') return true;
+        if (option === '-i' || option === '--ignore-environment' || /^--unset=[A-Za-z_]\w*$/.test(option)) i++;
+        else if (option === '-u' && /^[A-Za-z_]\w*$/.test(literalWord(words[i + 1]) ?? '')) i += 2;
+        else return true;
+      }
       continue;
     }
     if (['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish'].includes(name)) {

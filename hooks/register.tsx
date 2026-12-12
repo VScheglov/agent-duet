@@ -91,7 +91,8 @@ const issueChoices = (issue: any) => outcomePair('codex', issue?.choices?.codex?
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
 const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
 
-const confirmedFailure = (check: DuetVerification['checks'][number]) =>
+type VerificationCheck = DuetVerification['checks'][number]
+const confirmedFailure = (check: VerificationCheck) =>
   check.outcome === 'failed' && check.confirmation === 'confirmed'
 
 // As in verificationSummary, a confirmed pass clears earlier failures of the same
@@ -123,31 +124,18 @@ const CHECK_COMMAND_MAX = 100
 const checkCommand = (command: string) =>
   (/\n/.test(command.trim()) || oneLine(command).length > CHECK_COMMAND_MAX ? describeCommand(command) : oneLine(command))
 
-// Why the last Codex turn was only partly verified. A check that failed or that the log does not back draws
-// attention; how much was confirmed, what was skipped and what Codex did not check is a plain note, since the
-// review ended well all the same. A failure the same command's later run put right is history, not a problem.
-function verificationDetails(view: DuetView) {
+// Coverage stays separate from alerts. A confirmed failure counts as a run the log backs, too.
+function verificationNotes(view: DuetView) {
   const receipt = view.verification
-  if (!receipt) return []
-  const checks = receipt.checks
-  const describe = (check: DuetVerification['checks'][number], status: keyof typeof locale.verificationChecks) => {
-    const exit = check.event?.exit_code ?? check.events?.find((e) => e.exit_code != null && e.exit_code !== 0)?.exit_code
-    return `${locale.verificationChecks[status]}: ${checkCommand(check.command)}${exit != null ? ` (exit ${exit})` : ''}${check.note ? ` — ${oneLine(check.note)}` : ''}`
-  }
-  const problems = checks.flatMap((check) => {
-    if (check.outcome === 'skipped') return []
-    if (check.confirmation === 'contradicted' || check.confirmation === 'unconfirmed') return [describe(check, check.confirmation)]
-    return check.outcome === 'failed' ? [describe(check, 'failed')] : []
-  })
-  if (receipt.label === 'executed' || receipt.label === 'unknown') {
-    return problems.length ? [{ text: problems.join('; '), isProblem: true }] : []
-  }
-  const note = [
-    checks.length ? locale.verificationConfirmed(checks.filter((c) => c.outcome === 'passed' && c.confirmation === 'confirmed').length, checks.length) : '',
-    ...checks.filter((c) => c.outcome === 'skipped').map((c) => describe(c, 'skipped')),
-    receipt.gaps.length ? locale.verificationGaps(receipt.gaps.map(oneLine).join('; '), engineName(view)) : '',
+  if (!receipt || view.runningRound || receipt.label === 'executed' || receipt.label === 'unknown') return []
+  const { checks, gaps } = receipt
+  const coverage = [
+    checks.length ? locale.verificationConfirmed(checks.filter((c) => c.confirmation === 'confirmed').length, checks.length) : '',
+    gaps.length ? locale.verificationGaps(gaps.map(oneLine).join('; '), engineName(view)) : '',
   ].filter(Boolean).join(' · ')
-  return [{ text: problems.join('; '), isProblem: true }, { text: note, isProblem: false }].filter((line) => line.text)
+  const skipped = checks.filter((c) => c.outcome === 'skipped').map((c) =>
+    `${locale.verificationChecks.skipped}: ${checkCommand(c.command)}${c.note ? ` — ${oneLine(c.note)}` : ''}`)
+  return [coverage, ...skipped].filter(Boolean)
 }
 
 function clock(ms: number) {
@@ -229,13 +217,18 @@ function statusMark(issue: DuetIssue) {
 // A raw shell command from Codex's event stream, as a short human line.
 function describeCommand(raw: string) {
   const cmd = raw.replace(/^\/bin\/(?:zsh|bash|sh) -lc /, '').replace(/^(['"])([\s\S]*)\1$/, '$2').trim()
+  // Ignore interpreter flags only for naming inline code and modules. Python's -X and -W
+  // take an argument, attached or separate, which can itself contain spaces.
+  const invocation = cmd.replace(
+    /(\b(?:python3?|node|ruby|perl))(?:[ \t]+-(?:[bBdEiIOPqRsSuvwx]+|[XW][ \t]*(?:"[^"]*"|'[^']*'|[^\s'";&|<>]+)|-[\w-]+))+(?=[ \t]+-[cem]\s)/g, '$1')
   // a script it runs says more than the log it reads after: `bash scripts/test.sh > log; tail -2 log`
-  const script = /(?:^|[\s;&|(])(?:\S*\/)?(?:bash|sh|zsh|python3?|node)\s+(?!-)([^\s;&|<>]+\.(?:sh|py|mjs|cjs|js|ts))(?=$|[\s;&|)])/.exec(cmd)
-  if (script) return locale.runsScript(tail(script[1]))
+  const script = /(?:^|[\s;&|(])(?:\S*\/)?(?:bash|sh|zsh|python3?|node)\s+(?!-)([^\s;&|<>]+\.(?:sh|py|mjs|cjs|js|ts))(?=$|[\s;&|)])/.exec(invocation)
   // code fed on stdin or in an argument says nothing in its first line: `python3 - <<'PY' import json…`
-  const inline = /(?:^|[\s;&|(])(?:\S*\/)?(python3?|node|ruby|perl)\s+(?:-\s*<<|-c\s|-e\s|--eval\b|--input-type\b)/.exec(cmd)
-  if (inline) return locale.runsInline(inline[1].startsWith('python') ? 'Python' : inline[1][0].toUpperCase() + inline[1].slice(1))
-  const suite = /(?:\bpython3?\s+-m\s+(?:unittest|pytest)|\bpytest|\bgo\s+test|\bcargo\s+test|\b(?:npm|pnpm|yarn|bun)(?:\s+run)?\s+test|\bnode\s+--test|\bvitest|\bjest)\b(?:\s+(?!-|\d*[<>])([^\s;&|<>]+))?/.exec(cmd)
+  const inline = /(?:^|[\s;&|(])(?:\S*\/)?(python3?|node|ruby|perl)\s+(?:-\s*<<|-c\s|-e\s|--eval\b|--input-type\b)/.exec(invocation)
+  if (script?.[1] && (!inline || script.index < inline.index)) return locale.runsScript(tail(script[1]))
+  const interpreter = inline?.[1]
+  if (interpreter) return locale.runsInline(interpreter.startsWith('python') ? 'Python' : interpreter.charAt(0).toUpperCase() + interpreter.slice(1))
+  const suite = /(?:\bpython3?\s+-m\s+(?:unittest|pytest)(?:\s+-(?:[vq]+|-verbose|-quiet))*|\bpytest|\bgo\s+test|\bcargo\s+test|\b(?:npm|pnpm|yarn|bun)(?:\s+run)?\s+test|\bnode\s+--test|\bvitest|\bjest)\b(?:\s+(?!-|\d*[<>])([^\s;&|<>]+))?/.exec(invocation)
   if (suite) return locale.runsTests(suite[1] ? tail(suite[1]) : '')
   const lines = /sed -n '?(\d+),(\d+)p/.exec(cmd)
   // the file comes after the options (`tail -2`, `head -n 40`); a head or tail on a pipe reads no file
@@ -1255,6 +1248,14 @@ async function holdReason($: EngineInterface, e: StopFacts) {
 type PaneKit = Pick<ElementTable, 'Box' | 'Button' | 'Markdown' | 'Text'> & Partial<Pick<ElementTable, 'Progress'>>
 type ToggleFold = (key: string, fallback?: boolean) => () => void
 
+async function paneFolds($: EngineInterface) {
+  const expanded = (await read($, expandedAtom)) ?? {}
+  const toggle: ToggleFold = (key, fallback = false) => () => {
+    void update($, expandedAtom, (all) => ({ ...all, [key]: !(all?.[key] ?? fallback) }))
+  }
+  return { expanded, toggle }
+}
+
 function chip({ Text }: PaneKit, text: string, color: ThemeKey, key?: string) {
   return <Text key={key} size="caption" weight="semibold" backgroundColor={color} color="inverseText" maxLines={1}>{` ${text} `}</Text>
 }
@@ -1265,6 +1266,74 @@ function card({ Box }: PaneKit, key: string, borderColor: ThemeKey, content: Ren
       {content}
     </Box>
   )
+}
+
+type CheckStatus = keyof Locale['checkCounts']
+const CHECK_PREVIEW = 3
+
+// Use only the basic layout props here so the same rows work in the plain fallback.
+function checkRow({ Box, Text }: PaneKit, key: string, check: VerificationCheck, status?: CheckStatus) {
+  const note = oneLine(check.note)
+  const command = checkCommand(check.command)
+  // Older receipts kept one event per segment. A zero is conclusive only if every exit is known.
+  const { events } = check
+  const exit = check.event?.exit_code ?? events?.find((e) => e.exit_code != null && e.exit_code !== 0)?.exit_code
+    ?? (events?.length && events.every((e) => e.exit_code === 0) ? 0 : null)
+  const description = [status && locale.verificationChecks[status], note && command].filter(Boolean).join(': ')
+  const detail = [description, exit != null && `(exit ${exit})`].filter(Boolean).join(' ')
+  return (
+    <Box key={key} flexDirection="column">
+      <Text wrap="wrap">{note || command}</Text>
+      {detail ? <Text dimColor wrap="wrap">{detail}</Text> : null}
+    </Box>
+  )
+}
+
+function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold) {
+  const { Box, Button, Text } = kit
+  const alerts = view.readOnlyViolations.map((violation, n) => (
+    <Text key={`read-only-${n}`} color="warning" wrap="wrap">
+      {locale.readOnlyViolation(violation.path, locale.readOnlyChanges[violation.change], engineName(view))}
+    </Text>
+  ))
+  // A reviewer can reproduce a defect with a failing check. Only trust that explanation
+  // during the review and when the command log agrees with the reported failure.
+  const reviewing = view.phase !== 'done' && ['plan', 'code', 'file'].includes(view.kind)
+  const warnings: { check: VerificationCheck; status: CheckStatus }[] = []
+  const probes: VerificationCheck[] = []
+  for (const check of view.verification?.checks ?? []) {
+    if (check.outcome === 'skipped') continue
+    if (check.confirmation === 'contradicted' || check.confirmation === 'unconfirmed') {
+      warnings.push({ check, status: check.confirmation })
+    } else if (confirmedFailure(check)) {
+      if (reviewing) probes.push(check)
+      else warnings.push({ check, status: 'failed' })
+    }
+  }
+  if (warnings.length) {
+    const key = `${view.id}:checks`
+    const shown = !!expanded[key]
+    const summary = (['unconfirmed', 'contradicted', 'failed'] as const).map((status) => {
+      const count = warnings.filter((row) => row.status === status).length
+      return count ? locale.checkCounts[status](count) : ''
+    }).filter(Boolean).join(' · ')
+    alerts.push(
+      <Text key="verification-summary" color="warning" wrap="wrap">{summary}</Text>,
+      ...(shown ? warnings : warnings.slice(0, CHECK_PREVIEW)).map(({ check, status }, n) => checkRow(kit, `check-${n}`, check, status)),
+    )
+    if (warnings.length > CHECK_PREVIEW) alerts.push(
+      <Button key="fold-checks" label={locale.moreChecks(shown, warnings.length - CHECK_PREVIEW)} plain onPress={toggle(key)} />,
+    )
+  }
+  const key = `${view.id}:probes`
+  const shown = !!expanded[key]
+  const evidence = probes.length ? (
+    <Box key="probes" flexDirection="column">
+      <Button key="fold-probes" label={locale.reviewerProbes(shown, engineName(view), probes.length)} plain onPress={toggle(key)} />
+      {shown ? probes.map((check, n) => checkRow(kit, `probe-${n}`, check)) : null}
+    </Box>
+  ) : null
+  return { alerts, evidence }
 }
 
 function settingsBlock($: EngineInterface, kit: PaneKit, prefs: DuetPrefs, expanded: boolean, toggle: ToggleFold) {
@@ -2019,11 +2088,8 @@ export const register: Register = (on, options) => {
     }
 
     const prefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
-    const expanded = (await read($, expandedAtom)) ?? {}
+    const { expanded, toggle } = await paneFolds($)
     const diag: DuetDiag = (await read($, diagAtom)) ?? { root: '', error: '' }
-    const toggle: ToggleFold = (key, fallback = false) => () => {
-      void update($, expandedAtom, (all) => ({ ...all, [key]: !(all?.[key] ?? fallback) }))
-    }
     const settings = settingsBlock($, kit, prefs, !!expanded.settings, toggle)
     const tasks = list.length > 1 || (list.length && !view) ? (
       <Box flexDirection="column">
@@ -2057,16 +2123,7 @@ export const register: Register = (on, options) => {
 
     const escalation = escalationFor(view, escalations)
     const header = paneHeader($, kit, view, escalation)
-    const checks = verificationDetails(view)
-    const alerts = [
-      ...view.readOnlyViolations.map((violation, n) => (
-        <Text key={`read-only-${n}`} color="warning" wrap="wrap">
-          {locale.readOnlyViolation(violation.path, locale.readOnlyChanges[violation.change], engineName(view))}
-        </Text>
-      )),
-      ...checks.flatMap(({ text, isProblem }, n) => isProblem
-        ? [<Text key={`verification-${n}`} color="warning" wrap="wrap">{text}</Text>] : []),
-    ]
+    const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
     let headline: RenderChildren = header
     if (view.phase === 'escalated') {
       headline = [header,
@@ -2096,9 +2153,9 @@ export const register: Register = (on, options) => {
         {diag.error ? <Text color="error" wrap="wrap">{locale.readErrorStale(diag.error)}</Text> : null}
         {view.phase === 'done' && view.verification
           ? <Text size="caption" dimColor wrap="wrap">{locale.verificationStatus(locale.verificationLabels[view.verification.label])}</Text> : null}
-        {view.runningRound ? null : checks.map(({ text, isProblem }, n) => isProblem
-          ? null : <Text key={`verification-${n}`} size="caption" dimColor wrap="wrap">{text}</Text>)}
+        {verificationNotes(view).map((text, n) => <Text key={`verification-${n}`} size="caption" dimColor wrap="wrap">{text}</Text>)}
         {view.runningRound && !view.isProcessGone ? nowBlock(kit, view) : null}
+        {evidence}
         {issuesBlock(kit, view, expanded, toggle)}
         {await detailsBlock($, kit, view, expanded, toggle, diag.root)}
         {settings}
@@ -2115,17 +2172,25 @@ export const register: Register = (on, options) => {
     const label = view.phase === 'done' && status.tone === 'warning'
       ? <Text color="warning">{status.text}</Text> : <Text>{status.text}</Text>
     if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{label}</Box>
+    const { expanded, toggle } = await paneFolds($)
+    const { alerts, evidence } = view.verification ? verificationBlocks(kit, view, expanded, toggle) : { alerts: [], evidence: null }
     const requestIssues = isRequestDecision(view) && view.phase === 'escalated' ? view.issues.filter((issue) => issue.status === 'open') : []
     return (
       <Box flexDirection="column">
         <Text>{paneTitle(view)}</Text>
         {label}
         {view.phase === 'escalated' ? decisionBlock($, kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80, escalation, true) : null}
+        {view.failure || view.isProcessGone ? <Text>{view.failure || locale.phaseGone}</Text> : null}
+        {alerts.length ? <Box key="needs-a-look" flexDirection="column">
+          <Text>{locale.needsALook}</Text>
+          {alerts}
+        </Box> : null}
+        {verificationNotes(view).map((text, n) => <Text key={`verification-${n}`} dimColor wrap="wrap">{text}</Text>)}
+        {evidence}
         {requestIssues.length ? <Box flexDirection="column">
           <Text>{locale.issuesHeading}</Text>
           {requestIssues.map((issue) => <Text key={`issue-${issue.id}`}>{`${issue.id} · ${issue.title}`}</Text>)}
         </Box> : null}
-        {view.failure || view.isProcessGone ? <Text>{view.failure || locale.phaseGone}</Text> : null}
       </Box>
     )
   })

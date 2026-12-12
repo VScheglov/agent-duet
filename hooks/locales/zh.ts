@@ -12,6 +12,14 @@ export const zh: Locale = {
   verificationStatus: (label: string) => `验证：${label}`,
   doneWithFailures: (build: boolean, n: number) => `${build ? '开发' : '审查'}完成 · ${n} 项检查失败`,
   verificationChecks: { skipped: '已跳过', failed: '失败', unconfirmed: '未确认', contradicted: '与事件矛盾' },
+  checkCounts: {
+    unconfirmed: (n: number) => `命令日志未能确认 ${n} 项检查`,
+    contradicted: (n: number) => `${n} 项检查的报告结果与命令日志矛盾`,
+    failed: (n: number) => `${n} 项检查失败`,
+  },
+  moreChecks: (shown: boolean, n: number) => shown ? '收起' : `再显示 ${n} 项`,
+  reviewerProbes: (shown: boolean, engine: string, n: number) =>
+    `${shown ? '▾' : '▸'} ${engine} 用 ${n} 项检查复现了问题`,
   verificationConfirmed: (confirmed: number, total: number) => `已确认 ${confirmed}/${total}`,
   verificationGaps: (gaps: string, engine = 'Codex') => `${engine} 未检查：${gaps}`,
   phase: {

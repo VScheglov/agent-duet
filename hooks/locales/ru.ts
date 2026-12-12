@@ -18,6 +18,14 @@ export const ru: Locale = {
   verificationStatus: (label: string) => `проверка: ${label}`,
   doneWithFailures: (build: boolean, n: number) => `${build ? 'Сборка окончена' : 'Ревью окончено'} · ${plural(n, 'упала', 'упали', 'упало')} ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   verificationChecks: { skipped: 'пропущено', failed: 'упало', unconfirmed: 'не подтверждено', contradicted: 'противоречит событиям' },
+  checkCounts: {
+    unconfirmed: (n: number) => `Журнал команд не подтверждает ${n} ${plural(n, 'проверку', 'проверки', 'проверок')}`,
+    contradicted: (n: number) => `Журнал команд опровергает ${n} ${plural(n, 'заявленный результат', 'заявленных результата', 'заявленных результатов')}`,
+    failed: (n: number) => `${plural(n, 'Упала', 'Упали', 'Упало')} ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
+  },
+  moreChecks: (shown: boolean, n: number) => shown ? 'Свернуть' : `Ещё ${n}`,
+  reviewerProbes: (shown: boolean, engine: string, n: number) =>
+    `${shown ? '▾' : '▸'} ${engine} воспроизвёл ${n === 1 ? 'проблему' : 'проблемы'}: ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   verificationConfirmed: (confirmed: number, total: number) => `Подтверждено ${confirmed} из ${total}`,
   verificationGaps: (gaps: string, engine = 'Codex') => `${engine} не проверял: ${gaps}`,
   phase: {

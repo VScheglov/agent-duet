@@ -13,6 +13,14 @@ export const en = {
   verificationStatus: (label: string) => `verification: ${label}`,
   doneWithFailures: (build: boolean, n: number) => `${build ? 'Build' : 'Review'} complete · ${n} ${plural(n, 'check', 'checks')} failed`,
   verificationChecks: { skipped: 'skipped', failed: 'failed', unconfirmed: 'unconfirmed', contradicted: 'contradicted' },
+  checkCounts: {
+    unconfirmed: (n: number) => `The command log does not confirm ${n} ${plural(n, 'check', 'checks')}`,
+    contradicted: (n: number) => `The command log contradicts ${n} reported ${plural(n, 'result', 'results')}`,
+    failed: (n: number) => `${n} ${plural(n, 'check', 'checks')} failed`,
+  },
+  moreChecks: (shown: boolean, n: number) => shown ? 'Show fewer' : `Show ${n} more`,
+  reviewerProbes: (shown: boolean, engine: string, n: number) =>
+    `${shown ? '▾' : '▸'} ${engine} reproduced ${plural(n, 'a bug', 'bugs')} in ${n} ${plural(n, 'check', 'checks')}`,
   verificationConfirmed: (confirmed: number, total: number) => `Confirmed ${confirmed} of ${total}`,
   verificationGaps: (gaps: string, engine = 'Codex') => `${engine} did not check: ${gaps}`,
   phase: {

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
+import { reviewReceipt } from './verification.mjs';
 import { layout as captureLayout } from '../assets/capture/pane.mjs';
 
 // Check every tree this suite draws, including the band, footer and open folds.
@@ -973,6 +974,8 @@ await test('commands read as what they do: the script it runs, the file after th
     "/bin/zsh -lc 'python3 -m unittest tests.test_importer_parse_rows'",
     "/bin/zsh -lc 'npm test 2>&1 | tail -5'",
     "/bin/zsh -lc 'node -e \"console.log(1)\"'",
+    "node --no-warnings -e 'console.log(2)'",
+    "python3 -B -S -c 'example = \"run python other.py\"\nprint(example)'",
   ];
   stream(failed, more.flatMap((command, n) => ran(`m${n}`, command)), 0);
   await E.tick();
@@ -981,6 +984,8 @@ await test('commands read as what they do: the script it runs, the file after th
     'запускает тесты tests.test_importer_parse_rows',
     'запускает тесты',
     'запускает скрипт Node',
+    'запускает скрипт Node',
+    'запускает скрипт Python',
   ]);
 });
 
@@ -1711,9 +1716,13 @@ await test('the failure card explains retry and Dismiss; check problems and read
   const pane = await engine.render('Pane');
   const warning = byKey(pane, 'needs-a-look');
   assert.equal(warning?.props.borderColor, 'warning');
-  for (const text of ['unexpected.js', 'failed: build', 'unconfirmed: unit', 'contradicted: smoke']) {
-    assert.ok(paneText(warning).includes(text), text);
-  }
+  assert.match(paneText(warning), /unexpected.js/);
+  assert.equal(paneText(byKey(warning, 'verification-summary')),
+    'The command log does not confirm 1 check · The command log contradicts 1 reported result · 1 check failed');
+  assert.deepEqual(lines(byKey(warning, 'check-0')), ['build', 'failed']);
+  assert.deepEqual(lines(byKey(warning, 'check-1')), ['unit', 'unconfirmed']);
+  assert.deepEqual(lines(byKey(warning, 'check-2')), ['smoke', 'contradicted']);
+  assert.equal(byKey(warning, 'fold-checks'), undefined);
   const note = nodes(pane).find((n) => n.type === 'Text' && paneText(n).includes('Browser coverage'));
   assert.ok(note?.props.dimColor || ['subtle', 'inactive'].includes(note?.props.color));
 });
@@ -2659,13 +2668,36 @@ await test('build scoreboard separates owner rulings from reviewer concessions',
 await test('executed verification keeps an outstanding compound failure visible during the next turn', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
   write({ phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000) }, rounds: [{
-    n: 1, verification: { label: 'executed', gaps: [], checks: [{
-      command: 'make unit && make smoke', outcome: 'failed', confirmation: 'confirmed',
-      events: [{ exit_code: 0 }, { exit_code: 23 }],
-    }] },
+    n: 1, verification: { label: 'executed', gaps: [], checks: [
+      { command: 'make unit && make smoke', outcome: 'failed', confirmation: 'confirmed',
+        events: [{ exit_code: 0 }, { exit_code: 23 }] },
+      { command: 'make lint', outcome: 'failed', confirmation: 'confirmed', note: '' },
+    ] },
   }] });
   await engine.tick();
-  assert.ok(lines(await engine.render('Pane')).includes('failed: make unit && make smoke (exit 23)'));
+  const pane = await engine.render('Pane');
+  assert.equal(byKey(pane, 'needs-a-look'), undefined);
+  await engine.press(pane, 'fold-probes');
+  const opened = await engine.render('Pane');
+  assert.deepEqual(lines(byKey(opened, 'probe-0')), ['make unit && make smoke', '(exit 23)']);
+  assert.deepEqual(lines(byKey(opened, 'probe-1')), ['make lint']);
+});
+
+await test('legacy compound claims distinguish an all-zero run from an unknown exit', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const checks = [
+    { command: 'verify && lint', outcome: 'failed', confirmation: 'contradicted', note: 'Reported a failure',
+      events: [{ exit_code: 0 }, { exit_code: 0 }] },
+    { command: 'verify && test', outcome: 'failed', confirmation: 'unconfirmed', note: '',
+      events: [{ exit_code: 0 }, { exit_code: null }] },
+  ];
+  write({ rounds: [{ n: 1, verification: { label: 'static-analysis-only', checks, gaps: [] } }] });
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  const warning = byKey(pane, 'needs-a-look');
+  assert.deepEqual(lines(byKey(warning, 'check-0')), ['Reported a failure', 'contradicted: verify && lint (exit 0)']);
+  assert.deepEqual(lines(byKey(warning, 'check-1')), ['verify && test', 'unconfirmed']);
+  assert.equal(byKey(pane, 'probes'), undefined);
 });
 
 await test('Stop recognizes fullwidth questions and closing Markdown, quotes and brackets', async () => {
@@ -2983,6 +3015,149 @@ for (const [language, missing, other, partial] of [
   });
 }
 
+const receipt = await reviewReceipt(tmp);
+const legacyReceipt = { ...receipt, checks: receipt.checks.map((c) =>
+  c.command.startsWith('env -i ') ? { ...c, confirmation: 'unconfirmed' } : c) };
+const verificationRound = (verification) => ({ rounds: [{ n: 1, verdict: 'revise', verification }] });
+
+await test('interpreter flags do not expose source or hide the test suite in a check', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const python = 'env -i -u PYTHONPATH --unset=PYTHONHOME /opt/homebrew/bin/python3 -B -S';
+  const commands = [
+    `${python} -m unittest -v tests.test_yt_task`,
+    `${python} -u -I -X dev -W "ignore:old format" -c 'from tests.test_yt_task import *\nassert validate()'`,
+    `${python} -Xdev -Werror -m unittest -v tests.test_yt_task`,
+  ];
+  assert.ok(commands.every((command) => command.length > 100));
+  const checks = commands.map((command) => ({ command, outcome: 'passed', confirmation: 'unconfirmed', note: '' }));
+  write(verificationRound({ label: 'static-analysis-only', checks, gaps: [] }));
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  assert.deepEqual(lines(byKey(pane, 'check-0')), ['runs tests tests.test_yt_task', 'unconfirmed']);
+  assert.deepEqual(lines(byKey(pane, 'check-1')), ['runs a Python script', 'unconfirmed']);
+  assert.deepEqual(lines(byKey(pane, 'check-2')), ['runs tests tests.test_yt_task', 'unconfirmed']);
+});
+
+for (const [language, summary, more, probes, coverage] of [
+  ['en', 'The command log does not confirm 18 checks', 'Show 15 more', 'Codex reproduced bugs in 12 checks', 'Confirmed 19 of 21'],
+  ['ru', 'Журнал команд не подтверждает 18 проверок', 'Ещё 15', 'Codex воспроизвёл проблемы: 12 проверок', 'Подтверждено 19 из 21'],
+  ['zh', '命令日志未能确认 18 项检查', '再显示 15 项', 'Codex 用 12 项检查复现了问题', '已确认 19/21'],
+]) {
+  for (const surface of ['terminal', 'desktop', 'mobile']) {
+    await test(`stored and current review receipts fold into separate rows at 44 columns (${language}, ${surface})`, async () => {
+      const { engine, write } = await languageEngine({ language });
+      const draw = () => engine.render('Pane', { surface, bodyColumns: 44 });
+      const rows = (tree, prefix) => nodes(tree).filter((n) => n.props.key?.startsWith(prefix));
+      const checkRows = (tree, prefix, expected) => {
+        const shown = rows(tree, prefix);
+        assert.equal(shown.length, expected.length);
+        shown.forEach((row, i) => {
+          const [lead, detail] = row.children;
+          assert.equal(row.props.flexDirection, 'column');
+          assert.equal(paneText(lead), expected[i].note);
+          assert.equal(lead.props.color, undefined);
+          assert.ok(!lead.props.dimColor);
+          assert.equal(lead.props.wrap, 'wrap');
+          assert.equal(detail.props.wrap, 'wrap');
+          assert.equal(detail.props.dimColor, true);
+          assert.ok(paneText(detail).endsWith(`(exit ${expected[i].event.exit_code})`));
+          assert.doesNotMatch(paneText(detail), /\n|Probe \d+\./);
+        });
+      };
+      write(verificationRound(legacyReceipt));
+      await engine.tick();
+      const unconfirmed = legacyReceipt.checks.filter((c) => c.confirmation === 'unconfirmed');
+      const pane = await draw();
+      const warning = byKey(pane, 'needs-a-look');
+      assert.equal(paneText(byKey(warning, 'verification-summary')), summary);
+      assert.equal(byKey(warning, 'fold-checks').props.label, more);
+      assert.equal(byKey(pane, 'probes'), undefined);
+      checkRows(warning, 'check-', unconfirmed.slice(0, 3));
+      assert.ok(paneText(byKey(warning, 'check-0')).includes(unconfirmed[0].command));
+      await engine.press(pane, 'fold-checks');
+      const opened = await draw();
+      checkRows(byKey(opened, 'needs-a-look'), 'check-', unconfirmed);
+      await engine.press(opened, 'fold-checks');
+      checkRows(await draw(), 'check-', unconfirmed.slice(0, 3));
+
+      write(verificationRound(receipt));
+      await engine.tick();
+      const current = await draw();
+      assert.equal(byKey(current, 'needs-a-look'), undefined);
+      assert.ok(lines(current).includes(coverage));
+      assert.equal(lines(current).filter((line) => /make integration|make e2e/.test(line)).length, 2);
+      assert.deepEqual(lines(byKey(current, 'probes')), [`[▸ ${probes}]`]);
+      assert.ok(cells(lines(byKey(current, 'probes'))[0]) <= 44);
+      await engine.press(current, 'fold-probes');
+      const evidence = byKey(await draw(), 'probes');
+      checkRows(evidence, 'probe-', receipt.checks.filter((c) => c.outcome === 'failed'));
+      assert.ok(nodes(evidence).every((n) => !Object.values(n.props).includes('warning')));
+      await engine.press(evidence, 'fold-probes');
+      assert.deepEqual(lines(byKey(await draw(), 'probes')), [`[▸ ${probes}]`]);
+    });
+
+    await test(`the plain pane warns about conflicts and build failures (${language}, ${surface})`, async () => {
+      const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich: 'validation' });
+      const failure = receipt.checks.find((c) => c.outcome === 'failed');
+      const conflict = { ...failure, outcome: 'passed', confirmation: 'contradicted', note: 'Claimed success.' };
+      for (const [state, check] of [[{}, conflict], [{ ...buildOf('checks'), phase: 'awaiting-review' }, failure]]) {
+        write({ ...state, ...verificationRound({ ...receipt, checks: [receipt.checks[0], check] }) });
+        await engine.tick();
+        const pane = await engine.render('Pane', { surface, bodyColumns: 44 });
+        const warning = byKey(pane, 'needs-a-look');
+        assert.equal(byKey(pane, 'probes'), undefined);
+        assert.equal(byKey(warning, 'verification-summary').props.color, 'warning');
+        const [lead, detail] = lines(byKey(warning, 'check-0'));
+        assert.equal(lead, check.note);
+        assert.ok(detail.endsWith('(exit 1)'));
+      }
+    });
+  }
+}
+
+for (const rejectRich of [false, true, 'validation']) {
+  await test(`warnings and reviewer evidence fold independently in escalation and failure (rejectRich: ${rejectRich})`, async () => {
+    const { engine, write, sid } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    const draw = () => engine.render('Pane', { bodyColumns: 44 });
+    const failure = receipt.checks.find((c) => c.outcome === 'failed');
+    const conflict = { ...failure, outcome: 'passed', confirmation: 'contradicted', note: 'Claimed success.' };
+    const mixed = { ...receipt, checks: [conflict, ...legacyReceipt.checks.slice(1, 4), ...receipt.checks.slice(8)] };
+    const state = { engine: 'agy', ...verificationRound(mixed), readOnlyViolations: [{ path: 'unexpected.js', change: 'added' }] };
+    write({ ...state, kind: 'file', subject: { paths: ['a.js'] }, ...escalation('C1') });
+    await engine.tick();
+    const pane = await draw();
+    assert.ok(byKey(pane, 'pick-claude-C1'));
+    assert.match(paneText(pane), /unexpected.js/);
+    assert.match(paneText(byKey(pane, 'verification-summary')), /3 checks · The command log contradicts 1 reported result$/);
+    assert.deepEqual(lines(byKey(pane, 'check-0')), ['Claimed success.', 'contradicted: runs a Python script (exit 1)']);
+    assert.equal(byKey(pane, 'check-3'), undefined);
+    await engine.press(pane, 'fold-checks');
+    const more = await draw();
+    assert.ok(byKey(more, 'check-3'));
+    assert.deepEqual(lines(byKey(more, 'probes')), ['[▸ agy reproduced bugs in 11 checks]']);
+    await engine.press(more, 'fold-probes');
+    assert.deepEqual(lines(byKey(await draw(), 'probe-0')), ['Probe 6.', 'runs a Python script (exit 1)']);
+    assert.equal(engine.atoms.get('agent-duet:expanded')[`${sid}:checks`], true);
+    assert.equal(engine.atoms.get('agent-duet:expanded')[`${sid}:probes`], true);
+    write({ ...state, kind: 'plan', subject: { path: 'plan.md' }, phase: 'codex-failed', pending: { round: 2, error: 'Connection lost' } });
+    await engine.tick();
+    const failed = await draw();
+    assert.match(paneText(failed), /Connection lost/);
+    assert.ok(byKey(byKey(failed, rejectRich ? 'needs-a-look' : 'failure'), 'check-3'));
+    assert.ok(byKey(failed, 'probe-10'));
+    await engine.press(failed, 'fold-checks');
+    const folded = await draw();
+    assert.equal(byKey(folded, 'check-3'), undefined);
+    assert.ok(byKey(folded, 'probe-10'));
+    write({ ...buildOf('checks'), phase: 'awaiting-review', ...verificationRound(receipt) });
+    await engine.tick();
+    const build = await draw();
+    assert.equal(byKey(build, 'probes'), undefined);
+    assert.equal(paneText(byKey(build, 'verification-summary')), '12 checks failed');
+    assert.deepEqual(lines(byKey(byKey(build, 'needs-a-look'), 'check-0')), ['Probe 5.', 'failed: runs a Python script (exit 1)']);
+  });
+}
+
 for (const [language, done, labels, skipped, failed, gaps] of [
   ['en', '✅ done · verification: ', ['executed', 'partial', 'static-analysis-only', 'unknown'], 'skipped', 'failed', 'Codex did not check: '],
   ['ru', '✅ готово · проверка: ', ['выполнена', 'частичная', 'только статический анализ', 'неизвестно'], 'пропущено', 'упало', 'Codex не проверял: '],
@@ -3043,7 +3218,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
             if (hasFailure) assert.doesNotMatch(paneText(text), /✅|✓/);
           }
           if (hasFailure) {
-            assert.ok(paneText(byKey(pane, 'needs-a-look')).includes(`${failed}: npm test (exit 1)`));
+            assert.deepEqual(lines(byKey(byKey(pane, 'needs-a-look'), 'check-0')), ['npm test', `${failed} (exit 1)`]);
             assert.match(paneText(widget), /npm test/);
             assert.doesNotMatch(paneText(widget), /✅|✓/);
           } else {
@@ -3081,7 +3256,10 @@ for (const [language, done, labels, skipped, failed, gaps] of [
       assert.ok(band[0].includes(label === 'partial' ? failedDone[language].build : done + labels[i]), band.join('\n'));
       if (label === 'partial' || label === 'static-analysis-only') {
         assert.ok(pane.some((line) => line.includes(`${skipped}: npm run integration — Missing credentials`)), pane.join('\n'));
-        if (label === 'partial') assert.ok(pane.some((line) => line.includes(`${failed}: node repro.mjs (exit 1) — Reproduced crash`)), pane.join('\n'));
+        if (label === 'partial') {
+          assert.ok(pane.includes('Reproduced crash'));
+          assert.equal(pane[pane.indexOf('Reproduced crash') + 1], `${failed}: node repro.mjs (exit 1)`);
+        }
         assert.ok(pane.some((line) => line.endsWith(`${gaps}Browser path not inspected`)), pane.join('\n'));
       }
     }
@@ -3116,8 +3294,9 @@ await test('ru: a check fed a script on a here-document is named by what it runs
     decision: { action: 'done', reason: 'Approved', issues: [] }, issues: {},
   });
   await engine.tick();
-  const pane = lines(await engine.render('Pane'));
-  assert.ok(pane.some((line) => line.startsWith('не подтверждено: запускает скрипт Python (exit 0)')), pane.join('\n'));
+  const tree = await engine.render('Pane');
+  const pane = lines(tree);
+  assert.deepEqual(lines(byKey(tree, 'check-0')), ['запускает скрипт Python', 'не подтверждено (exit 0)']);
   assert.ok(pane.some((line) => line.includes('пропущено: npm run e2e')), pane.join('\n'));
   assert.ok(!pane.some((line) => line.includes('read_text') || line.includes('--grep slow '.repeat(8))), pane.join('\n'));
 });
@@ -3153,8 +3332,8 @@ await test('ru: what Codex did not check is a plain note; only a check that fail
   // a failure nothing put right, and a claim the log does not back, do draw attention
   done([failed('node verify.mjs'), { command: 'npm test', outcome: 'passed', note: '', confirmation: 'unconfirmed' }, passed('make check')], []);
   ({ warnings, notes } = await receipt());
-  assert.deepEqual(warnings, ['упало: node verify.mjs (exit 1) — broke; не подтверждено: npm test']);
-  assert.deepEqual(notes.map((n) => n.text), ['Подтверждено 1 из 3']);
+  assert.deepEqual(warnings, ['Журнал команд не подтверждает 1 проверку · Упала 1 проверка']);
+  assert.deepEqual(notes.map((n) => n.text), ['Подтверждено 2 из 3']);
 });
 
 await test('the default option draws English with an English locale and with no locale available', async () => {

@@ -6,6 +6,27 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { confirmVerification, verificationClaims, verificationLines } from '../scripts/verification.mjs';
 
+// Exercise the pane and the matcher with the same review and harness log.
+export async function reviewReceipt(dir) {
+  const file = path.join(dir, 'review.events.jsonl');
+  const python = 'env -i /opt/homebrew/bin/python3 -B -S';
+  const checks = [
+    { command: 'git diff --exit-code HEAD', outcome: 'passed', note: 'No tracked changes.' },
+    { command: `${python} -m unittest -v tests.test_yt_task`, outcome: 'passed', note: 'Unit tests passed.' },
+    ...Array.from({ length: 17 }, (_, i) => ({
+      command: `${python} -c 'import sys\ncase = ${i}\nsys.exit(int(case >= 5))'`,
+      outcome: i < 5 ? 'passed' : 'failed', note: `Probe ${i}.`,
+    })),
+    { command: 'make integration', outcome: 'skipped', note: 'No credentials.' },
+    { command: 'make e2e', outcome: 'skipped', note: 'No browser.' },
+  ];
+  fs.writeFileSync(file, checks.filter((c) => c.outcome !== 'skipped').map(({ command, outcome }) => JSON.stringify({
+    type: 'item.completed', item: { type: 'command_execution', command: `/bin/zsh -lc "${command}"`,
+      exit_code: outcome === 'passed' ? 0 : 1, status: outcome === 'passed' ? 'completed' : 'failed' },
+  })).join('\n'));
+  return confirmVerification({ checks }, file);
+}
+
 export async function matchingTests(test, dir) {
   const file = path.join(dir, 'matching.events.jsonl');
   for (const { name, claim, events, want, selected, outcome = 'passed' } of [
@@ -66,6 +87,20 @@ export async function matchingTests(test, dir) {
     { name: 'a mixed sequence with AND proves its final test on success', claim: 'npm test', events: [['a; cd pkg && npm test', 0]], want: 'confirmed' },
     { name: 'a safe earlier segment event cannot prove a later masked attempt', claim: 'npm test', events: [['cd pkg && npm test', 0], ['npm test || true', 0]], want: 'unconfirmed' },
     { name: 'an exact OR claim cannot prove verification passed', claim: 'npm test || true', events: [['npm test || true', 0]], want: 'unconfirmed' },
+    ...[
+      'env -i A=1 cmd', 'env -u NAME cmd', 'env -i -u NAME cmd', 'env --ignore-environment --unset=NAME cmd',
+      "/usr/bin/env 'A=1' -i -u ONE B=2 --unset=TWO -u THREE -- cmd", 'command env -i env -i cmd',
+    ].map((command) => ({ name: `environment changes preserve the exit in ${command}`,
+      claim: command, events: [[command, 0]], want: 'confirmed' })),
+    { name: 'a failing command in an empty environment contradicts passed', claim: 'env -i cmd',
+      events: [['env -i cmd', 1]], want: 'contradicted', selected: 'env -i cmd' },
+    { name: 'env options stay part of the match', claim: 'env -i cmd', events: [['cmd', 0]], want: 'unconfirmed' },
+    ...[
+      "env -S 'cmd'", "env -i -S 'cmd'", "env -i A=1 -S 'cmd'", "env -u NAME --split-string 'cmd'",
+      "env --split-string='cmd'", "env -i sh -c 'npm test || true'", 'env -P /x cmd', 'env -u "$NAME" cmd',
+      'env -i --unset= cmd', 'env -u -S cmd', 'command -i cmd', 'builtin -i cmd', 'time -i cmd', 'nohup -i cmd',
+    ].map((command) => ({ name: `untrusted wrapper stays unconfirmed in ${command}`,
+      claim: command, events: [[command, 0]], want: 'unconfirmed', selected: command })),
     ...[
       "bash -c 'npm test || true'", "sh -c 'pytest; echo ok'", "eval 'npm test || true'",
       "cd pkg && sh -c 'pytest; echo ok'", "env MODE=test bash -c 'npm test || true'",
@@ -143,6 +178,12 @@ export async function matchingTests(test, dir) {
       if (selected) assert.equal(check.event.command, selected);
     });
   }
+  await test('verification matching: the review receipt confirms all 19 runs including the isolated Python probes', async () => {
+    const receipt = await reviewReceipt(dir);
+    assert.equal(receipt.label, 'partial');
+    assert.deepEqual(receipt.checks.map((c) => c.confirmation), [...Array(19).fill('confirmed'), 'skipped', 'skipped']);
+    assert.deepEqual(receipt.checks.map((c) => c.event?.exit_code), [...Array(7).fill(0), ...Array(12).fill(1), undefined, undefined]);
+  });
   // One command listed more than once: each entry answers for its own run, in the order they were listed.
   for (const { name, checks, events, want, exits, label } of [
     { name: 'a failed run and its passing rerun are both confirmed', checks: [['verify', 'failed'], ['verify', 'passed']],

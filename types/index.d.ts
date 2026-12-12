@@ -123,8 +123,8 @@ declare module 'claude-code' {
       prefs: DuetPrefs
       choices: Record<string, DuetChoice> // unscoped picks imported from older pane versions
       escalations: Record<string, DuetEscalation> // by runner session, retired on phase or round change
-      // what the person unfolded in the pane: an issue ('<session>:<issue>'), a session's closed issues
-      // ('<session>:closed'), the settings ('settings'); absent is the default
+      // Folds: '<session>:<issue>', '<session>:closed', '<session>:details', '<session>:checks'
+      // (all warning rows), '<session>:probes' (reviewer evidence) and 'settings'. Absent is the default.
       expanded: Record<string, boolean>
       diag: DuetDiag
     }

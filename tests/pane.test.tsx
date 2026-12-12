@@ -216,26 +216,32 @@ for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убр
   })
 }
 
+const loggedCheck = (command: string, exit_code: number, note = '') => ({
+  command, outcome: exit_code ? 'failed' : 'passed', confirmation: 'confirmed', note,
+  event: { command, exit_code, status: exit_code ? 'failed' : 'completed' },
+})
+
 test('executed receipt shows the outstanding failure and its exit code', { options: { language: 'en' } }, async ($, on) => {
-  const check = (command: string, ok: boolean) => ({
-    command, outcome: ok ? 'passed' : 'failed', confirmation: 'confirmed', note: '',
-    event: { command, exit_code: ok ? 0 : 7, status: ok ? 'completed' : 'failed' },
-  })
   const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'done',
     rounds: [{ n: 1, verification: { label: 'executed', gaps: [], checks: [
-      check('make lint', false), check('make lint', true), check('make test', false),
+      loggedCheck('make lint', 7), loggedCheck('make lint', 0), loggedCheck('make test', 7),
     ] } }, { n: 2, kind: 'post-approval' }] }
   const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
   expect(await ui.find({ type: 'Text', text: /verification: executed/i })).toBeDefined()
   expect(await ui.find({ key: 'needs-a-look' })).toMatchObject({ props: { borderStyle: 'round', borderColor: 'warning' } })
-  expect(await ui.find({ type: 'Text', text: 'failed: make test (exit 7)' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /failed: make lint/ })).toBeUndefined()
+  expect(await ui.find({ key: 'check-0' })).toMatchObject({
+    children: [{ type: 'Text', children: ['make test'] }, { type: 'Text', props: { dimColor: true }, children: ['failed (exit 7)'] }],
+  })
+  expect(await ui.find({ type: 'Text', text: /make lint/ })).toBeUndefined()
   await ui.unmount()
 })
 
 const TEXT = {
   ru: {
     failed: { code: 'Ревью окончено · упала 1 проверка', build: 'Сборка окончена · упала 1 проверка' },
+    unconfirmed: 'Журнал команд не подтверждает 18 проверок', more: 'Ещё 15',
+    probes: '▸ Codex воспроизвёл проблемы: 12 проверок',
+    unconfirmedStatus: 'не подтверждено', pythonScript: 'запускает скрипт Python',
     title: JSON.parse(STATE).issues.C1.title as string,
     foreign: /ведёт другая сессия Claude\. Строка над вводом, уведомления и звук работают там/,
     disputed: /^Claude \(возразил\): validate runs in CI/,
@@ -245,6 +251,9 @@ const TEXT = {
   },
   en: {
     failed: { code: 'Review complete · 1 check failed', build: 'Build complete · 1 check failed' },
+    unconfirmed: 'The command log does not confirm 18 checks', more: 'Show 15 more',
+    probes: '▸ Codex reproduced bugs in 12 checks',
+    unconfirmedStatus: 'unconfirmed', pythonScript: 'runs a Python script',
     title: 'A row with the same fields in a different order passes validation even though the schema fixes the column order, and the parser counts it as a match',
     foreign: /^Another Claude session drives this review\./,
     disputed: /^Claude \(disputed\): validate runs in CI/,
@@ -254,6 +263,9 @@ const TEXT = {
   },
   zh: {
     failed: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
+    unconfirmed: '命令日志未能确认 18 项检查', more: '再显示 15 项',
+    probes: '▸ Codex 用 12 项检查复现了问题',
+    unconfirmedStatus: '未确认', pythonScript: '运行 Python 脚本',
     title: '字段相同但顺序不同的数据行仍然通过验证，尽管架构要求固定的列顺序，解析器却将它视为匹配项，导致不符合规范的数据被接受',
     foreign: /^此审查由另一个 Claude 会话推进/,
     disputed: /^Claude \(有争议\): validate runs in CI/,
@@ -369,19 +381,101 @@ for (const language of LANGUAGES) {
   }
 }
 
+const python = 'env -i /opt/homebrew/bin/python3 -B -S'
+const pythonChecks = [
+  loggedCheck(`${python} -m unittest -v tests.test_yt_task`, 0, 'Case 1 passed the unit tests'),
+  ...Array.from({ length: 17 }, (_, i) => loggedCheck(
+    `${python} -c 'from importer import validate\nassert validate(${i})'`, i < 5 ? 0 : 1,
+    `Case ${i + 2} ${i < 5 ? 'passed validation' : 'reproduced the validation error'}`,
+  )),
+]
+
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
+    for (const legacy of [true, false]) {
+      test(`${legacy ? 'unconfirmed checks' : 'reviewer probes'} unfold into separate rows (${surface}, ${language})`, { options: { language } }, async ($, on) => {
+        const checks = [
+          loggedCheck('git diff --exit-code HEAD', 0, 'The tree is clean'),
+          ...pythonChecks.map(check => legacy ? { ...check, confirmation: 'unconfirmed' } : check),
+          ...['integration', 'browser'].map(name => ({
+            command: `npm run ${name}`, outcome: 'skipped', confirmation: 'skipped', note: `Missing ${name} credentials`,
+          })),
+        ]
+        const state = {
+          ...JSON.parse(STATE), owner: 'claude-me', kind: 'code', phase: 'awaiting-author', subject: { mode: 'diff' },
+          issues: { C1: { id: 'C1', title: 'Unexpected validation error', severity: 'high', status: 'open' } },
+          rounds: [{ n: 1, verdict: 'revise', verification: { label: 'partial', checks, gaps: [] } }],
+        }
+        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+        const fold = { key: legacy ? 'fold-checks' : 'fold-probes' }
+        const labels = TEXT[language]
+        expect((await ui.find(fold))?.props.label).toBe(legacy ? labels.more : labels.probes)
+        if (legacy) {
+          expect((await ui.find({ key: 'needs-a-look' }))?.props.borderColor).toBe('warning')
+          expect(await ui.find({ type: 'Text', text: labels.unconfirmed })).toMatchObject({ props: { color: 'warning', wrap: 'wrap' } })
+          expect(await ui.find({ key: 'fold-probes' })).toBeUndefined()
+        } else {
+          expect(await ui.find({ key: 'needs-a-look' })).toBeUndefined()
+          expect(await ui.find({ key: 'fold-checks' })).toBeUndefined()
+        }
+        const rows = legacy ? pythonChecks : pythonChecks.filter(check => check.outcome === 'failed')
+        const notes = async () => (await ui.findAll({ type: 'Text', text: /^Case \d+/ })).map(node => node.text)
+        const preview = legacy ? rows.slice(0, 3).map(row => row.note) : []
+        expect(await notes()).toEqual(preview)
+        await ui.press(fold)
+        expect(await notes()).toEqual(rows.map(row => row.note))
+        expect(await ui.findAll({ type: 'Text', text: /credentials/ })).toHaveLength(2)
+        for (const [i, check] of rows.entries()) {
+          const row = await ui.find({ key: `${legacy ? 'check' : 'probe'}-${i}` })
+          const command = legacy && i === 0 ? check.command : labels.pythonScript
+          const detail = `${legacy ? `${labels.unconfirmedStatus}: ` : ''}${command} (exit ${check.event.exit_code})`
+          expect(row?.children).toMatchObject([
+            { type: 'Text', props: { wrap: 'wrap' }, children: [check.note] },
+            { type: 'Text', props: { wrap: 'wrap', dimColor: true }, children: [detail] },
+          ])
+        }
+        if (!legacy) {
+          for (const { props } of await ui.findAll({ type: 'Text' })) {
+            expect(props.color).not.toBe('warning')
+            expect(props.backgroundColor).not.toBe('warning')
+          }
+        }
+        await ui.press(fold)
+        expect(await notes()).toEqual(preview)
+        await ui.unmount()
+      })
+    }
+
     for (const kind of ['code', 'build'] as const) {
+      test(`a ${kind === 'build' ? 'failed build check' : 'contradicted claim'} still warns during the task (${surface}, ${language})`, { options: { language } }, async ($, on) => {
+        const build = kind === 'build'
+        const failure = loggedCheck('npm test', 1, build ? 'Unit tests failed' : 'Unit tests passed')
+        const check = build ? failure : { ...failure, outcome: 'passed', confirmation: 'contradicted' }
+        const state = {
+          ...JSON.parse(STATE), owner: 'claude-me', kind, phase: build ? 'awaiting-review' : 'awaiting-author', issues: {},
+          subject: build ? { repo: '/work/csv-import', branch: 'receipt', worktree: '/work/receipt' } : { mode: 'diff' },
+          rounds: [{ n: 1, verification: { label: build ? 'executed' : 'static-analysis-only', checks: [check], gaps: [] } }],
+        }
+        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+        expect((await ui.find({ key: 'needs-a-look' }))?.text).toContain(check.note)
+        expect((await ui.find({ key: 'check-0' }))?.children).toMatchObject([
+          { type: 'Text', children: [check.note] },
+          { type: 'Text', props: { dimColor: true }, children: [expect.stringContaining('npm test (exit 1)')] },
+        ])
+        expect(await ui.find({ key: 'fold-probes' })).toBeUndefined()
+        await ui.unmount()
+      })
+
       test(`the pane and widget show a failed npm test after approval (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
         const command = 'npm test'
-        const failure = { command, outcome: 'failed', confirmation: 'confirmed', note: '', event: { command, exit_code: 1, status: 'failed' } }
+        const failure = loggedCheck(command, 1)
         const round = { n: 1, verdict: 'approve', verification: { label: 'executed', checks: [failure], gaps: [] } }
         const state = {
           ...JSON.parse(STATE), owner: 'claude-me', kind, phase: 'done', issues: {}, updatedAt: new Date(NOW).toISOString(),
           subject: kind === 'build' ? { repo: '/work/csv-import', branch: 'receipt', worktree: '/work/receipt' } : { mode: 'diff' },
           decision: { action: 'done', reason: 'Approved', issues: [] }, rounds: [round],
         }
-        const passed = { ...failure, outcome: 'passed', event: { command, exit_code: 0, status: 'completed' } }
+        const passed = loggedCheck(command, 0)
         const rerun = '20261018-171429-8f39'
         const earlier = '20261018-171428-8f38'
         const updatedAt = new Date(NOW - 60_000).toISOString()
@@ -401,7 +495,8 @@ for (const language of LANGUAGES) {
         const task = await ui.find({ key: `task-${ID}` })
         expect(task?.props.label).toContain(warning)
         expect(task?.props.label).not.toContain('✅')
-        expect((await ui.find({ key: 'needs-a-look' }))?.text).toContain('npm test (exit 1)')
+        expect((await ui.find({ key: 'needs-a-look' }))?.text).toContain(command)
+        expect((await ui.find({ key: 'check-0' }))?.text).toContain('(exit 1)')
         await ui.unmount()
         const widget = await mountPane($, surface, 44, 'widget')
         expect(await widget.find(chip(warning))).toMatchObject({ props: { backgroundColor: 'warning' } })
@@ -444,10 +539,11 @@ for (const language of LANGUAGES) {
       const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
       expect(await ui.find({ type: 'Text', text: TEXT[language].done })).toMatchObject({ props: { color: 'inverseText', backgroundColor: 'success' } })
       expect(await ui.find({ type: 'Text', text: expected[language] })).toBeDefined()
-      // one calm note: what was skipped and what Codex did not check are not warnings, the review ended well
-      const note = await ui.find({ type: 'Text', text: /npm run integration — Missing credentials .*Browser path not examined$/ })
-      expect(note).toBeDefined()
-      expect(note?.props.dimColor || ['subtle', 'inactive'].includes(String(note?.props.color))).toBe(true)
+      for (const text of [/npm run integration — Missing credentials$/, /Browser path not examined$/]) {
+        const note = await ui.find({ type: 'Text', text })
+        expect(note).toBeDefined()
+        expect(note?.props.dimColor || ['subtle', 'inactive'].includes(String(note?.props.color))).toBe(true)
+      }
       expect(await ui.find({ key: 'needs-a-look' })).toBeUndefined()
       await ui.unmount()
     })
@@ -459,23 +555,41 @@ const RUNNING = JSON.stringify({ ...JSON.parse(STATE), phase: 'awaiting-codex', 
   pending: { round: 2, startedAt: '2026-10-18T17:21:17.000Z' } })
 const EVENTS = [
   { type: 'item.completed', item: { id: 'p', type: 'todo_list', items: [{ text: 'Проверить, что парсер не засчитывает пустой файл, когда словарь колонок ещё не прошёл validate', completed: true }, { text: 'dedupe', completed: false }] } },
-  { type: 'item.started', item: { id: 'c1', type: 'command_execution', command: "/bin/zsh -lc 'python3 -m unittest tests.test_importer_parse_rows'" } },
+  { type: 'item.started', item: { id: 'c1', type: 'command_execution', command: `/bin/zsh -lc '${python} -m unittest -v tests.test_importer_parse_rows'` } },
   { type: 'item.completed', item: { id: 'c1', type: 'command_execution', exit_code: 0 } },
   { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '32 теста проходят.\n\nВ новых путях остались вопросы:\n- `dedupe` не учитывает регистр ключей\n- `parse_rows` может завершиться успешно с нулём строк' } },
 ].map((e) => JSON.stringify(e)).join('\n')
 
+function runningPane($: Engine, on: On, surface: typeof SURFACES[number], events: string) {
+  on('process.run', ($, e) => e.argv.join(' ') === 'kill -0 4242' ? { value: {
+    exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+  } } : { deny: 'unexpected process' })
+  return paneOver($, on, surface, {
+    [`${ID}/state.json`]: RUNNING, [`${ID}/round-2.events.jsonl`]: events, [`${ID}/lock`]: '4242',
+  })
+}
+
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
+    test(`an inline Python probe is named in Now and recent commands (${surface}, ${language})`, { options: { language } }, async ($, on) => {
+      const command = `/bin/zsh -lc "${python} -u -I -X dev -W error -c 'from importer import validate\nassert validate(1)'"`
+      const ui = await runningPane($, on, surface, JSON.stringify({
+        type: 'item.started', item: { id: 'probe', type: 'command_execution', command },
+      }))
+      const description = TEXT[language].pythonScript
+      expect(await ui.find({ type: 'Text', text: `  · ${description}` })).toBeDefined()
+      // Some surfaces draw the current Progress value as a separate Text.
+      const progress = await ui.find({ type: 'Progress' })
+      if (progress) expect(progress.props.valueText).toBe(description)
+      else expect(await ui.find({ type: 'Text', text: new RegExp(`^${description}$`) })).toBeDefined()
+      await ui.unmount()
+    })
+
     test(`a running ${language} turn on ${surface}: Codex's words as markdown, the plan wraps, commands named`, { options: { language } }, async ($, on) => {
-      on('process.run', ($, e) => e.argv.join(' ') === 'kill -0 4242' ? { value: {
-        exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
-      } } : { deny: 'unexpected process' })
-      const ui = await paneOver($, on, surface, {
-        [`${ID}/state.json`]: RUNNING, [`${ID}/round-2.events.jsonl`]: EVENTS, [`${ID}/lock`]: '4242',
-      })
+      const ui = await runningPane($, on, surface, EVENTS)
       expect(await ui.find({ key: 'stop' })).toBeDefined()
       expect(await ui.find({ key: 'now' })).toMatchObject({ props: { borderStyle: 'round' } })
-      // Mobile receives a normalized fraction. The other kit drawings expose the same value as Text.
+      // Mobile receives a normalized fraction. The other kit drawings expose the fraction as Text.
       if (surface === 'mobile') {
         const progress = (await ui.findAll({ type: 'Progress' })).map(({ props }) => props)
         expect(progress).toHaveLength(2)
