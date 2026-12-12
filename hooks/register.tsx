@@ -36,6 +36,8 @@ const severityLabel = (severity: string) => (locale.severityNames as Record<stri
 let locale: Locale = en
 const engineName = (view?: { engine?: string } | null) => view?.engine === 'agy' ? 'agy' : 'Codex'
 const isRequestDecision = (state: { decision?: { cause?: string } | null }) => state.decision?.cause === 'request-check'
+const isLimitDecision = (state: Pick<DuetView, 'decision' | 'round' | 'maxRounds'>) =>
+  state.decision?.cause === 'round-limit' || (isRequestDecision(state) && state.round >= state.maxRounds)
 const phaseLabel = (phase: string, engine = 'Codex') => {
   const label = (locale.phase as Record<string, string | ((engine: string) => string)>)[phase]
   return typeof label === 'function' ? label(engine) : label ?? phase
@@ -372,11 +374,17 @@ async function stateRoot($: EngineInterface) {
 // Publish before the first runner starts, including on an installation without a state directory.
 async function publishLanguage($: EngineInterface, code: string) {
   const root = await stateRoot($)
-  if (!(await $.fs.stat(root).catch(() => null))) {
-    const made = await $.process.run(['mkdir', '-p', '--', root])
-    if (made.exitCode !== 0) return
+  const write = async (dir: string, name: string) => {
+    const stat = await $.fs.stat(dir).catch(() => null)
+    // The state root itself may be a migration link. Do not follow links below it.
+    if (stat && dir !== root && (stat.kind !== 'dir' || stat.isLink)) return
+    if (!stat && (await $.process.run(['mkdir', '-p', '--', dir])).exitCode !== 0) return
+    const file = `${dir}/${name}`
+    const entry = await $.fs.stat(file).catch(() => null)
+    if (!entry || (entry.kind === 'file' && !entry.isLink)) await $.fs.write(file, code)
   }
-  await $.fs.write(`${root}/pane-language`, code)
+  await write(root, 'pane-language').catch(() => {})
+  if (mySessionId && /^[a-zA-Z0-9_-]{1,128}$/.test(mySessionId)) await write(`${root}/.pane-languages`, mySessionId)
 }
 
 // A short name for a task in lists and toasts: a build's branch, a review's repository or files.
@@ -549,7 +557,8 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     isMine: isMine(st),
     updatedAt: st.updatedAt,
     // recorded by the runner when a turn starts; a session from before that knows only its own choice
-    codexModel: (runningRound ? st.pending?.codexModel : st.rounds?.at(-1)?.codexModel)
+    codexModel: (st.phase === 'awaiting-codex' || st.phase === 'codex-failed' ? st.pending?.codexModel : null)
+      ?? lastTurn?.codexModel
       ?? { model: st.codex?.model ?? null, effort: st.codex?.effort ?? null, fromConfig: [] },
     subject: st.kind === 'build'
       ? `${tail(st.subject.repo)} → ${st.subject.branch}`
@@ -619,7 +628,7 @@ async function scanSessions($: EngineInterface, root: string) {
     if (String(err).includes('ENOENT')) return []
     throw err
   })
-  const dirs = entries.filter((entry) => entry.kind === 'dir')
+  const dirs = entries.filter((entry) => entry.kind === 'dir' && !entry.name.startsWith('.'))
   const files = new Set<string>()
   const seen: SessionFile[] = []
   let error = ''
@@ -1006,9 +1015,11 @@ async function closeFailure($: EngineInterface, view: DuetView) {
   }
 }
 
-function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetView, 'round' | 'updatedAt' | 'decision'>) {
-  return current?.round === (state.round ?? 0) && (isRequestDecision(state)
-    ? !!current.request && current.openedAt === state.updatedAt : !current.request)
+function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetView, 'round' | 'maxRounds' | 'updatedAt' | 'decision'>) {
+  if (current?.round !== (state.round ?? 0) || !!current.atLimit !== isLimitDecision(state)) return false
+  // A new review in this round can change the set of decisions the owner needs to send together.
+  return !!current.request === isRequestDecision(state)
+    && ((!current.atLimit && !current.request) || current.openedAt === state.updatedAt)
 }
 
 // Follow every owned escalation, including tasks outside the visible list. Switching focus or
@@ -1022,6 +1033,7 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
   const imported = new Set<string>()
   const entries = active.map(({ id, st }) => {
     const fresh: DuetEscalation = { round: st.round ?? 0, openedAt: st.updatedAt, picked: {}, sent: {} }
+    if (isLimitDecision(st)) fresh.atLimit = true
     if (isRequestDecision(st)) {
       fresh.request = 'pending'
       return { id, st, fresh }
@@ -1045,7 +1057,8 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
 }
 
 function sameEscalation(current: DuetEscalation | undefined, shown: DuetEscalation) {
-  return current?.round === shown.round && current.openedAt === shown.openedAt && !!current.request === !!shown.request
+  return current?.round === shown.round && current.openedAt === shown.openedAt
+    && current.atLimit === shown.atLimit && !!current.request === !!shown.request
 }
 
 function changeEscalation($: EngineInterface, id: string, shown: DuetEscalation, change: (current: DuetEscalation) => DuetEscalation) {
@@ -1061,7 +1074,14 @@ type OwnerAnswer = { request: DuetRequestChoice } | { issues: DuetIssue[]; singl
 
 const checkText = (check: DuetView['requestChecks'][number]) => locale.requestCheck(check.who, check.status, check.notes, check.round)
 const requestOptions = (view: DuetView) => view.requestChecks?.[0]?.options ?? locale.requestOptions
-const requestReceipt = (view: DuetView, choice: DuetRequestChoice) => `${locale.sentStatus} · ${requestOptions(view)[choice]}`
+const requestRound = (view: DuetView, choice: DuetRequestChoice) => choice === 'require' ? view.round + 1 : null
+const requestReceipt = (view: DuetView, choice: DuetRequestChoice) => [
+  locale.sentStatus, requestOptions(view)[choice], isLimitDecision(view) && locale.roundReceipt(requestRound(view, choice)),
+].filter(Boolean).join(' · ')
+
+// Siding with the reviewer requires a change, whoever the reviewer is.
+const issueRound = (view: DuetView, sides: (DuetChoice | undefined)[]) =>
+  sides.includes(view.kind === 'build' ? 'claude' : 'codex') ? view.round + 1 : null
 
 // A build review can change the proposal in the same round. A pending
 // pick belongs to the outcome the owner saw, even across a pane reload.
@@ -1081,11 +1101,12 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
     const ledger = await $.fs.read(`${cache.root}/${view.id}/state.json`).then((raw) => JSON.parse(String(raw))).catch(() => null)
     if (!ledger || ledger.id !== view.id || !isMine(ledger) || (ledger.owner ?? null) !== view.owner
       || ledger.phase !== 'escalated' || (ledger.round ?? 0) !== view.round || ledger.updatedAt !== view.updatedAt
-      || isRequestDecision(ledger) !== ('request' in answer)) return
+      || ledger.kind !== view.kind || (ledger.maxRounds ?? 10) !== view.maxRounds
+      || ledger.decision?.cause !== view.decision?.cause || isRequestDecision(ledger) !== ('request' in answer)) return
     const current = (await read($, escalationsAtom))[view.id]
     if (!current || !sameEscalation(current, shown)) return
     if ('request' in answer) {
-      if (current.request !== 'pending' || ledger.kind !== view.kind || ledger.decision.action !== 'escalate') return
+      if (current.request !== 'pending' || ledger.decision.action !== 'escalate') return
       const checks = requestChecksFor(ledger)
       const decisive = checks[0]
       if (!decisive || checks.length !== view.requestChecks.length || checks.some((check, index) => {
@@ -1094,7 +1115,8 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
           || check.status !== displayed.status || check.notes !== displayed.notes
           || check.options?.require !== displayed.options?.require || check.options?.accept !== displayed.options?.accept
       })) return
-      const text = locale.requestDecisionMessage(view.id, locale.requestOptions[answer.request], checkText(decisive), decisive.options?.[answer.request])
+      const step = current.atLimit ? locale.roundInstruction(requestRound(view, answer.request)) : undefined
+      const text = locale.requestDecisionMessage(view.id, locale.requestOptions[answer.request], checkText(decisive), decisive.options?.[answer.request], step)
       const result = await $.prompt.submit({ text })
       if (result.drop !== undefined) return
       await changeEscalation($, view.id, shown, (latest) => ({ ...latest, request: answer.request }))
@@ -1104,11 +1126,15 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
     const { issues, singleChoice } = answer
     const remaining = issues.filter((issue) => !current.sent[issue.id])
     if (!remaining.length) return
+    // A stale final button must never authorize a round after a pick changes.
+    if (current.atLimit && (singleChoice || remaining.length !== ledger.decision.issues?.length
+      || remaining.some((issue, i) => issue.id !== ledger.decision.issues[i]))) return
     const sent: Record<string, DuetChoice> = {}
     const sentOutcomes: Record<string, string> = {}
     const lines: string[] = []
     for (const issue of remaining) {
       const side = singleChoice ?? pickedSide(current, issue)
+      if (current.atLimit && (!side || side !== pickedSide(shown, issue))) return
       if (!side) continue
       const outcome = issue.choices?.[side]
       if (issueChoices(ledger.issues?.[issue.id])?.[side] !== outcome) return
@@ -1124,7 +1150,9 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
       $.ui.toast(locale.chooseFirst)
       return
     }
-    const result = await $.prompt.submit({ text: locale.decisionsMessage(view.id, lines.join('\n')) })
+    const next = issueRound(view, Object.values(sent))
+    const step = current.atLimit ? locale.roundInstruction(next) : undefined
+    const result = await $.prompt.submit({ text: locale.decisionsMessage(view.id, lines.join('\n'), step) })
     if (result.drop !== undefined) return
     await changeEscalation($, view.id, shown, (latest) => ({
       ...latest,
@@ -1133,7 +1161,8 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
       sentOutcomes: { ...latest.sentOutcomes, ...sentOutcomes },
     }))
     const outcome = lines.length === 1 && Object.values(sentOutcomes)[0]
-    $.ui.toast(outcome ? `${locale.sentStatus} · ${outcome}` : locale.decisionsSent)
+    const receipt = outcome ? `${locale.sentStatus} · ${outcome}` : locale.decisionsSent
+    $.ui.toast(current.atLimit ? `${receipt} · ${locale.roundReceipt(next)}` : receipt)
   } finally {
     sendingDecisions.delete(view.id)
   }
@@ -1392,6 +1421,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   if (isRequestDecision(view) || (!view.decision?.cause && !issues.length)) {
     const sent = sentRequest(escalation)
     const options = view.requestChecks?.[0]?.options
+    const labels = requestOptions(view)
     const buttons = requestLabels(options, labelWidth, inner - padding)
     const requestButton = (choice: DuetRequestChoice, shown: DuetEscalation) => {
       const label = buttons[choice]
@@ -1406,6 +1436,8 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
         ))}
         {!sent && options ? (['require', 'accept'] as const).map((key) => buttons[key] !== options[key]
           ? <Text key={key} wrap="wrap">{`${locale.requestOptions[key]} · ${options[key]}`}</Text> : null) : null}
+        {!sent && escalation?.atLimit
+          ? <Text wrap="wrap">{locale.requestLimit(labels.require, labels.accept, view.round + 1)}</Text> : null}
         {sent ? <Text wrap="wrap">{requestReceipt(view, sent)}</Text>
           : escalation?.request === 'pending' && view.requestChecks.length
             ? decisionButtons(!!options, requestButton('require', escalation), requestButton('accept', escalation))
@@ -1419,12 +1451,16 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     return plain ? reason : card(kit, 'decision-reason', 'warning', reason)
   }
   const engine = engineName(view)
+  const atLimit = isLimitDecision(view)
   const single = issues.length === 1
+  const direct = single && !atLimit
   const remaining = issues.filter((issue) => !escalation?.sent[issue.id])
   const picked = remaining.filter((issue) => pickedSide(escalation, issue)).length
+  const left = unanswered(view, escalation).length - picked
+  const next = issueRound(view, issues.map((issue) => escalation?.sent[issue.id] ?? pickedSide(escalation, issue)))
   const sideName = (side: DuetChoice) => side === 'codex' ? engine : 'Claude'
   const choiceLabel = (issue: DuetIssue, side: DuetChoice) => {
-    const selected = !single && pickedSide(escalation, issue) === side
+    const selected = !direct && pickedSide(escalation, issue) === side
     const outcome = issue.choices?.[side]
     const full = outcome ? locale.choiceLabel(sideName(side), outcome, selected)
       : side === 'codex' ? locale.chooseCodex(selected, engine) : locale.chooseClaude(selected)
@@ -1434,7 +1470,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   const choiceButton = (issue: DuetIssue, side: DuetChoice, shown: DuetEscalation) => {
     const { selected, label } = choiceLabel(issue, side)
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
-    const onPress = () => single ? sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
+    const onPress = () => direct ? sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
       : changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
         : { ...current, picked: { ...current.picked, [issue.id]: pick } })
     const buttonKey = `pick-${side}-${issue.id}`
@@ -1445,14 +1481,16 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     )
   }
   const send = () => escalation && sendDecisions($, view, escalation, { issues: remaining })
-  const label = locale.sendDecisions(picked, remaining.length)
+  const label = atLimit ? locale.sendAtLimit(next) : locale.sendDecisions(picked, remaining.length)
   return (
     <Box flexDirection="column" gap={plain ? 0 : 'sm'}>
+      {atLimit && remaining.length > 0
+        ? <Text key="round-limit" wrap="wrap">{locale.roundLimit(locale.roundOf(view.round, view.maxRounds))}</Text> : null}
       {issues.map((issue) => {
         const side = escalation?.sent[issue.id]
         const outcome = escalation?.sentOutcomes?.[issue.id]
         const choicesRow = side ? <Text wrap="wrap">{outcome ? `${locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
-          : escalation ? decisionButtons(!!issue.choices, choiceButton(issue, 'codex', escalation), choiceButton(issue, 'claude', escalation))
+          : escalation ? decisionButtons(atLimit || !!issue.choices, choiceButton(issue, 'codex', escalation), choiceButton(issue, 'claude', escalation))
           : null
         const fullChoice = (key: DuetChoice) => {
           const { detail } = choiceLabel(issue, key)
@@ -1491,10 +1529,18 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
           choicesRow,
         ])
       })}
-      {escalation && !single && remaining.length > 0 ? (
+      {escalation && atLimit && remaining.length > 0 ? (
+        <Box flexDirection="column">
+          {left > 0 ? <Text key="picks-left" wrap="wrap">{locale.picksLeft(left)}</Text> : null}
+          <Text dimColor wrap="wrap">{locale.roundHint(view.roles.author)}</Text>
+        </Box>
+      ) : null}
+      {escalation && !direct && remaining.length > 0 && (!atLimit || left === 0) ? (
         plain ? <Button key="send-decisions" label={label} onPress={send} />
           : <Button key="send-decisions" variant="primary" label={label} onPress={send} />
       ) : null}
+      {escalation && atLimit && !remaining.length
+        ? <Text key="round-receipt" wrap="wrap">{locale.roundReceipt(next)}</Text> : null}
     </Box>
   )
 }
@@ -1785,6 +1831,7 @@ export const register: Register = (on, options) => {
       language = code.startsWith('ru') ? 'ru' : code.startsWith('zh') ? 'zh' : 'en'
     }
     locale = language === 'ru' ? ru : language === 'zh' ? zh : en
+    mySessionId = await $.session.id().catch(() => '')
     await publishLanguage($, language).catch(() => {}) // A read-only root still works for the pane.
     await $.command.register({
       name: 'duet',

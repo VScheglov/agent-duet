@@ -156,8 +156,10 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         const result = onProcess?.(argv, options);
         if (result) return result;
         if (argv[0] === 'mkdir') {
+          const root = env.AGENT_DUET_HOME;
           if (argv.length !== 4 || argv[1] !== '-p' || argv[2] !== '--'
-            || argv[3] !== env.AGENT_DUET_HOME || !path.resolve(argv[3]).startsWith(path.dirname(file) + path.sep)) {
+            || !root || ![root, path.join(root, '.pane-languages')].includes(argv[3])
+            || !path.resolve(argv[3]).startsWith(path.dirname(file) + path.sep)) {
             throw new Error('unexpected state directory creation');
           }
           fs.mkdirSync(argv[3], { recursive: true });

@@ -176,10 +176,18 @@ export async function agyTests(test, parent) {
     for (const git of [false, true]) {
       const x = setup([{ reply: audit, write: git ? { 'session-data/subject.txt': 'changed' } : {} }]);
       if (!git) fs.rmSync(path.join(x.cwd, '.git'), { recursive: true });
-      const nested = path.join(x.cwd, 'session-data');
-      fs.mkdirSync(nested);
+      const nested = path.join(x.cwd, 'session-data', 'sessions');
+      fs.mkdirSync(nested, { recursive: true });
       fs.symlinkSync(nested, x.home, 'dir');
-      fs.writeFileSync(path.join(nested, 'subject.txt'), 'original');
+      fs.writeFileSync(path.join(x.cwd, 'session-data', 'subject.txt'), 'original');
+      if (git) {
+        const refused = x.run(start('audit'), 'Inspect');
+        assert.equal(refused.code, 2, refused.err);
+        assert.ok(refused.err.includes(nested));
+        assert.equal(x.modelCalls(), 0);
+        assert.deepEqual(fs.readdirSync(nested), []);
+        fs.writeFileSync(path.join(x.cwd, '.gitignore'), '/session-data/sessions/\n');
+      }
       const r = x.run(start('audit'), 'Inspect');
       assert.equal(r.code, 0, r.err);
       assert.deepEqual(x.state().rounds[0].readOnlyViolations, git ? [{ path: 'session-data/subject.txt', change: 'changed' }] : []);

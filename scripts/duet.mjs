@@ -58,6 +58,21 @@ function guardEngine(st, o) {
   }
 }
 
+const plainSessionId = (id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+const PANE_LANGUAGE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function prunePaneLanguages(dir) {
+  const cutoff = Date.now() - PANE_LANGUAGE_TTL_MS;
+  for (const id of fs.readdirSync(dir)) {
+    if (!plainSessionId(id)) continue;
+    const file = path.join(dir, id);
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && stat.mtimeMs < cutoff) fs.unlinkSync(file);
+    } catch {} // Another start may already have removed it.
+  }
+}
+
 function startLanguage(option) {
   const configured = process.env.AGENT_DUET_LANGUAGE;
   const env = configured?.trim() ? configured : undefined;
@@ -66,12 +81,21 @@ function startLanguage(option) {
       throw new UsageError(`${source} must be one of: en, ru, zh`);
     }
   }
-  if (option !== undefined || env !== undefined) return option ?? env;
+  const published = path.join(STATE_HOME, '.pane-languages');
+  const files = [path.join(STATE_HOME, 'pane-language')];
   try {
-    const pane = fs.readFileSync(path.join(STATE_HOME, 'pane-language'), 'utf8').trim();
-    return Object.hasOwn(LANGUAGES, pane) ? pane : undefined;
-  } catch {
-    return undefined;
+    if (fs.lstatSync(published, { throwIfNoEntry: false })?.isDirectory()) {
+      prunePaneLanguages(published);
+      if (CLAUDE_SESSION && plainSessionId(CLAUDE_SESSION)) files.unshift(path.join(published, CLAUDE_SESSION));
+    }
+  } catch {} // A pane setting is optional, even in a read-only home.
+  if (option !== undefined || env !== undefined) return option ?? env;
+  for (const file of files) {
+    try {
+      if (!fs.lstatSync(file).isFile()) continue;
+      const pane = fs.readFileSync(file, 'utf8').trim();
+      if (Object.hasOwn(LANGUAGES, pane)) return pane;
+    } catch {} // Fall back to the shared file, then the delegate's original prompt.
   }
 }
 
@@ -305,10 +329,11 @@ function turnModel(st) {
 const isFastTier = (tier) => tier === 'priority' || tier === 'fast';
 
 function modelLine(st) {
-  const m = engineOf(st) === 'agy' ? st.pending?.codexModel ?? lastCodexRound(st)?.codexModel ?? turnModel(st) : turnModel(st);
-  const show = (value, key, fallback) => (value ? `${value}${m.fromConfig.includes(key) ? ' (config)' : ''}` : fallback);
+  const pending = ['awaiting-codex', 'codex-failed'].includes(st.phase) && st.pending;
+  const m = pending?.codexModel ?? lastCodexRound(st)?.codexModel ?? turnModel(st);
+  const show = (value, key, fallback) => (value ? `${value}${m.fromConfig?.includes(key) ? ' (config)' : ''}` : fallback);
   const fast = engineOf(st) === 'codex' && isFastTier(m.tier) ? ` · ⚡ ${show('Fast', 'tier')}` : '';
-  const family = engineOf(st) === 'agy' && m.family && m.fromConfig.includes('family') ? ` · family ${m.family} (config)` : '';
+  const family = engineOf(st) === 'agy' && m.family && m.fromConfig?.includes('family') ? ` · family ${m.family} (config)` : '';
   return `Model: ${show(m.model, 'model', `${engineName(st)} default`)}${family} · ${show(m.effort, 'effort', 'default effort')}${fast} · ${engineName(st)} (sandbox: ${sessionSandbox(st)})`;
 }
 
@@ -444,7 +469,7 @@ function loadState(id, { readOnly = false } = {}) {
 function allSessions(options) {
   if (!fs.existsSync(STATE_HOME)) return [];
   return fs.readdirSync(STATE_HOME)
-    .filter((d) => fs.existsSync(statePath(d)))
+    .filter((d) => !d.startsWith('.') && fs.existsSync(statePath(d)))
     .map((d) => {
       try {
         return loadState(d, options);
@@ -461,11 +486,13 @@ function realPath(file) {
   try { return fs.realpathSync(file); } catch { return file; }
 }
 
+function containsPath(root, dir) {
+  const rel = path.relative(root, dir);
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+}
+
 function covers(st, dir) {
-  return [st.cwd, st.kind === 'build' && st.subject?.repo].filter(Boolean).some((root) => {
-    const rel = path.relative(realPath(root), dir);
-    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
-  });
+  return [st.cwd, st.kind === 'build' && st.subject?.repo].filter(Boolean).some((root) => containsPath(realPath(root), dir));
 }
 
 function resolveSession(id, options) {
@@ -553,6 +580,20 @@ const MAX_PARALLEL = Math.max(1, Number(duetEnv('MAX_PARALLEL')) || 10);
 const QUEUE_POLL_MS = Number(duetEnv('QUEUE_POLL_MS')) || 3000;
 const slotDir = () => path.join(STATE_HOME, '.slots');
 const ticketDir = () => path.join(STATE_HOME, '.queue');
+// An older runner may have opened a file but not written the pid yet.
+const stalePidFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs < Date.now() - 10_000;
+
+// Stage beside .queue: older runners scan every name inside it. The pid in
+// the temporary name lets another runner clean up even an interrupted write.
+function publishTicket(ticket) {
+  const tmp = path.join(slotDir(), `ticket-${process.pid}.tmp`);
+  try {
+    fs.writeFileSync(tmp, String(process.pid));
+    fs.renameSync(tmp, path.join(ticketDir(), ticket));
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
 
 // Slot i, locked by this process; null while another process holds it. Returns the release.
 function trySlot(i) {
@@ -572,8 +613,12 @@ function trySlot(i) {
     return () => fs.rmSync(file, { force: true });
   } catch (err) {
     if (err.code !== 'EEXIST') throw err;
-    const pid = Number(fs.readFileSync(file, 'utf8')) || 0;
-    if (pid && isAlive(pid)) return null;
+    let pid;
+    try { pid = Number(fs.readFileSync(file, 'utf8')); } catch (readError) {
+      if (readError.code === 'ENOENT') return null; // released meanwhile
+      throw readError;
+    }
+    if (pid ? isAlive(pid) : !stalePidFile(file)) return null;
     fs.rmSync(file, { force: true });
     return null; // free on the next poll
   }
@@ -593,15 +638,21 @@ function freeSlots() {
 
 // The waiting turns in queue order; a ticket whose process is gone is dropped.
 function liveTickets() {
+  for (const name of fs.readdirSync(slotDir())) {
+    const match = /^ticket-(\d+)\.tmp$/.exec(name);
+    if (match && !isAlive(Number(match[1]))) fs.rmSync(path.join(slotDir(), name), { force: true });
+  }
   return fs.readdirSync(ticketDir()).sort().filter((name) => {
     const file = path.join(ticketDir(), name);
     let pid = 0;
     try {
       pid = Number(fs.readFileSync(file, 'utf8')) || 0;
-    } catch {
-      return false; // removed meanwhile
+    } catch (err) {
+      if (err.code === 'ENOENT') return false; // removed meanwhile
+      throw err;
     }
     if (pid && isAlive(pid)) return true;
+    if (!pid && !stalePidFile(file)) return false;
     fs.rmSync(file, { force: true });
     return false;
   });
@@ -613,7 +664,7 @@ async function takeSlot(st, round, extra) {
   fs.mkdirSync(slotDir(), { recursive: true });
   fs.mkdirSync(ticketDir(), { recursive: true });
   const ticket = `${String(Date.now()).padStart(15, '0')}-${st.id}`;
-  fs.writeFileSync(path.join(ticketDir(), ticket), String(process.pid));
+  publishTicket(ticket);
   let cancelled = false;
   const cancel = () => {
     cancelled = true;
@@ -623,7 +674,11 @@ async function takeSlot(st, round, extra) {
   try {
     for (;;) {
       const ahead = liveTickets().indexOf(ticket);
-      if (ahead >= 0 && ahead < freeSlots()) {
+      if (ahead < 0) {
+        publishTicket(ticket);
+        continue;
+      }
+      if (ahead < freeSlots()) {
         for (let i = 1; i <= MAX_PARALLEL; i += 1) {
           const release = trySlot(i);
           if (release) return release;
@@ -672,6 +727,41 @@ function git(args, { cwd, env, allowFail = false } = {}) {
 }
 
 const hasHead = (cwd) => git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd, allowFail: true }).status === 0;
+const commonDir = (cwd) => realPath(git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd }).stdout.trimEnd());
+
+// The state root may not exist yet. Follow links in its existing parents
+// without creating anything in the repository to find out where it will be.
+function prospectivePath(dir) {
+  try { return fs.realpathSync(dir); } catch (err) {
+    if (err.code !== 'ENOENT' || path.dirname(dir) === dir) throw err;
+    return path.join(prospectivePath(path.dirname(dir)), path.basename(dir));
+  }
+}
+
+function guardStateHome(cwd) {
+  let top;
+  try { top = git(['rev-parse', '--show-toplevel'], { cwd, allowFail: true }); } catch (err) {
+    if (err.code === 'ENOENT') return; // file, plan and audit also work without Git
+    throw err;
+  }
+  if (top.status !== 0) return;
+  const repo = fs.realpathSync(top.stdout.trim());
+  const root = prospectivePath(STATE_HOME);
+  if (!containsPath(repo, root)) return;
+  // Git omits its metadata without an ignore rule. A linked worktree can
+  // itself live under the common directory, so only exempt metadata inside it.
+  const inMetadata = (dir) => dir !== repo && containsPath(repo, dir) && containsPath(dir, root);
+  const gitDir = fs.realpathSync(git(['rev-parse', '--absolute-git-dir'], { cwd: repo }).stdout.trimEnd());
+  if (inMetadata(gitDir) || inMetadata(commonDir(repo))) return;
+  const rel = path.relative(repo, root);
+  // The slash makes directory-only rules apply even on the first start.
+  // An ignore rule cannot hide files already in the index.
+  if (rel && git(['check-ignore', '-q', '--', `./${rel}/`], { cwd: repo, allowFail: true }).status === 0
+    && !git(['--literal-pathspecs', 'ls-files', '--cached', '-z', '--', rel], { cwd: repo }).stdout) return;
+  throw new UsageError(`Git can see the state directory ${root}. Session files would enter the reviewed content. `
+    + 'Add the directory to .gitignore or .git/info/exclude and make sure its files are untracked, '
+    + 'or point AGENT_DUET_HOME outside the repository.');
+}
 
 const REF_ROOT = 'refs/agent-duet';
 const REF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -1980,7 +2070,6 @@ async function settle(st, reply, ownerOverride = false) {
 
 // At the round limit the owner's final word needs no reviewer: record it and decide again.
 async function recordOwnerDecisions(st, payload) {
-  applyResponses(st, payload);
   if (st.kind === 'code') requireSnapshot(st, st.rounds.at(-1).snapshot.tree);
   restoreSnapshotRefs(st);
   for (const r of payload.responses) {
@@ -2060,7 +2149,6 @@ function checkBuildWorktree(st, { expectedHead = st.subject.base, removing = fal
   if (!entry || !fs.existsSync(worktree) || realPath(st.cwd) !== entry.path) {
     throw new UsageError(`${worktree} is not the registered build worktree of ${repo}`);
   }
-  const commonDir = (cwd) => realPath(git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd }).stdout.trimEnd());
   const top = git(['rev-parse', '--show-toplevel'], { cwd: worktree, allowFail: true });
   if (top.status !== 0 || realPath(top.stdout.trimEnd()) !== entry.path || commonDir(worktree) !== commonDir(repo)
     || entry.path === realPath(repo)) throw new UsageError(`the build worktree does not belong to ${repo}`);
@@ -2351,10 +2439,7 @@ function renderBuildSummary(st, approvalCheck = null) {
       if (quote) L.push(`  ${quote}`);
     }
   }
-  if (d?.action === 'escalate' && !requestDecision) {
-    L.push('', "### Needs the owner's decision");
-    for (const id of d.issues) if (st.issues[id]) L.push(...renderPositions(st.issues[id], st));
-  }
+  if (d?.action === 'escalate' && !requestDecision) L.push(...ownerDecisionLines(st));
   if (d?.action === 'done') {
     L.push('', `Base: ${base}`, `Approved tree: ${st.approval?.tree ?? 'none'}`);
     if (approvalCheck && !approvalCheck.matches) {
@@ -2403,6 +2488,7 @@ async function cmdReview(o) {
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
     if (st.kind !== 'build') throw new UsageError(`review is for --kind build sessions; answer a ${engineName(st)} review with reply`);
     guardIdle(st);
+    guardStateHome(st.subject.repo);
     if (!['awaiting-review', 'escalated', 'done'].includes(st.phase)) throw new UsageError(`nothing to review now (phase: ${st.phase})`);
     checkBuildWorktree(st, { forTurn: true });
     const submitted = st.rounds.at(-1).snapshot.tree;
@@ -2418,6 +2504,10 @@ async function cmdReview(o) {
     if (review.request_check.owner === true) recordRequestRuling(st, review.request_check);
     const quoteChecks = checkQuotes(st, review, st.rounds.at(-1)?.snapshot, st.round);
     mergeReply(st, review, st.round);
+    if (st.phase === 'escalated' && st.decision?.cause === 'round-limit' && st.round >= st.maxRounds) {
+      const remaining = openIssues(st);
+      if (remaining.length) throw roundPermissionError(st, remaining);
+    }
     if (review.verdict === 'revise' && !Object.values(st.issues).some((i) => i.status === 'open')) {
       throw new UsageError('revise needs an open issue: approve the build or raise an issue describing the change');
     }
@@ -2503,6 +2593,7 @@ async function cmdFinish(o) {
     const st = loadState(id);
     if (st.kind !== 'build') throw new UsageError('finish is for --kind build sessions');
     guardFinalization(st, o.unreviewed);
+    guardStateHome(st.subject.repo);
     const { repo, worktree, branch, base } = st.subject;
     const previousHead = checkBuildWorktree(st, { expectedHead: base, removing: true });
     if (!st.approval && !o.unreviewed) {
@@ -2884,6 +2975,54 @@ function decisionLine(st) {
   return `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`;
 }
 
+function roundPermissionError(st, remaining = []) {
+  const open = remaining.length ? ` Issues still open: ${remaining.map((i) => i.id).join(', ')}.` : '';
+  return new UsageError(`round limit reached (${st.round}/${st.maxRounds}).${open} Another round needs the owner's explicit permission. `
+    + `Only with that permission pass --max-rounds ${st.round + 1}. Final owner decisions are recorded without another round.`);
+}
+
+function ownerDecisionLines(st) {
+  const lines = ['', "### Needs the owner's decision"];
+  const ids = st.decision.issues;
+  for (const id of ids) if (st.issues[id]) lines.push(...renderPositions(st.issues[id], st));
+  if (st.decision.cause !== 'round-limit') return lines;
+  const build = st.kind === 'build';
+  const command = (more) => {
+    const option = more ? ` --max-rounds ${st.round + 1}` : '';
+    const verb = build ? 'review' : 'reply';
+    const input = build ? '--issues' : '--responses';
+    const payload = build ? {
+      verdict: more ? 'revise' : 'approve',
+      summary: '<owner decisions>',
+      request_check: { status: more ? 'matches|narrowed|unclear' : 'matches|unclear', notes: '<your independent check>' },
+      issues: ids.map((id) => ({
+        id, status: more ? 'open|withdrawn' : 'withdrawn', severity: st.issues[id].severity, owner: true, reply: '<owner decision>',
+      })),
+    } : {
+      changes: more ? '<what changed>' : '<owner decisions>',
+      responses: ids.map((id) => ({ id, action: more ? 'fixed|owner-decided' : 'owner-decided', note: '<owner decision>' })),
+    };
+    return ['```bash', `node "${SELF}" ${verb} --session ${st.id}${option} ${input} - <<'DUET_JSON'`,
+      JSON.stringify(payload, null, 2), 'DUET_JSON', '```'];
+  };
+  return [
+    ...lines,
+    '', 'The owner may allow more rounds without deciding individual issues.',
+    `In that case send an ordinary ${build ? 'review' : 'reply'} with --max-rounds <N>, where N is the total limit authorized by the owner.`,
+    `Use ${build ? 'owner: true' : 'owner-decided'} only for actual owner decisions.`,
+    '', `If the owner chooses to settle the issues, get the owner's decision on every listed issue (${ids.join(', ')}) before sending one command.`,
+    build
+      ? `If the owner sides with ${engineName(st)} on all issues, withdraw them with owner: true. Record these final decisions without another round:`
+      : 'If the owner sides with Claude on all issues, record the final owner-decided answers without another round:',
+    ...command(false),
+    '', `Any change needs the owner's explicit permission for one more round (round ${st.round + 1}).`,
+    build
+      ? `Only with permission, mark the issues the owner wants ${engineName(st)} to fix as open and the rest withdrawn.`
+      : `Only with permission, make the changes requested by ${engineName(st)} and answer fixed for those issues, owner-decided for the rest:`,
+    ...command(true),
+  ];
+}
+
 function requestQuestionLines(st, report = false) {
   const rounds = st.decision.requestCheckRounds;
   const reviewer = st.rounds.find((round) => round.n === rounds.reviewer);
@@ -2906,6 +3045,9 @@ function requestQuestionLines(st, report = false) {
   const lines = ['### Owner decision on the request', ...checks,
     'Ask the owner first whether to require the full original request or accept the result as it stands.'];
   if (deciding.require && deciding.accept) lines.push(`  Require: ${deciding.require}`, `  Accept: ${deciding.accept}`);
+  if (!report && st.round >= st.maxRounds) {
+    lines.push(`At the round limit, record acceptance without another round. Requiring changes needs the owner's explicit permission for one more round (--max-rounds ${st.round + 1}).`);
+  }
   if (st.requestRuling) lines.push(requestRulingLine(st));
   return lines;
 }
@@ -2964,7 +3106,7 @@ function renderSummary(st) {
       if (quote) L.push(`  ${quote}`);
     }
   }
-  if (d.askForSpecifics) return L.join('\n');
+  if (d.askForSpecifics || st.pending) return L.join('\n');
   if (d.action === 'continue') {
     const labels = last.request_check?.require !== undefined || open.some((i) => i.choices);
     L.push(
@@ -2980,10 +3122,7 @@ function renderSummary(st) {
     );
     return L.join('\n');
   }
-  if (d.action === 'escalate' && !requestDecision) {
-    L.push('', "### Needs the owner's decision");
-    for (const id of d.issues) if (st.issues[id]) L.push(...renderPositions(st.issues[id], st));
-  }
+  if (d.action === 'escalate' && !requestDecision) L.push(...ownerDecisionLines(st));
   L.push('', `Report: ${path.join(sessionDir(st.id), 'report.md')}`);
   return L.join('\n');
 }
@@ -3136,6 +3275,7 @@ function initCodeSubject(st, o) {
 }
 
 async function cmdStart(o) {
+  guardStateHome(process.cwd());
   const language = startLanguage(o.language);
   const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
   if (!KINDS.includes(o.kind)) throw new UsageError(`--kind must be one of: ${KINDS.join(', ')}`);
@@ -3237,17 +3377,15 @@ async function cmdReply(o) {
     if (st.kind === 'build') throw new UsageError('a build session is answered with: review --issues -');
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
     guardIdle(st);
+    guardStateHome(st.cwd);
     switchCodex(st, o);
     if (o['max-rounds']) st.maxRounds = toInt(o['max-rounds'], 'max-rounds');
+    applyResponses(st, payload);
     if (st.round >= st.maxRounds) {
-      if (!isOwnerDecisionsOnly(payload)) {
-        throw new UsageError(`round limit reached (${st.round}/${st.maxRounds}); add --max-rounds <n> to allow more rounds `
-          + '(answers that are all owner-decided, or a request_ruling with no other answers, are recorded without a new round)');
-      }
+      if (!isOwnerDecisionsOnly(payload)) throw roundPermissionError(st);
       await recordOwnerDecisions(st, payload);
       return;
     }
-    applyResponses(st, payload);
     restoreSnapshotRefs(st);
     saveState(st);
     await runRound(st, st.round + 1, payload);
@@ -3264,6 +3402,7 @@ async function cmdRetry(o) {
     guardEngine(st, o);
     guardDiscarded(st);
     if (!st.pending || st.phase === 'finished') throw new UsageError(`nothing to retry in ${st.id} (phase: ${st.phase})`);
+    guardStateHome(snapshotRepo(st));
     if (st.kind === 'build') checkBuildWorktree(st, { forTurn: true });
     if (o.fresh) {
       st.pending.threadId = null;
@@ -3313,7 +3452,10 @@ function cmdStatus(o) {
   } else {
     console.log(st.kind === 'build' ? renderBuildSummary(st) : st.kind === 'audit' ? renderAuditSummary(st) : renderSummary(st));
   }
-  if (st.phase === 'done' && ['code', 'build'].includes(st.kind)) console.log(approvalVerdict(currentApprovalCheck(st)));
+  if (st.phase === 'done' && ['code', 'build'].includes(st.kind)) {
+    guardStateHome(snapshotRepo(st));
+    console.log(approvalVerdict(currentApprovalCheck(st)));
+  }
 }
 
 function cmdVerify(o) {
@@ -3322,6 +3464,7 @@ function cmdVerify(o) {
   try {
     const st = loadState(id);
     if (!['code', 'build'].includes(st.kind)) throw new UsageError('verify applies to code and build sessions');
+    guardStateHome(snapshotRepo(st));
     const check = currentApprovalCheck(st);
     const L = [
       `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}`,
@@ -3351,7 +3494,7 @@ function cmdVerify(o) {
         `  {"id": ${JSON.stringify(id)}, "action": "${ACTIONS.join('|')}", "note": "<evidence>"}`);
       const list = responses.length ? `[\n${responses.join(',\n')}\n]` : '[]';
       const more = st.round >= st.maxRounds ? ` --max-rounds ${st.round + 1}` : '';
-      if (more) L.push(`The round limit has been reached, so another round requires${more}.`);
+      if (more) L.push(`The round limit has been reached, so another round requires${more}. Get the owner's explicit permission first.`);
       L.push(`Send the changes back to ${engineName(st)}:`, '```bash',
         `node "${SELF}" reply --session ${st.id}${more} --responses - <<'DUET_JSON'`,
         `{"changes": "<what changed after the approval>", "responses": ${list}}`,
@@ -3431,7 +3574,7 @@ async function main() {
     ...Object.keys(process.env).filter((k) => /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(k)),
   ]) delete process.env[key];
   const { cmd, o } = parseArgs(process.argv.slice(2));
-  STATE_HOME = stateRoot();
+  STATE_HOME = path.resolve(stateRoot());
   try {
     await COMMANDS[cmd].run(o);
   } finally {

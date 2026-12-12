@@ -77,7 +77,7 @@ DUET_JSON
 
 ## Owner rulings
 
-When a deadlock or a parked issue goes to the user, offer both outcomes from the summary as the options in chat. If either is missing, describe both positions and invite a text answer. Relay the decision in the next review with `"owner": true` on that issue:
+On `ESCALATE`, offer both outcomes from the summary as the options in chat. If either is missing, describe both positions and invite a text answer. Relay the decision in the next review with `"owner": true` on that issue:
 
 - the user sides with the delegate: `"status": "withdrawn", "owner": true, "reply": "Owner decision: leave it as is"`;
 - the user sides with Claude: `"status": "open", "owner": true, "reply": "Owner decision: make this change"`. The delegate sees it as final and must comply.
@@ -85,6 +85,10 @@ When a deadlock or a parked issue goes to the user, offer both outcomes from the
 Write the reply in the user's language: “Owner decision”, “Решение владельца”, or “所有者决定” are equivalent introductions. The structured `owner` flag is authoritative regardless of wording; the runner marks the ruling `Owner decision (final)` when passing it to the delegate.
 
 An owner ruling resets the issue's dispute count, and the runner gives the delegate a turn to act on it even when the stall rule would stop the loop.
+
+At the round limit, the owner can explicitly authorize more rounds without deciding individual issues. Send an ordinary `review` with `--max-rounds` set to the agreed total. Give each listed issue your review status and leave `"owner": false` on any issue the owner did not decide. Reserve `"owner": true` for actual owner rulings.
+
+If the owner chooses to settle the issues at the limit, collect their decision on **every listed issue** before sending a single `review`. If all issues are withdrawn, send `approve` with the request check to record the decisions without another round. If any issue stays open by the owner's decision or the owner requires the full request, the delegate needs one more round to make changes. Ask the owner explicitly for permission unless the pane message already grants it. Send `revise` with all the decisions and `--max-rounds <N+1>` (for example, `--max-rounds 2` at round 1 of 1). Never raise the limit without the owner's permission.
 
 For an escalation about the owner's request, show both sides' `request_check` notes even if no issues are listed. Offer the deciding check's `require` and `accept` outcomes. If either is missing, describe what was requested and what was delivered. If the owner accepts the result, the next review can carry a request ruling:
 

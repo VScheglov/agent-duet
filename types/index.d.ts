@@ -3,6 +3,7 @@ export type DuetRequestChoice = 'require' | 'accept'
 export type DuetEscalation = {
   round: number
   openedAt: string // ledger timestamp when the pane first observed this escalation
+  atLimit?: boolean // earlier receipts and ordinary decisions cannot authorize an extra round
   picked: Record<string, DuetChoice | { side: DuetChoice; outcome: string }>
   sent: Record<string, DuetChoice> // issue id → side accepted by prompt.submit
   sentOutcomes?: Record<string, string> // the wording at submission, even if a later review revises it
@@ -72,7 +73,7 @@ export type DuetView = {
   owner: string | null // the Claude session id that drives the review; null for reviews from before owners
   isMine: boolean // this Claude session drives it (or it predates owners): only then the mod announces it
   updatedAt: string // the state's last write, ISO
-  codexModel: DuetModel // the running turn's, else the last round's; before 0.6.1, the session's own choice
+  codexModel: DuetModel // the pending turn's, else the last delegate round's; before 0.6.1, the session's own choice
   subject: string
   roles: { author: string; reviewer: string } // who writes and who reviews: Claude/Codex, or the reverse in a build
   round: number

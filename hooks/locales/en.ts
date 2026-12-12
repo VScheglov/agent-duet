@@ -71,7 +71,19 @@ export const en = {
   reviewChooseCodex: (id: string, engine = 'Codex') => `- ${id}: ${engine} is right — fix it and reply fixed with the note “by owner decision”`,
   reviewChooseClaude: (id: string) => `- ${id}: Claude is right — reply owner-decided`,
   chooseFirst: 'Choose a side for at least one issue first',
-  decisionsMessage: (id: string, lines: string) => `agent-duet ${id}: my decisions on disputed issues:\n${lines}\nContinue the agent-duet loop.`,
+  decisionsMessage: (id: string, lines: string, next = 'Continue the agent-duet loop.') =>
+    `agent-duet ${id}: my decisions on disputed issues:\n${lines}\n${next}`,
+  roundLimit: (round: string) => `Round limit reached (${round}). Decide every issue before sending.`,
+  picksLeft: (n: number) => `Decisions left: ${n}`,
+  roundHint: (author: string) =>
+    `Changing the work needs one more round. To finish without it, side with ${author} on every issue or reply in your own words.`,
+  sendAtLimit: (next: number | null) => next ? `Send and allow round ${next}` : 'Send final decisions',
+  requestLimit: (require: string, accept: string, next: number) =>
+    `The round limit has been reached. “${require}” allows round ${next}. “${accept}” records the decision without another round.`,
+  roundInstruction: (next: number | null) => next
+    ? `I allow exactly one more round. Pass --max-rounds ${next}.`
+    : 'My decision is final. Record all decisions without another round.',
+  roundReceipt: (next: number | null) => next ? `Round ${next} allowed` : 'No further round allowed',
   decisionsSent: 'Decisions sent to Claude',
   sentStatus: 'Sent to Claude',
   sentRuling: (side: string) => `Sent to Claude: ${side} is right`,
@@ -157,8 +169,8 @@ export const en = {
   requestOptions: { require: 'Require the request', accept: 'Accept as is' },
   choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
   quotedChoice: (text: string) => `“${text}”`,
-  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string) =>
-    `agent-duet ${id}: my decision on the request is “${choice}”${outcome ? ` · “${outcome}”` : ''}.\n${check}\nContinue the agent-duet loop.`,
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = 'Continue the agent-duet loop.') =>
+    `agent-duet ${id}: my decision on the request is “${choice}”${outcome ? ` · “${outcome}”` : ''}.\n${check}\n${next}`,
   widgetDecision: (ids: string) => ids ? `Needs your decision: ${ids}` : 'Review the request checks',
   taskCounts: (running: number, queued: number, total: number) =>
     ['Tasks', running && `${running} running`, queued && `${queued} queued`, `${total} total`].filter(Boolean).join(' · '),

@@ -122,7 +122,9 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   const dirs = [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
   on('fs.list', ($, e) => ({ value: e.path === STATE_ROOT ? dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) : [] }))
   on('fs.stat', ($, e) => {
-    if (e.path === STATE_ROOT) return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
+    if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages`) {
+      return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
+    }
     const file = at(e.path)
     return file === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: file.length, mtimeMs: NOW - 5000, isLink: false } }
   })
@@ -466,6 +468,44 @@ const REQUEST_LABELS = {
   zh: { require: '落实需求', accept: '接受现状' },
 }
 
+const LIMIT_LABELS = {
+  en: {
+    heading: 'Round limit reached', round: 'round 1 of 1', left: 'Decisions left: 1', counter: /^Decisions left:/,
+    all: 'Decide every issue', hint: /needs one more round.*reply in your own words/,
+    close: 'Send final decisions', allow: 'Send and allow round 2', require: 'allows round 2',
+    closed: 'No further round allowed', allowed: 'Round 2 allowed',
+    final: /final/i, without: 'without another round', extra: 'exactly one more round',
+  },
+  ru: {
+    heading: 'Лимит раундов достигнут', round: 'раунд 1 из 1', left: 'Осталось решений: 1', counter: /^Осталось решений:/,
+    all: 'по каждому замечанию', hint: /нужен ещё один раунд.*ответь своими словами/,
+    close: 'Отправить окончательные решения', allow: 'Отправить и разрешить раунд 2', require: 'разрешает раунд 2',
+    closed: 'Новый раунд не разрешён', allowed: 'Раунд 2 разрешён',
+    final: /окончательн/i, without: 'без нового раунда', extra: 'ровно один дополнительный раунд',
+  },
+  zh: {
+    heading: '已达到轮次上限', round: '第 1 轮，共 1 轮', left: '还需决定 1 项', counter: /^还需决定/,
+    all: '请对每个问题作出决定', hint: /需要再进行一轮.*用自己的话回复/,
+    close: '发送最终决定', allow: '发送并允许第 2 轮', require: '允许第 2 轮',
+    closed: '未允许新一轮', allowed: '已允许第 2 轮',
+    final: /最终/, without: '无需新一轮', extra: '仅允许再进行一轮',
+  },
+}
+
+function expectRoundConsent(language: typeof LANGUAGES[number], allow: boolean, message: string | undefined, receipt?: string) {
+  const labels = LIMIT_LABELS[language]
+  if (allow) {
+    expect(message).toContain(labels.extra)
+    expect(message).toContain('--max-rounds 2')
+    expect(receipt).toContain(labels.allowed)
+  } else {
+    expect(message).toMatch(labels.final)
+    expect(message).toContain(labels.without)
+    expect(message).not.toContain('--max-rounds')
+    expect(receipt).toContain(labels.closed)
+  }
+}
+
 const SIDE_LABELS = {
   en: { codex: 'Codex is right', claude: 'Claude is right', sent: 'Sent to Claude', hint: 'Or tell Claude in your own words' },
   ru: { codex: 'Прав Codex', claude: 'Прав Claude', sent: 'Отправлено Claude', hint: 'Или ответь Claude своими словами' },
@@ -524,6 +564,98 @@ test('a refused request decision can be sent again', { options: { language: 'ru'
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
     const sides = SIDE_LABELS[language]
+    const limit = LIMIT_LABELS[language]
+    const issues = { C1: ESCALATED.issues.C1, C2: ESCALATED.issues.C2 }
+    const atLimit = { ...ESCALATED, maxRounds: 1, issues,
+      decision: { action: 'escalate', cause: 'round-limit', issues: ['C1', 'C2'], reason: 'round limit 1 reached' } }
+    for (const allow of [false, true]) {
+      for (const kind of ['file', 'build']) {
+        test(`last ${kind} round on ${surface} in ${language} requires all picks before ${allow ? 'allowing round 2' : 'closing'}`, { options: { language } }, async ($, on) => {
+          const submissions: string[] = []
+          on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+          const build = kind === 'build'
+          const state = { ...atLimit, kind, subject: build ? { repo: '/work/csv-import', branch: 'export' } : atLimit.subject }
+          const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+          const warning = await ui.find({ type: 'Text', text: new RegExp(limit.heading) })
+          expect(warning?.text).toContain(limit.round)
+          expect(warning?.text).toContain(limit.all)
+          const close = build ? 'codex' : 'claude'
+          const change = build ? 'claude' : 'codex'
+          await ui.press({ key: `pick-${close}-C1` })
+          expect(await ui.find({ type: 'Text', text: limit.left })).toBeDefined()
+          expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+          await ui.press({ key: `pick-${allow ? change : close}-C2` })
+          expect(submissions).toHaveLength(0)
+          expect(await ui.find({ key: 'send-decisions' })).toMatchObject({ props: { label: allow ? limit.allow : limit.close } })
+          expect(await ui.find({ type: 'Text', text: limit.counter })).toBeUndefined()
+          const hint = await ui.find({ type: 'Text', text: limit.hint })
+          expect(hint?.props.dimColor).toBe(true)
+          expect(hint?.text).toContain(build ? 'Codex' : 'Claude')
+          await ui.press({ key: 'send-decisions' })
+          expect(submissions).toHaveLength(1)
+          expect(submissions[0]).toContain('C1:')
+          expect(submissions[0]).toContain('C2:')
+          const receipt = await ui.find({ type: 'Text', text: allow ? limit.allowed : limit.closed })
+          expectRoundConsent(language, allow, submissions[0], receipt?.text)
+          expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+          await ui.unmount()
+        })
+      }
+
+      test(`request at the limit on ${surface} in ${language} shows what ${allow ? 'requiring' : 'accepting'} allows`, { options: { language } }, async ($, on) => {
+        const submissions: string[] = []
+        on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+        const state = { ...atLimit, issues: {},
+          decision: { action: 'escalate', cause: 'request-check', issues: [], requestCheckRounds: { reviewer: 1 } },
+          rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'Export is missing.' } }],
+        }
+        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+        const request = await ui.find({ key: 'request-check' })
+        expect(request?.text).toContain(limit.require)
+        expect(request?.text).toContain(limit.without)
+        const choice = allow ? 'require' : 'accept'
+        await ui.press({ key: `request-${choice}` })
+        expect(submissions).toHaveLength(1)
+        expect(submissions[0]).toContain(REQUEST_LABELS[language][choice])
+        expectRoundConsent(language, allow, submissions[0], (await ui.find({ key: 'request-check' }))?.text)
+        await ui.unmount()
+      })
+    }
+
+    test(`one issue at the limit on ${surface} in ${language} needs a separate send`, { options: { language } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      const state = { ...atLimit, issues: { C1: issues.C1 }, decision: { ...atLimit.decision, issues: ['C1'] } }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      await ui.press({ key: 'pick-codex-C1' })
+      expect(submissions).toHaveLength(0)
+      expect(await ui.find({ type: 'Text', text: limit.counter })).toBeUndefined()
+      expect(await ui.find({ key: 'send-decisions' })).toMatchObject({ props: { label: limit.allow } })
+      await ui.press({ key: 'pick-claude-C1' })
+      expect(submissions).toHaveLength(0)
+      expect(await ui.find({ key: 'send-decisions' })).toMatchObject({ props: { label: limit.close } })
+      await ui.press({ key: 'send-decisions' })
+      expect(submissions).toHaveLength(1)
+      const receipt = await ui.find({ type: 'Text', text: limit.closed })
+      expectRoundConsent(language, false, submissions[0], receipt?.text)
+      await ui.unmount()
+    })
+
+    test(`a policy escalation on ${surface} in ${language} still accepts a partial set`, { options: { language } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      const state = { ...atLimit, decision: { ...ESCALATED.decision, cause: 'policy', issues: ['C1', 'C2'] } }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      await ui.press({ key: 'pick-codex-C1' })
+      await ui.press({ key: 'send-decisions' })
+      expect(submissions).toHaveLength(1)
+      expect(submissions[0]).toContain('C1:')
+      expect(submissions[0]).not.toContain('C2:')
+      expect(submissions[0]).not.toContain('--max-rounds')
+      expect(await ui.find({ key: 'pick-claude-C2' })).toBeDefined()
+      await ui.unmount()
+    })
+
     for (const bodyColumns of [44, 80]) {
       test(`one disputed issue on ${surface} in ${language} at ${bodyColumns} columns offers two direct choices`, { options: { language } }, async ($, on) => {
         const submissions: string[] = []

@@ -157,6 +157,66 @@ function snapshotFixture(name) {
   return { cwd, dir, file, env, run, ok, refs, saved, start };
 }
 
+await test('state home: refuse every kind before creating a session, ticket, worktree or branch', () => {
+  const { cwd, file } = snapshotFixture('visible-state');
+  fs.writeFileSync(file, 'changed\n');
+  const alias = path.join(tmp, 'project-link');
+  fs.symlinkSync(cwd, alias, 'dir');
+  const root = path.join(cwd, 'local', 'sessions');
+  const worktrees = git(['worktree', 'list', '--porcelain'], cwd);
+  const branches = git(['branch', '--list'], cwd);
+  scriptCodex([]);
+  for (const kind of ['code', 'build', 'audit', 'file', 'plan']) {
+    const subject = kind === 'code' ? [] : ['--subject', ['build', 'audit'].includes(kind) ? '-' : file];
+    const r = duet(['start', '--kind', kind, ...subject], {
+      cwd, input: "## Owner's request\n> Review the change.\n",
+      env: { AGENT_DUET_HOME: path.join(alias, 'local', 'sessions') },
+    });
+    assert.equal(r.code, 2, r.err);
+    assert.ok(r.err.includes(root), r.err);
+    assert.match(r.err, /session files.*reviewed content/i);
+    assert.match(r.err, /\.gitignore.*\.git\/info\/exclude.*AGENT_DUET_HOME.*outside/);
+    assert.ok(!fs.existsSync(root));
+    assert.equal(git(['worktree', 'list', '--porcelain'], cwd), worktrees);
+    assert.equal(git(['branch', '--list'], cwd), branches);
+    assert.ok(!fs.existsSync(fakeState));
+  }
+});
+
+await test('state home: Git metadata stays out of the approved tree, including through a symlink', () => {
+  const { cwd, file } = snapshotFixture('git-metadata');
+  const metadata = path.join(cwd, '.git');
+  const alias = path.join(tmp, 'metadata-link');
+  fs.symlinkSync(metadata, alias, 'dir');
+  fs.writeFileSync(file, 'changed\n');
+  for (const dir of [metadata, alias]) {
+    const root = path.join(dir, 'agent-duet');
+    const env = { AGENT_DUET_HOME: root };
+    scriptCodex([turn('approve', [])]);
+    const start = duet(['start', '--kind', 'code'], { cwd, env });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    const st = JSON.parse(fs.readFileSync(path.join(root, sid, 'state.json'), 'utf8'));
+    assert.equal(st.phase, 'done');
+    assert.equal(git(['ls-tree', '-r', '--name-only', st.approval.tree], cwd), 'file.txt\n');
+    const verify = duet(['verify', '--session', sid], { cwd, env });
+    assert.equal(verify.code, 0, verify.err + verify.out);
+  }
+  const visible = path.join(cwd, '.git-data', 'agent-duet');
+  const refused = duet(['start', '--kind', 'code'], { cwd, env: { AGENT_DUET_HOME: visible } });
+  assert.equal(refused.code, 2, refused.err);
+  assert.ok(!fs.existsSync(visible));
+
+  // A build's linked worktree may itself be under the common Git directory.
+  const linked = path.join(metadata, 'linked-worktree');
+  git(['worktree', 'add', '-q', '--detach', linked, 'HEAD'], cwd);
+  const local = path.join(linked, 'visible');
+  const nested = duet(['start', '--kind', 'code'], { cwd: linked, env: { AGENT_DUET_HOME: local } });
+  assert.equal(nested.code, 2, nested.err);
+  assert.ok(!fs.existsSync(local));
+  git(['worktree', 'remove', linked], cwd);
+});
+
 await test('snapshot refs protect every code round and pending retry from gc without affecting git log', () => {
   const { cwd, file, run, ok, refs, saved, start } = snapshotFixture('code');
   const history = git(['log', '--all'], cwd);
@@ -1316,6 +1376,245 @@ function approveBuild(sid, issues = []) {
   assert.match(r.out, /Decision: DONE/);
   return r;
 }
+
+for (const kind of ['code', 'build']) {
+  await test(`round limit: both printed ${kind} commands work, with every decision and explicit permission for changes`, () => {
+    const build = kind === 'build';
+    const open = [issue('C1', 'open'), issue('C2', 'open')];
+    for (const allow of [false, true]) {
+      const cwd = approvalRepo();
+      const file = path.join(cwd, 'reviewed.txt');
+      fs.writeFileSync(file, 'changed\n');
+      scriptCodex(build
+        ? [author('Implemented.'), author('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }])]
+        : [turn('revise', open), turn('approve', [issue('C1', 'resolved')])]);
+      const start = duet(['start', '--kind', kind, '--max-rounds', '1', ...(build ? ['--subject', '-'] : [])],
+        { cwd, env: realPolicy, input: requestSpec });
+      assert.equal(start.code, 0, start.err);
+      const sid = sessionId(start.out);
+      const summary = build ? duet(['review', '--session', sid, '--issues', '-'],
+        { cwd, env: realPolicy, input: reviewJSON('revise', open) }) : start;
+      assert.equal(summary.code, 0, summary.err);
+      assert.match(summary.out, /owner's decision on every listed issue.*C1, C2/);
+      assert.match(summary.out, /allow more rounds without deciding individual issues/);
+      assert.ok(summary.out.includes(build ? 'ordinary review' : 'ordinary reply'));
+      assert.match(summary.out, /--max-rounds <N>.*authorized/);
+      assert.match(summary.out, /without another round/);
+      assert.match(summary.out, /owner's explicit permission for one more round/);
+      const commands = [...summary.out.matchAll(/^```bash\n([\s\S]+?)\n```$/gm)].map((m) => m[1]);
+      assert.equal(commands.length, 2, summary.out);
+      assert.doesNotMatch(commands[0], /--max-rounds/);
+      assert.match(commands[1], /--max-rounds 2\b/);
+      const filled = commands.map((command, more) => {
+        const [header, ...lines] = command.split('\n');
+        const end = lines.pop();
+        const payload = JSON.parse(lines.join('\n').replaceAll(/<[^>]+>/g, 'Owner decision.')
+          .replace(/matches\|(?:narrowed\|)?unclear/, 'matches'));
+        const items = build ? payload.issues : payload.responses;
+        assert.deepEqual(items.map((item) => item.id), ['C1', 'C2']);
+        for (const [i, item] of items.entries()) {
+          if (build) assert.equal(item.owner, true);
+          const field = build ? 'status' : 'action';
+          if (more) item[field] = item[field].split('|')[i];
+          const expected = build ? ['open', 'withdrawn'] : ['fixed', 'owner-decided'];
+          assert.equal(item[field], expected[more ? i : 1]);
+        }
+        return { header, payload, end };
+      });
+      const send = ({ header, payload, end }) => spawnSync('sh', ['-c', [header, JSON.stringify(payload), end].join('\n')],
+        { cwd, env: { ...baseEnv, ...realPolicy }, encoding: 'utf8' });
+      const before = state(sid);
+      // With a higher limit a build review can leave issues open for the next turn.
+      for (const form of build ? [filled[0]] : filled) {
+        const partial = structuredClone(form);
+        (partial.payload.issues ?? partial.payload.responses).pop();
+        const missing = send(partial);
+        assert.equal(missing.status, 2, missing.stderr);
+        assert.match(missing.stderr, build ? /still open: C2/ : /missing: C2/);
+      }
+      const refused = send({ ...filled[1], header: filled[1].header.replace(' --max-rounds 2', '') });
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(refused.stderr, /owner's explicit permission.*--max-rounds 2/);
+      assert.deepEqual(state(sid), before);
+      assert.equal(calls().length, 1);
+      if (allow && !build) fs.writeFileSync(file, 'fixed\n');
+      const result = send(filled[Number(allow)]);
+      assert.equal(result.status, 0, result.stderr);
+      const after = state(sid);
+      assert.equal(after.round, allow ? 2 : 1);
+      assert.equal(after.maxRounds, after.round);
+      assert.equal(calls().length, after.round);
+      assert.equal(after.phase, allow && build ? 'awaiting-review' : 'done');
+      assert.equal(after.issues.C2.status, 'withdrawn');
+      if (allow && build) assert.match(calls()[1].prompt, /Owner decision \(final\): Owner decision\./);
+      if (!allow) assert.equal(after.issues.C1.status, 'withdrawn');
+      if (build) assert.equal(duet(['discard', '--session', sid]).code, 0);
+    }
+  });
+}
+
+await test('round limit: permission alone lets a build continue without turning review comments into owner rulings', () => {
+  const replies = [
+    { id: 'C1', action: 'fixed', note: 'Changed the implementation.' },
+    { id: 'C2', action: 'disputed', note: 'The current result matches the spec.' },
+  ];
+  const { sid } = approvalBuild({ maxRounds: 1, steps: [author('Revised.', replies)] });
+  const args = ['review', '--session', sid, '--issues', '-'];
+  const input = reviewJSON('revise', [reviewIssue('C1', 'open'), reviewIssue('C2', 'open')]);
+  const review = (...flags) => duet([...args, ...flags], { input, env: realPolicy });
+  assert.equal(review().code, 0);
+  const before = state(sid);
+  assert.equal(before.decision.cause, 'round-limit');
+  const refused = review();
+  assert.equal(refused.code, 2, refused.err);
+  assert.match(refused.err, /owner's explicit permission.*--max-rounds 2/);
+  assert.deepEqual(state(sid), before);
+  const result = review('--max-rounds', '3');
+  assert.equal(result.code, 0, result.err);
+  const after = state(sid);
+  assert.equal(after.round, 2);
+  assert.equal(after.maxRounds, 3);
+  assert.equal(after.issues.C2.author.action, 'disputed');
+  const prompt = calls()[1].prompt;
+  assert.match(prompt, /- C1 \[high\][\s\S]*- C2 \[high\]/);
+  assert.doesNotMatch(prompt, /Owner decision \(final\):/);
+  assert.equal(duet(['discard', '--session', sid]).code, 0);
+});
+
+await test('round limit: a reviewer can resolve or withdraw build issues without an owner ruling or another round', () => {
+  const { sid } = approvalBuild({ maxRounds: 1 });
+  const open = [reviewIssue('C1', 'open'), reviewIssue('C2', 'open')];
+  const result = duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('revise', open), env: realPolicy });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(state(sid).decision.cause, 'round-limit');
+  approveBuild(sid, [reviewIssue('C1', 'resolved'), reviewIssue('C2', 'withdrawn')]);
+  assert.equal(calls().length, 1);
+  assert.equal(state(sid).round, 1);
+  assert.equal(duet(['discard', '--session', sid]).code, 0);
+});
+
+await test('round limit: permission alone lets a file review continue with fixed and disputed answers', () => {
+  scriptCodex([turn('revise', [issue('C1', 'open'), issue('C2', 'open')]),
+    turn('approve', [issue('C1', 'resolved'), issue('C2', 'withdrawn')])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js', '--max-rounds', '1'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  assert.equal(state(sid).decision.cause, 'round-limit');
+  const input = responses('Fixed C1.', [
+    { id: 'C1', action: 'fixed', note: 'Changed the implementation.' },
+    { id: 'C2', action: 'disputed', note: 'Already correct.' },
+  ]);
+  const result = duet(['reply', '--session', sid, '--responses', '-', '--max-rounds', '3'], { input, env: realPolicy });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(state(sid).round, 2);
+  assert.equal(state(sid).maxRounds, 3);
+  assert.match(calls()[1].prompt, /action: fixed[\s\S]*action: disputed/);
+  assert.doesNotMatch(calls()[1].prompt, /Owner decision \(final\):/);
+});
+
+await test('state home: Git excludes keep both rounds, verification and read-only checks clean', () => {
+  const cwd = approvalRepo();
+  const root = path.join(cwd, 'local sessions');
+  const env = { ...realPolicy, AGENT_DUET_HOME: root };
+  const run = (args, input = '') => duet(args, { cwd, env, input });
+  const rule = path.join(cwd, '.git', 'info', 'exclude');
+  fs.writeFileSync(rule, '/local sessions/\n');
+  const edit = (value) => fs.writeFileSync(path.join(cwd, 'reviewed.txt'), value);
+  edit('first change\n');
+  scriptCodex([turn('revise', [issue('C1', 'open')]), turn('approve', [issue('C1', 'resolved')])]);
+  const start = run(['start', '--kind', 'code']);
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const file = path.join(root, sid, 'state.json');
+  const reply = ['reply', '--session', sid, '--responses', '-'];
+  const input = responses('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }]);
+  const verify = ['verify', '--session', sid];
+  const before = fs.readFileSync(file);
+  fs.writeFileSync(rule, '');
+  for (const command of [reply, verify]) {
+    const r = run(command, input);
+    assert.equal(r.code, 2, r.err);
+    assert.ok(r.err.includes(root), r.err);
+    assert.match(r.err, /\.gitignore.*\.git\/info\/exclude.*AGENT_DUET_HOME/);
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.equal(calls().length, 1);
+  }
+  fs.writeFileSync(rule, '/local sessions/\n');
+  edit('second change\n');
+  const result = run(reply, input);
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /Decision: DONE/);
+  const check = run(verify);
+  assert.equal(check.code, 0, check.err + check.out);
+  const { rounds } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const { snapshot } of rounds) {
+    assert.equal(git(['ls-tree', '-r', '--name-only', snapshot.tree, '--', 'local sessions'], cwd), '');
+  }
+  assert.match(calls()[1].prompt, /\+second change/);
+  assert.doesNotMatch(calls()[1].prompt, /local sessions|round-1\.prompt|events\.jsonl|report\.md/);
+
+  const approval = { ...turn('approve', [], matchingRequest).reply, checks: [], gaps: [] };
+  scriptCodex([{ reply: approval, write: { 'local sessions/test.log': 'session output' } }]);
+  const readOnly = run(['start', '--kind', 'code', '--engine', 'agy', '--sandbox', 'read-only']);
+  assert.equal(readOnly.code, 0, readOnly.err);
+  const saved = JSON.parse(fs.readFileSync(path.join(root, sessionId(readOnly.out), 'state.json'), 'utf8'));
+  assert.deepEqual(saved.rounds[0].readOnlyViolations, []);
+  assert.deepEqual(saved.rounds[0].readOnlyCheckWarnings, []);
+});
+
+await test('state home: review, finish and retry recheck the original repository', () => {
+  const cwd = approvalRepo();
+  const root = path.join(cwd, 'state');
+  const rule = path.join(cwd, '.gitignore');
+  const env = { ...realPolicy, AGENT_DUET_HOME: root };
+  fs.writeFileSync(rule, '/state/\n');
+  scriptCodex([author('Done.'), { fail: 'interrupted' }]);
+  const build = duet(['start', '--kind', 'build', '--subject', '-'], { cwd, env, input: requestSpec });
+  assert.equal(build.code, 0, build.err);
+  const bid = sessionId(build.out);
+  const failed = duet(['start', '--kind', 'file', '--subject', 'covered.txt'], { cwd, env });
+  assert.equal(failed.code, 1, failed.err);
+  const retry = /retry --session ([\w-]+)/.exec(failed.err)[1];
+  fs.writeFileSync(rule, '');
+  for (const [command, sid, args] of [['review', bid, ['--issues', '-']], ['finish', bid, ['--unreviewed']], ['retry', retry, []]]) {
+    const file = path.join(root, sid, 'state.json');
+    const before = fs.readFileSync(file);
+    const result = duet([command, '--session', sid, ...args], { env, input: reviewJSON('approve', []) });
+    assert.equal(result.code, 2, result.err);
+    assert.ok(result.err.includes(root), result.err);
+    assert.deepEqual(fs.readFileSync(file), before);
+  }
+  assert.equal(calls().length, 2);
+  assert.equal(duet(['discard', '--session', bid], { env }).code, 0);
+});
+
+await test('state home: a file review outside Git can keep sessions in its working directory', () => {
+  const cwd = fs.mkdtempSync(path.join(tmp, 'plain-files-'));
+  fs.writeFileSync(path.join(cwd, 'notes.txt'), 'Review this.');
+  scriptCodex([turn('approve', [])]);
+  const result = duet(['start', '--kind', 'file', '--subject', 'notes.txt'], { cwd, env: { AGENT_DUET_HOME: 'state' } });
+  assert.equal(result.code, 0, result.err);
+  assert.ok(fs.existsSync(path.join(cwd, 'state', sessionId(result.out), 'state.json')));
+});
+
+await test('state home: global excludes count but do not hide tracked files under the root', () => {
+  const cwd = approvalRepo();
+  const root = path.join(cwd, 'sessions');
+  const global = path.join(tmp, 'global-config');
+  const excludes = path.join(tmp, 'global-ignore');
+  fs.writeFileSync(excludes, '/sessions/\n');
+  git(['config', '--file', global, 'core.excludesFile', excludes], cwd);
+  const env = { AGENT_DUET_HOME: root, GIT_CONFIG_GLOBAL: global };
+  const start = () => duet(['start', '--kind', 'file', '--subject', 'covered.txt'], { cwd, env });
+  scriptCodex([turn('approve', [])]);
+  const ignored = start();
+  assert.equal(ignored.code, 0, ignored.err);
+  git(['add', '-f', `sessions/${sessionId(ignored.out)}/state.json`], cwd);
+  const tracked = start();
+  assert.equal(tracked.code, 2, tracked.err);
+  assert.match(tracked.err, /untracked/);
+  assert.equal(calls().length, 1);
+});
 
 await test('discard keeps the outcome of an approved build separate from the review decision across repeated reports', () => {
   const { sid, branch, worktree } = approvalBuild();
@@ -2539,6 +2838,78 @@ await test('brief file errors are usage errors and leave no session or Codex cal
 });
 
 // ---- model and effort, checked against the owner's Codex (a stand-in CODEX_HOME)
+
+await test('model: status keeps a recorded model, effort and tier across config changes and failed attempts', () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'switch-config-'));
+  const env = { CODEX_HOME: dir };
+  fs.writeFileSync(path.join(dir, 'models_cache.json'), JSON.stringify({ models: [
+    { slug: 'test-a', additional_speed_tiers: ['priority'] }, { slug: 'test-b' },
+  ] }));
+  const config = (model) => fs.writeFileSync(path.join(dir, 'config.toml'),
+    `model = "${model}"\nmodel_reasoning_effort = "high"\nservice_tier = "priority"\n`);
+  config('test-a');
+  scriptCodex([turn('revise', [issue('C1', 'open')]), { fail: 'interrupted' }, turn('approve', [issue('C1', 'resolved')])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js', '--max-rounds', '1'], { env });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const status = () => {
+    const r = duet(['status', '--session', sid], { env });
+    assert.equal(r.code, 0, r.err);
+    return r.out;
+  };
+  const first = /^Model: test-a \(config\) · high \(config\) · ⚡ Fast \(config\)/m;
+  assert.match(start.out, first);
+  config('test-b');
+  assert.match(status(), first);
+  const next = duet(['reply', '--session', sid, '--responses', '-', '--max-rounds', '2'], {
+    env, input: responses('Edited.', [{ id: 'C1', action: 'fixed', note: 'Changed.' }]),
+  });
+  assert.equal(next.code, 1, next.err);
+  config('test-a');
+  const failed = status();
+  assert.match(failed, /^Model: test-b \(config\) · high \(config\) · Codex/m);
+  assert.match(failed, /retry --session/);
+  assert.doesNotMatch(failed, /reply --session/, 'do not ask the owner to authorize the same round again');
+  config('test-b');
+  const retry = duet(['retry', '--session', sid], { env });
+  assert.equal(retry.code, 0, retry.err);
+  assert.match(retry.out, /^Model: test-b \(config\) · high \(config\) · Codex/m);
+  const old = state(sid);
+  for (const round of old.rounds) delete round.codexModel;
+  fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(old));
+  config('test-a');
+  assert.match(status(), first);
+});
+
+await test('model: build review, worktree rounds and final status show the last delegate model', () => {
+  for (const end of ['finish', 'discard']) {
+    const cwd = approvalRepo();
+    const dir = fs.mkdtempSync(path.join(tmp, 'build-model-'));
+    const env = { ...realPolicy, ...gitIdentity, CODEX_HOME: dir };
+    const config = (model) => fs.writeFileSync(path.join(dir, 'config.toml'), `model = "${model}"\n`);
+    config('test-a');
+    scriptCodex([author('Implemented.')]);
+    const start = duet(['start', '--kind', 'build', '--subject', '-'], { cwd, env, input: requestSpec });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    config('test-b');
+    const run = (command) => {
+      const options = command === 'review' ? ['--issues', '-'] : [];
+      const r = duet([command, '--session', sid, ...options], { cwd, env, input: reviewJSON('approve', []) });
+      assert.equal(r.code, 0, r.err);
+      return r.out;
+    };
+    const recorded = /^Model: test-a \(config\)/m;
+    assert.match(run('review'), recorded);
+    fs.writeFileSync(path.join(state(sid).subject.worktree, 'reviewed.txt'), 'post-approval edit\n');
+    assert.match(run('finish'), recorded);
+    assert.match(run('review'), recorded);
+    run(end);
+    assert.equal(state(sid).phase, end === 'finish' ? 'finished' : 'discarded');
+    assert.match(run('status'), recorded);
+  }
+});
+
 const codexHome = path.join(tmp, 'codex-home');
 fs.mkdirSync(codexHome);
 const levels = (...efforts) => efforts.map((effort) => ({ effort, description: effort }));
@@ -3649,9 +4020,26 @@ const finding = (fid, severity, title) => ({
 await test('language: a start option overrides the variable, and the variable overrides the pane', () => {
   const root = fs.mkdtempSync(path.join(tmp, 'language-order-'));
   fs.writeFileSync(path.join(root, 'pane-language'), 'zh\n');
+  const published = path.join(root, '.pane-languages');
+  fs.mkdirSync(published);
+  const session = { CLAUDE_CODE_SESSION_ID: 'Window_1-A' };
+  const fresh = path.join(published, session.CLAUDE_CODE_SESSION_ID);
+  const stale = path.join(published, 'old');
+  fs.writeFileSync(fresh, 'ru');
+  fs.writeFileSync(stale, 'en');
+  fs.writeFileSync(path.join(published, 'invalid'), 'unknown');
+  fs.writeFileSync(path.join(root, 'outside'), 'en');
+  const past = new Date(Date.now() - 31 * 86400_000);
+  fs.utimesSync(stale, past, past);
   // A quoted instruction in the owner's task must survive replacement of the template's own rule.
   const input = 'Quote this rule verbatim:\n- Write in the natural language of the task (English if unclear).';
   for (const [options, env, code, name] of [
+    [[], session, 'ru', 'Russian'],
+    [[], { ...session, AGENT_DUET_LANGUAGE: 'en' }, 'en', 'English'],
+    [['--language', 'zh'], { ...session, AGENT_DUET_LANGUAGE: 'en' }, 'zh', 'Simplified Chinese'],
+    [[], { CLAUDE_CODE_SESSION_ID: 'old' }, 'zh', 'Simplified Chinese'],
+    [[], { CLAUDE_CODE_SESSION_ID: 'invalid' }, 'zh', 'Simplified Chinese'],
+    [[], { CLAUDE_CODE_SESSION_ID: '../outside' }, 'zh', 'Simplified Chinese'],
     [[], {}, 'zh', 'Simplified Chinese'],
     [[], { AGENT_DUET_LANGUAGE: '' }, 'zh', 'Simplified Chinese'],
     [[], { AGENT_DUET_LANGUAGE: '  \t' }, 'zh', 'Simplified Chinese'],
@@ -3667,7 +4055,13 @@ await test('language: a start option overrides the variable, and the variable ov
     const prompt = calls()[0].prompt;
     assert.ok(prompt.includes(`<task>\n${input}\n</task>`), 'the owner’s text is preserved exactly');
     assertPromptLanguage(prompt.replace(input, ''), name);
+    assert.ok(!fs.existsSync(stale));
+    assert.equal(fs.readFileSync(fresh, 'utf8'), 'ru');
   }
+  const list = duet(['list', '--all'], { env: { AGENT_DUET_HOME: root } });
+  assert.equal(list.code, 0, list.err);
+  assert.match(list.out, /audit/);
+  assert.doesNotMatch(list.out, /pane-language|Window_1-A/);
 });
 
 await test('language: a missing, unknown or unreadable pane setting preserves the original audit prompt', () => {
@@ -3866,6 +4260,47 @@ const idsIn = (phase) => fs.readdirSync(home).filter((d) => {
   }
 });
 const oneSlot = { AGENT_DUET_MAX_PARALLEL: '1', AGENT_DUET_QUEUE_POLL_MS: '50' };
+
+await test('queue: simultaneous starts preserve ticket order after a ticket is lost and republished', async () => {
+  const queue = path.join(home, '.queue');
+  const slots = path.join(home, '.slots');
+  // Hold both processes at the head of the queue until their order is observable.
+  const barrier = path.join(queue, '000000000000000-barrier');
+  const fresh = path.join(queue, '000000000000001-fresh');
+  const stale = path.join(queue, '000000000000002-stale');
+  const orphan = path.join(slots, 'ticket-2147483647.tmp');
+  fs.writeFileSync(barrier, String(process.pid));
+  for (const file of [fresh, stale, orphan]) fs.writeFileSync(file, '');
+  fs.utimesSync(stale, 1, 1);
+  scriptCodex([{ ...turn('approve', []), delayMs: 300 }, turn('approve', [])]);
+  const starts = ['first', 'second'].map((name) =>
+    duetAsync(['start', '--kind', 'plan', '--subject', '-'], { cwd: tmp, env: oneSlot, input: name }));
+  let order;
+  try {
+    await waitFor(() => idsIn('queued').length === 2);
+    assert.ok(fs.existsSync(fresh));
+    assert.ok(!fs.existsSync(stale));
+    assert.ok(!fs.existsSync(orphan));
+    const tickets = fs.readdirSync(queue).filter((name) => ![barrier, fresh].includes(path.join(queue, name))).sort();
+    assert.equal(tickets.length, 2);
+    order = tickets.map((name) => name.slice(name.indexOf('-') + 1));
+    for (const [i, name] of tickets.entries()) {
+      assert.equal(fs.readFileSync(path.join(queue, name), 'utf8'), lockHolderPid(order[i]));
+    }
+    const removed = path.join(queue, tickets[0]);
+    fs.unlinkSync(removed);
+    await waitFor(() => fs.existsSync(removed));
+    assert.equal(fs.readFileSync(removed, 'utf8'), lockHolderPid(order[0]));
+    assert.equal(callCount(), 0);
+  } finally {
+    fs.rmSync(fresh, { force: true });
+    fs.rmSync(barrier, { force: true });
+  }
+  for (const r of await Promise.all(starts)) assert.equal(r.code, 0, r.err);
+  assert.deepEqual(calls().map(({ args }) => path.basename(path.dirname(args[args.indexOf('-o') + 1]))), order);
+  assert.deepEqual(fs.readdirSync(queue), []);
+  assert.deepEqual(fs.readdirSync(slots).filter((name) => name.endsWith('.tmp')), []);
+});
 
 await test('queue: a waiting build checks the branch at launch and can retry after restoration', async () => {
   const cwd = approvalRepo();

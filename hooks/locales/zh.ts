@@ -70,7 +70,19 @@ export const zh: Locale = {
   reviewChooseCodex: (id: string, engine = 'Codex') => `- ${id}: ${engine} 是对的 — 修复问题并回复 fixed，备注“所有者决定”`,
   reviewChooseClaude: (id: string) => `- ${id}: Claude 是对的 — 回复 owner-decided`,
   chooseFirst: '请先为至少一个问题选择支持的一方',
-  decisionsMessage: (id: string, lines: string) => `agent-duet ${id}: 我对争议问题的决定：\n${lines}\n继续 agent-duet 循环。`,
+  decisionsMessage: (id: string, lines: string, next = '继续 agent-duet 循环。') =>
+    `agent-duet ${id}: 我对争议问题的决定：\n${lines}\n${next}`,
+  roundLimit: (round: string) => `已达到轮次上限（${round}）。请对每个问题作出决定后再发送。`,
+  picksLeft: (n: number) => `还需决定 ${n} 项`,
+  roundHint: (author: string) =>
+    `修改成果需要再进行一轮。若要直接结束，请在每个问题上选择支持 ${author}，或用自己的话回复。`,
+  sendAtLimit: (next: number | null) => next ? `发送并允许第 ${next} 轮` : '发送最终决定',
+  requestLimit: (require: string, accept: string, next: number) =>
+    `已达到轮次上限。选择“${require}”将允许第 ${next} 轮。选择“${accept}”则记录决定，无需新一轮。`,
+  roundInstruction: (next: number | null) => next
+    ? `我仅允许再进行一轮。请传入 --max-rounds ${next}。`
+    : '这是我的最终决定。请记录所有决定，无需新一轮。',
+  roundReceipt: (next: number | null) => next ? `已允许第 ${next} 轮` : '未允许新一轮',
   decisionsSent: '已将决定发送给 Claude',
   sentStatus: '已发送给 Claude',
   sentRuling: (side: string) => `已发送给 Claude：${side} 是对的`,
@@ -156,8 +168,8 @@ export const zh: Locale = {
   requestOptions: { require: '落实需求', accept: '接受现状' },
   choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
   quotedChoice: (text: string) => `“${text}”`,
-  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string) =>
-    `agent-duet ${id}: 我对需求的决定是“${choice}”${outcome ? ` · “${outcome}”` : ''}。\n${check}\n继续 agent-duet 循环。`,
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = '继续 agent-duet 循环。') =>
+    `agent-duet ${id}: 我对需求的决定是“${choice}”${outcome ? ` · “${outcome}”` : ''}。\n${check}\n${next}`,
   widgetDecision: (ids: string) => ids ? `请你决定：${ids}` : '查看需求核对结果',
   taskCounts: (running: number, queued: number, total: number) =>
     ['任务', running && `${running} 个运行中`, queued && `${queued} 个排队中`, `共 ${total} 个`].filter(Boolean).join(' · '),

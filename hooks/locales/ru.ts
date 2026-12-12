@@ -76,7 +76,19 @@ export const ru: Locale = {
   reviewChooseCodex: (id: string, engine = 'Codex') => `- ${id}: прав ${engine} — исправь и ответь fixed с пометкой «по решению владельца»`,
   reviewChooseClaude: (id: string) => `- ${id}: прав Claude — ответь owner-decided`,
   chooseFirst: 'Сначала выбери сторону хотя бы по одному замечанию',
-  decisionsMessage: (id: string, lines: string) => `agent-duet ${id}: мои решения по спорным замечаниям:\n${lines}\nПродолжай цикл agent-duet.`,
+  decisionsMessage: (id: string, lines: string, next = 'Продолжай цикл agent-duet.') =>
+    `agent-duet ${id}: мои решения по спорным замечаниям:\n${lines}\n${next}`,
+  roundLimit: (round: string) => `Лимит раундов достигнут (${round}). Перед отправкой прими решение по каждому замечанию.`,
+  picksLeft: (n: number) => `Осталось решений: ${n}`,
+  roundHint: (author: string) =>
+    `Для изменений нужен ещё один раунд. Чтобы завершить без него, выбери сторону ${author} по всем замечаниям или ответь своими словами.`,
+  sendAtLimit: (next: number | null) => next ? `Отправить и разрешить раунд ${next}` : 'Отправить окончательные решения',
+  requestLimit: (require: string, accept: string, next: number) =>
+    `Лимит раундов достигнут. Выбор «${require}» разрешает раунд ${next}. Выбор «${accept}» фиксирует решение без нового раунда.`,
+  roundInstruction: (next: number | null) => next
+    ? `Разрешаю ровно один дополнительный раунд. Передай --max-rounds ${next}.`
+    : 'Мой выбор окончательный. Запиши все решения без нового раунда.',
+  roundReceipt: (next: number | null) => next ? `Раунд ${next} разрешён` : 'Новый раунд не разрешён',
   decisionsSent: 'Решения отправлены Claude',
   sentStatus: 'Отправлено Claude',
   sentRuling: (side: string) => `Отправлено Claude: прав ${side}`,
@@ -162,8 +174,8 @@ export const ru: Locale = {
   requestOptions: { require: 'Выполнить требование', accept: 'Принять как есть' },
   choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
   quotedChoice: (text: string) => `«${text}»`,
-  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string) =>
-    `agent-duet ${id}: моё решение по запросу — «${choice}»${outcome ? ` · «${outcome}»` : ''}.\n${check}\nПродолжай цикл agent-duet.`,
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = 'Продолжай цикл agent-duet.') =>
+    `agent-duet ${id}: моё решение по запросу — «${choice}»${outcome ? ` · «${outcome}»` : ''}.\n${check}\n${next}`,
   widgetDecision: (ids: string) => ids ? `Нужно твоё решение: ${ids}` : 'Посмотри результаты сверки с запросом',
   taskCounts: (running: number, queued: number, total: number) =>
     ['Задачи', running && `идут ${running}`, queued && `в очереди ${queued}`, `всего ${total}`].filter(Boolean).join(' · '),

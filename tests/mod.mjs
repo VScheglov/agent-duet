@@ -149,16 +149,95 @@ await test('rename: legacy language settings survive, with explicit new language
 
 await test('the pane publishes its resolved language on first use and after each language change', async () => {
   const root = path.join(tmp, 'new-install', 'nested', 'state');
+  const entry = path.join(root, '.pane-languages', 'claude-me');
   for (const [option, expected] of [['ru', 'ru'], ['zh', 'zh'], ['en', 'en'], ['auto', 'ru']]) {
+    if (fs.existsSync(entry)) fs.utimesSync(entry, 1, 1);
     const engine = await boot(compiled, {
       cwd: repo, options: { language: option },
       env: { HOME: os.homedir(), AGENT_DUET_HOME: root, LANG: 'ru_RU.UTF-8' },
     });
     assert.equal(fs.readFileSync(path.join(root, 'pane-language'), 'utf8').trim(), expected);
+    assert.equal(fs.readFileSync(entry, 'utf8').trim(), expected);
+    assert.ok(fs.statSync(entry).mtimeMs > 1000);
     await engine.tick();
     assert.deepEqual(engine.atoms.get('agent-duet:list'), []);
     assert.doesNotMatch(lines(await engine.render('Pane')).join('\n'), /pane-language/);
   }
+});
+
+await test('two Claude windows publish independent languages in either order, with a shared fallback', async () => {
+  const windows = [['window-A', 'en'], ['window_B', 'ru']];
+  for (const order of [windows, [...windows].reverse()]) {
+    const root = path.join(tmp, `windows-${order[0][0]}`);
+    const publish = (sessionId, language) => boot(compiled, {
+      cwd: repo, sessionId, options: { language }, env: { HOME: os.homedir(), AGENT_DUET_HOME: root },
+    });
+    const start = (owner, variable, ...args) => {
+      scriptCodex([turn('approve', [])]);
+      const r = duet(['start', '--kind', 'file', '--subject', 'a.js', ...args], '', {
+        AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: owner, AGENT_DUET_LANGUAGE: variable,
+      });
+      assert.equal(r.code, 0, r.err);
+      return JSON.parse(fs.readFileSync(path.join(root, sessionId(r.out), 'state.json'), 'utf8')).language;
+    };
+    const first = await publish(...order[0]);
+    await publish(...order[1]);
+    const decoy = path.join(root, '.pane-languages', 'state.json');
+    fs.writeFileSync(decoy, JSON.stringify({
+      id: '.pane-languages', owner: order[0][0], cwd: repo, kind: 'code', phase: 'awaiting-author', updatedAt: new Date().toISOString(),
+    }));
+    await first.tick();
+    assert.deepEqual(first.atoms.get('agent-duet:list'), []);
+    assert.ok(!first.reads.includes(decoy));
+    for (const [owner, language] of windows) assert.equal(start(owner), language);
+    assert.equal(start(undefined), order[1][1]);
+    assert.equal(start('window-A', 'zh'), 'zh');
+    assert.equal(start('window-A', 'zh', '--language', 'ru'), 'ru');
+
+    const outside = path.join(root, 'other-language');
+    fs.writeFileSync(outside, 'zh');
+    await publish('../other-language', 'en');
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'zh');
+    assert.equal(start('../other-language'), 'en');
+  }
+});
+
+await test('publishing a window language leaves linked directories and files alone', async () => {
+  for (const link of ['directory', 'file']) {
+    const root = path.join(tmp, `language-link-${link}`);
+    const entries = path.join(root, '.pane-languages');
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside, { recursive: true });
+    const target = path.join(outside, 'claude-me');
+    fs.writeFileSync(target, 'zh');
+    if (link === 'directory') fs.symlinkSync(outside, entries);
+    else {
+      fs.mkdirSync(entries);
+      fs.symlinkSync(target, path.join(entries, 'claude-me'));
+    }
+    await boot(compiled, { cwd: repo, options: { language: 'en' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: root } });
+    assert.equal(fs.readFileSync(target, 'utf8'), 'zh');
+    assert.equal(fs.readFileSync(path.join(root, 'pane-language'), 'utf8').trim(), 'en');
+  }
+});
+
+await test('the pane and status keep the completed Codex model when config.toml changes', async () => {
+  const codex = path.join(tmp, 'model-history');
+  const config = path.join(codex, 'config.toml');
+  const env = { AGENT_DUET_HOME: path.join(tmp, 'model-state'), CODEX_HOME: codex };
+  fs.mkdirSync(codex);
+  fs.writeFileSync(config, 'model = "test-a"\n');
+  scriptCodex([turn('approve', [])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], '', env);
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  fs.writeFileSync(config, 'model = "test-b"\n');
+  const status = duet(['status', '--session', sid], '', env);
+  assert.equal(status.code, 0, status.err);
+  assert.match(status.out, /Model: test-a \(config\)/);
+  const engine = await boot(compiled, { cwd: repo, options: { language: 'en' }, env: { HOME: os.homedir(), ...env } });
+  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  assert.match(lines(await openDetails(engine)).join('\n'), /Model: test-a \(from config\)/);
 });
 
 await test('rename: mod prefers the new home, falls back without moving, and follows the migrated link', async () => {
@@ -1161,6 +1240,20 @@ const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
 
+await test('model details follow the last delegate turn across worktree-only rounds and a failed attempt', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const recorded = { model: 'test-a', effort: 'high', fromConfig: ['model', 'tier'], tier: 'priority' };
+  const rounds = [{ n: 1, codexModel: recorded }, { n: 2, kind: 'post-approval' }, { n: 3, kind: 'snapshot-recovery' }];
+  const build = { ...buildOf('model'), round: 3, rounds, issues: {} };
+  write({ ...build, phase: 'done' });
+  await engine.tick();
+  assert.match(paneText(await openDetails(engine)), /Model: test-a \(from config\) · high · ⚡ Fast \(from config\)/);
+  const pending = { round: 4, error: 'failed', codexModel: { model: 'test-b', effort: 'low', fromConfig: [] } };
+  write({ ...build, phase: 'codex-failed', pending });
+  await engine.tick();
+  assert.match(paneText(await openDetails(engine)), /Model: test-b · low/);
+});
+
 // Draw a terminal settings row from its fixed controls and flexible caption. Count display
 // cells for the three locales and keep overlong words intact so overflow fails the test.
 function terminalSettingLines(row, columns, language) {
@@ -2132,6 +2225,102 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
 
   for (const surface of ['terminal', 'desktop', 'mobile']) {
     const bodyColumns = surface === 'mobile' ? 44 : 80;
+    for (const build of [false, true]) {
+      await test(`the last ${build ? 'build' : 'review'} round needs every decision and explicit consent (${language}, ${surface})`, async () => {
+        const close = build ? 'codex' : 'claude';
+        const change = build ? 'claude' : 'codex';
+        for (const allow of [false, true]) {
+          const { engine, write, sid } = await languageEngine({ language });
+          write({ ...(build ? buildOf('limit') : {}), phase: 'escalated', maxRounds: 1,
+            decision: { action: 'escalate', cause: 'round-limit', issues: ['C1', 'C2'], reason: 'round limit 1 reached' },
+            issues: { C1: issue('C1', 'open'), C2: issue('C2', 'open') },
+          });
+          await engine.tick();
+          const draw = () => engine.render('Pane', { surface, bodyColumns });
+          await engine.press(await draw(), `pick-${close}-C1`);
+          const partial = await draw();
+          assert.equal(byKey(partial, 'send-decisions'), undefined);
+          assert.match(paneText(byKey(partial, 'picks-left')), /1/);
+          await engine.press(partial, `pick-${close}-C2`);
+          let ready = await draw();
+          const final = byKey(ready, 'send-decisions').props.label;
+          if (allow) {
+            await engine.press(ready, `pick-${change}-C1`);
+            // A queued click on the previous final button cannot authorize another round.
+            await engine.press(ready, 'send-decisions');
+            ready = await draw();
+            const label = byKey(ready, 'send-decisions').props.label;
+            assert.notEqual(label, final);
+            assert.match(label, /2/);
+          }
+          assert.equal(byKey(ready, 'picks-left'), undefined);
+          const roundHint = { en: /reply in your own words/, ru: /ответь своими словами/, zh: /用自己的话回复/ }[language];
+          assert.ok(nodes(ready).some((n) => n.type === 'Text' && n.props.dimColor && roundHint.test(paneText(n))));
+          assert.deepEqual(engine.submitted, []);
+          await engine.press(ready, 'send-decisions');
+          await engine.press(ready, 'send-decisions');
+          assert.equal(engine.submitted.length, 1);
+          const [message] = engine.submitted;
+          assert.ok(message.startsWith(`agent-duet ${sid}:`));
+          assert.match(message, build ? /C2:.*status withdrawn, owner: true/ : /C2:.*owner-decided/);
+          if (allow) {
+            assert.match(message, /--max-rounds 2\b/);
+            assert.match(message, build ? /C1:.*Claude.*owner: true/ : /C1:.*fixed/);
+            if (build) assert.match(message, LANGUAGE_TEXT[language].ownerMarker);
+          } else {
+            assert.doesNotMatch(message, /--max-rounds/);
+            assert.match(message, build ? /C1:.*status withdrawn, owner: true/ : /C1:.*owner-decided/);
+          }
+          const sentPane = await draw();
+          assert.equal(byKey(sentPane, 'send-decisions'), undefined);
+          assert.ok(byKey(sentPane, 'round-receipt'));
+          assert.equal(engine.atoms.get('agent-duet:view').maxRounds, 1);
+        }
+      });
+    }
+
+    await test(`only the round limit defers a single decision and blocks a partial set (${language}, ${surface})`, async () => {
+      const { engine, write } = await languageEngine({ language });
+      const draw = () => engine.render('Pane', { surface, bodyColumns });
+      const state = { kind: 'plan', maxRounds: 1, phase: 'escalated', issues: { C1: issue('C1', 'open') } };
+      write({ ...state, decision: { action: 'escalate', cause: 'round-limit', issues: ['C1'], reason: 'round limit 1 reached' } });
+      await engine.tick();
+      await engine.press(await draw(), 'pick-codex-C1');
+      assert.deepEqual(engine.submitted, []);
+      await engine.press(await draw(), 'send-decisions');
+      assert.match(engine.submitted[0], /--max-rounds 2\b/);
+      write({ ...state, ...escalation('C1') });
+      await engine.tick();
+      await engine.press(await draw(), 'pick-codex-C1');
+      assert.equal(engine.submitted.length, 2);
+      assert.doesNotMatch(engine.submitted[1], /--max-rounds/);
+      write({ ...escalation('C1', 'C2'), round: 2, maxRounds: 2 });
+      await engine.tick();
+      await engine.press(await draw(), 'pick-claude-C1');
+      await engine.press(await draw(), 'send-decisions');
+      assert.equal(engine.submitted.length, 3);
+      assert.match(engine.submitted[2], /C1:.*owner-decided/);
+      assert.doesNotMatch(engine.submitted[2], /C2:|--max-rounds/);
+    });
+
+    await test(`requiring the request at the limit grants one round and accepting it grants none (${language}, ${surface})`, async () => {
+      for (const [digit, label] of [['1', requireLabel], ['2', acceptLabel]]) {
+        const { engine, write } = await languageEngine({ language });
+        write({ ...requestEscalation, maxRounds: 2 });
+        await engine.tick();
+        const draw = () => engine.render('Pane', { surface, bodyColumns });
+        const pane = await draw();
+        assert.match(paneText(byKey(pane, 'request-check')), /3/);
+        await engine.hotkey(pane, digit);
+        assert.equal(engine.submitted.length, 1);
+        const [message] = engine.submitted;
+        assert.ok(message.includes(label));
+        if (digit === '1') assert.match(message, /--max-rounds 3\b/);
+        else assert.doesNotMatch(message, /--max-rounds/);
+        assert.equal(byKey(await draw(), 'request-require'), undefined);
+      }
+    });
+
     await test(`one press sends the full plain-text outcome once, even from a clipped button (${language}, ${surface})`, async () => {
       const { engine, write, sid } = await languageEngine({ language });
       const choices = { codex: choice(wideOutcome), claude: choice('Lowercase all') };
