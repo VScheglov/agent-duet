@@ -10,6 +10,7 @@ export const zh: Locale = {
   status: { resolved: '已解决', withdrawn: '已撤回' },
   verificationLabels: { executed: '已执行', partial: '部分执行', 'static-analysis-only': '仅静态分析', unknown: '未知' },
   verificationStatus: (label: string) => `验证：${label}`,
+  doneWithFailures: (build: boolean, n: number) => `${build ? '开发' : '审查'}完成 · ${n} 项检查失败`,
   verificationChecks: { skipped: '已跳过', failed: '失败', unconfirmed: '未确认', contradicted: '与事件矛盾' },
   verificationConfirmed: (confirmed: number, total: number) => `已确认 ${confirmed}/${total}`,
   verificationGaps: (gaps: string, engine = 'Codex') => `${engine} 未检查：${gaps}`,
@@ -55,7 +56,9 @@ export const zh: Locale = {
   continuePrompt: '继续 agent-duet',
   toastEscalated: (tag: string, issues: string) => `${tag}agent-duet: 需要你决定${issues ? ` — ${issues}` : ''}。打开面板：/duet`,
   toastAuditDone: (tag: string, n: number) => `${tag}agent-duet: 审计完成，发现 ${n} 个问题 ✓`,
-  toastReviewDone: (tag: string, n: number) => `${tag}agent-duet: 审查完成，共 ${n} 轮 ✓`,
+  toastReviewDone: (tag: string, n: number, warning = '') => warning
+    ? `${tag}⚠️ agent-duet · ${warning} · 共 ${n} 轮`
+    : `${tag}agent-duet: 审查完成，共 ${n} 轮 ✓`,
   toastFailed: (tag: string, failure: string) => `${tag}agent-duet: 本轮未完成 — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `当前没有可停止的 ${engine} 轮次。`,
   stopUnverified: '无法确认该进程属于所选轮次。',

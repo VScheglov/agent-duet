@@ -68,7 +68,11 @@ const responses = (changes, list) => JSON.stringify({ changes, responses: list }
 function assertPromptLanguage(prompt, language) {
   const rule = prompt.split('\n\n').find((paragraph) => paragraph.includes(language) && /progress notes/i.test(paragraph));
   assert.ok(rule, `missing instruction for progress notes in ${language}`);
+  assert.ok(rule.startsWith(`Write your messages to people about the work in ${language}`));
+  assert.match(rule, /The session language applies only to these messages\./);
+  assert.match(rule, /follow the language already used in the corresponding project files and commit history/);
   for (const term of ['summaries', 'questions', 'findings', 'titles', 'bodies', 'recommendations', 'replies',
+    'comments', 'test names', 'messages in code', 'documentation', 'commit messages',
     'checks', 'request_check', 'code', 'commands', 'paths', 'identifiers', 'field names', 'status values', 'quoted lines']) {
     assert.ok(rule.includes(term), `language rule must cover ${term}`);
   }
@@ -726,7 +730,7 @@ await test('--sandbox rejects an unknown mode before creating a session', () => 
   assert.equal(fs.readdirSync(home).length, before);
 });
 
-await test('Опечатка и чужой параметр каждой команды отклоняются до создания состояния', () => {
+await test('each command rejects typos and unsupported options before creating state', () => {
   const { dir, run } = snapshotFixture('option-scope');
   scriptCodex([]);
   const cases = [
@@ -755,9 +759,9 @@ await test('Опечатка и чужой параметр каждой ком�
   assert.ok(!fs.existsSync(fakeState));
 });
 
-await test('После прерывания режим доступа сохраняется, отказ предшествует блокировке', () => {
+await test('an interrupted turn keeps its sandbox and rejects invalid options before locking', () => {
   const { dir, file: subjectFile, run, ok } = snapshotFixture('retry-mode');
-  fs.writeFileSync(subjectFile, 'Изменение для ревью.\n');
+  fs.writeFileSync(subjectFile, 'Change for review.\n');
   scriptCodex([{ interrupt: true }, turn('approve', [])]);
   const start = run(['start', '--kind', 'code', '--sandbox', 'read-only', '--sandbox', 'workspace-write']);
   assert.equal(start.code, 1, start.err);
@@ -788,7 +792,7 @@ await test('После прерывания режим доступа сохра
   assert.ok(calls()[1].args.includes('sandbox_mode="workspace-write"'));
 });
 
-await test('Диагностика старой сессии остаётся английской и сохраняет старое хранилище', () => {
+await test('legacy sessions keep their storage location and report errors in English', () => {
   const { cwd, env } = snapshotFixture('legacy-options');
   const xdg = path.join(tmp, 'xdg-for-options');
   const legacy = path.join(xdg, 'codex-duet');
@@ -1208,6 +1212,55 @@ function approveBuild(sid, issues = []) {
   return r;
 }
 
+await test('discard keeps the outcome of an approved build separate from the review decision across repeated reports', () => {
+  const { sid, branch, worktree } = approvalBuild();
+  approveBuild(sid);
+  const before = state(sid);
+  const reportFile = path.join(home, sid, 'report.md');
+  assert.match(fs.readFileSync(reportFile, 'utf8'), /Outcome: done/);
+  const closed = duet(['discard', '--session', sid], { env: { CLAUDE_CODE_SESSION_ID: 'claude-closed' } });
+  assert.equal(closed.code, 0, closed.err);
+  const after = state(sid);
+  assert.deepEqual(after.decision, before.decision);
+  assert.deepEqual(after.discard, { at: after.discard.at, phase: 'done', round: 1, by: { claudeSession: 'claude-closed' } });
+  assert.equal(new Date(after.discard.at).toISOString(), after.discard.at);
+  const outcome = `discarded (from done) at ${after.discard.at}, round 1, by Claude session claude-closed`;
+  const saved = fs.readFileSync(reportFile, 'utf8');
+  assert.ok(saved.includes(`Outcome: ${outcome}`));
+  assert.match(saved, /Claude: approve — review: approve/);
+  for (let n = 0; n < 2; n++) {
+    const report = duet(['report', '--session', sid]);
+    assert.equal(report.code, 0, report.err);
+    assert.equal(report.out, saved);
+    assert.equal(fs.readFileSync(reportFile, 'utf8'), saved);
+  }
+  const status = duet(['status', '--session', sid]);
+  assert.equal(status.code, 0, status.err);
+  assert.ok(status.out.includes(`build ${outcome}`));
+  for (const text of [saved, status.out]) {
+    assert.ok(text.includes(`Last decision: done — ${before.decision.reason}`));
+    assert.ok(text.includes(`Branch ${branch} and worktree ${worktree} were deleted.`));
+    assert.doesNotMatch(text, /Outcome: done|finish --session|retry --session|codex resume|git (?:-C|merge|branch)/);
+  }
+
+  // In 0.16.1 discard changed only the phase and left the report on disk untouched.
+  delete after.discard;
+  fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(after));
+  fs.writeFileSync(reportFile, 'Outcome: done\n');
+  const legacy = duet(['report', '--session', sid]);
+  assert.equal(legacy.code, 0, legacy.err);
+  assert.match(legacy.out, /^- Outcome: discarded$/m);
+  assert.equal(fs.readFileSync(reportFile, 'utf8'), legacy.out);
+  const oldStatus = duet(['status', '--session', sid]);
+  assert.equal(oldStatus.code, 0, oldStatus.err);
+  assert.match(oldStatus.out, /build discarded/);
+  for (const text of [legacy.out, oldStatus.out]) {
+    assert.match(text, /Last decision: done/);
+    assert.ok(text.includes(`Branch ${branch} and worktree ${worktree} were deleted.`));
+    assert.doesNotMatch(text, /discarded \(from|by Claude session|Outcome: done/);
+  }
+});
+
 await test('approval: build drift commits nothing and returns an approved-to-current round; approving it can finish', () => {
   const { sid, dir, worktree, branch, base } = approvalBuild();
   approveBuild(sid);
@@ -1381,6 +1434,17 @@ await test('approval: --unreviewed skips drift and hook checks but reports paths
   assert.match(report, /owner finished without an approval/i);
 });
 
+function runVerifyReply(output, cwd, ids) {
+  const command = /^```bash\n([\s\S]+?)\n```$/m.exec(output)?.[1];
+  assert.ok(command, output);
+  const filled = command.replace('<what changed after the approval>', 'Changed after approval.')
+    .replaceAll('fixed|disputed|needs-user|owner-decided', 'fixed').replaceAll('<evidence>', 'Edited reviewed.txt.');
+  const payload = JSON.parse(filled.split('\n').slice(1, -1).join('\n'));
+  assert.deepEqual(payload.responses, ids.map((id) => ({ id, action: 'fixed', note: 'Edited reviewed.txt.' })));
+  const reply = spawnSync('sh', ['-c', filled], { cwd, env: { ...baseEnv, ...realPolicy }, encoding: 'utf8' });
+  assert.equal(reply.status, 0, reply.stderr);
+}
+
 await test('approval: code verify and done status detect edits, and the printed reply re-reviews them', () => {
   const dir = approvalRepo();
   fs.writeFileSync(path.join(dir, 'reviewed.txt'), 'approved\n');
@@ -1412,16 +1476,69 @@ await test('approval: code verify and done status detect edits, and the printed 
   assert.equal(status.code, 0, status.err);
   assert.match(status.out, /differs from the approved tree: 2 path\(s\)\n$/);
   assert.doesNotMatch(status.out, /edited-after-review|never-reviewed/);
-  const reply = duet(['reply', '--session', sid, '--responses', '-'], {
-    input: responses('Changed after approval.', []), cwd: dir, env: realPolicy,
-  });
-  assert.equal(reply.code, 0, reply.err);
+  assert.doesNotMatch(drift.out, /--max-rounds/);
+  runVerifyReply(drift.out, dir, []);
   assert.equal(state(sid).round, 2);
   assert.equal(calls().length, 2);
   assert.match(calls()[1].prompt, /\+edited/);
   assert.notEqual(state(sid).approval.tree, approved.tree);
   git(['add', '-A'], dir);
   assert.equal(duet(['verify', '--session', sid]).code, 0);
+});
+
+for (const atLimit of [false, true]) {
+  await test(`verify includes open issues in the re-review command ${atLimit ? 'at' : 'below'} the round limit`, () => {
+    const cwd = approvalRepo();
+    const file = path.join(cwd, 'reviewed.txt');
+    fs.writeFileSync(file, 'approved\n');
+    const issues = [issue('C1', 'open', 'low')];
+    if (atLimit) issues.push(issue('C2', 'open', 'medium'));
+    scriptCodex([turn('approve', issues), turn('approve', issues.map((i) => ({ ...i, status: 'resolved' })))]);
+    const start = duet(['start', '--kind', 'code', '--max-rounds', atLimit ? '1' : '5'], { cwd, env: realPolicy });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    assert.equal(state(sid).phase, 'done');
+    fs.writeFileSync(file, 'edited\n');
+    const drift = duet(['verify', '--session', sid], { cwd });
+    assert.equal(drift.code, 1, drift.err);
+    if (atLimit) assert.match(drift.out, /another round requires --max-rounds 2/);
+    else assert.doesNotMatch(drift.out, /--max-rounds/);
+    runVerifyReply(drift.out, cwd, atLimit ? ['C2', 'C1'] : ['C1']);
+    const after = state(sid);
+    assert.equal(after.round, 2);
+    assert.equal(after.maxRounds, atLimit ? 2 : 5);
+    assert.equal(after.phase, 'done');
+    assert.match(calls()[1].prompt, /\+edited/);
+  });
+}
+
+await test('verify leaves parked issues to the owner and skips closed issues', () => {
+  const cwd = approvalRepo();
+  const file = path.join(cwd, 'reviewed.txt');
+  fs.writeFileSync(file, 'approved\n');
+  scriptCodex([
+    turn('revise', [issue('C1', 'open', 'low'), issue('C2', 'open')]),
+    turn('approve', [issue('C2', 'resolved'), issue('C3', 'open', 'low')]),
+    turn('approve', [issue('C3', 'resolved', 'low')]),
+  ]);
+  const start = duet(['start', '--kind', 'code'], { cwd });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const approved = duet(['reply', '--session', sid, '--responses', '-'], {
+    cwd, env: { FIXTURE_DECISIONS: '{"2":"done"}' },
+    input: responses('fixed C2', [
+      { id: 'C1', action: 'needs-user', note: 'Awaiting the owner.' },
+      { id: 'C2', action: 'fixed', note: 'Fixed C2.' },
+    ]),
+  });
+  assert.equal(approved.code, 0, approved.err);
+  assert.equal(state(sid).phase, 'done');
+  fs.writeFileSync(file, 'edited\n');
+  const drift = duet(['verify', '--session', sid], { cwd });
+  assert.equal(drift.code, 1, drift.err);
+  runVerifyReply(drift.out, cwd, ['C3']);
+  assert.equal(state(sid).round, 3);
+  assert.equal(state(sid).issues.C1.parked, true);
 });
 
 await test('approval: classification includes deletions, renames by path, mode-only edits and reverts', () => {
@@ -1705,17 +1822,17 @@ function assertRequestFirst(result, checks, unrelated) {
   assert.doesNotMatch(result.out, /### Needs the owner's decision/);
 }
 
-await test('При открытом C1 ревью выводит вопрос о JSON из решающего раунда', () => {
-  const unrelated = issue('C1', 'open', 'low', { title: 'Регистр имён' });
-  const narrowed = { status: 'narrowed', notes: 'Вы просили JSON. Экспорт отсутствует.' };
-  const unclear = { status: 'unclear', notes: 'Не удалось повторно проверить экспорт.' };
+await test('review shows the JSON question from the deciding round while C1 is open', () => {
+  const unrelated = issue('C1', 'open', 'low', { title: 'Name casing' });
+  const narrowed = { status: 'narrowed', notes: 'You requested JSON. Export is missing.' };
+  const unclear = { status: 'unclear', notes: 'Could not recheck export.' };
   scriptCodex([turn('approve', [unrelated], narrowed), turn('approve', [unrelated], unclear)]);
   const start = duet(['start', '--kind', 'code', '--brief', '-'], { input: ownerBrief, env: realPolicy });
   const checks = [['Codex', 1, narrowed]];
   assertRequestFirst(start, checks, unrelated);
   const sid = sessionId(start.out);
   const second = duet(['reply', '--session', sid, '--responses', '-'], {
-    input: responses('Проверить экспорт ещё раз.', [{ id: 'C1', action: 'fixed', note: 'Регистр исправлен.' }]), env: realPolicy,
+    input: responses('Check export again.', [{ id: 'C1', action: 'fixed', note: 'Fixed the casing.' }]), env: realPolicy,
   });
   const ledger = state(sid);
   assertRequestDecision(ledger, { reviewer: 1 });
@@ -1912,9 +2029,9 @@ await test('an owner ruling still gives Codex a turn after a request-check disag
   const approve = (extra, others = []) => duet(['review', '--session', sid, '--issues', '-'], {
     input: reviewJSON('approve', [{ ...gap, ...extra }, ...others]), env: realPolicy,
   });
-  const unrelated = reviewIssue('C2', 'open', { severity: 'low', title: 'Регистр имён' });
+  const unrelated = reviewIssue('C2', 'open', { severity: 'low', title: 'Name casing' });
   assert.match(approve({}, [unrelated]).out, /Decision: ESCALATE.*enforced by duet.mjs/);
-  const withdrawal = approve({}, [{ ...unrelated, status: 'withdrawn', owner: true, reply: 'Оставить регистр имён.' }]);
+  const withdrawal = approve({}, [{ ...unrelated, status: 'withdrawn', owner: true, reply: 'Keep the original name casing.' }]);
   assert.equal(withdrawal.code, 0, withdrawal.err);
   assertRequestDecision(state(sid), { implementer: 1, reviewer: 1 });
   assert.equal(calls().length, 1);
@@ -2064,7 +2181,7 @@ await test('build: a post-approval review dates its own check separately from th
   assert.equal(state(sid).rounds[1].kind, 'post-approval');
 
   const unclear = { status: 'unclear', notes: 'The new CSV has not been verified.' };
-  const unrelated = reviewIssue('C1', 'open', { severity: 'low', title: 'Регистр имён' });
+  const unrelated = reviewIssue('C1', 'open', { severity: 'low', title: 'Name casing' });
   const pending = review(unclear, [unrelated]);
   for (const result of [pending, duet(['status', '--session', sid])]) {
     assertRequestFirst(result, [['Codex', 1, narrowed], ['Claude', 2, unclear]], unrelated);
@@ -2093,16 +2210,16 @@ await test('build: a post-approval review dates its own check separately from th
 });
 
 for (const ruling of ['withdrawn', 'open']) {
-  await test(`Сборка сохраняет C1 за владельцем до решения ${ruling}`, () => {
+  await test(`build keeps C1 parked until the owner rules ${ruling}`, () => {
     const first = (status, extra) => reviewIssue('C1', status, { severity: 'medium', ...extra });
     const second = (status) => reviewIssue('C2', status);
-    const wait = { id: 'C1', action: 'needs-user', note: 'Формат должен выбрать владелец.' };
-    const fix = { id: 'C2', action: 'fixed', note: 'Исправлено.' };
+    const wait = { id: 'C1', action: 'needs-user', note: 'The owner must choose the format.' };
+    const fix = { id: 'C2', action: 'fixed', note: 'Fixed.' };
     scriptCodex([
-      author('Готово к проверке.'),
-      author('Первый ответ.', [wait, fix]),
-      author('Повторная правка.', [fix, { id: 'C1', action: 'fixed', note: 'Лишний ответ из истории.' }]),
-      author('Решение владельца выполнено.', [{ id: 'C1', action: 'fixed', note: 'Формат изменён.' }]),
+      author('Ready for review.'),
+      author('First response.', [wait, fix]),
+      author('Another edit.', [fix, { id: 'C1', action: 'fixed', note: 'Stale response from a previous round.' }]),
+      author('Applied the owner decision.', [{ id: 'C1', action: 'fixed', note: 'Changed the format.' }]),
     ]);
     const start = duet(['start', '--kind', 'build', '--subject', '-', '--language', 'ru'], { input: requestSpec, env: realPolicy });
     assert.equal(start.code, 0, start.err);
@@ -2141,13 +2258,13 @@ for (const ruling of ['withdrawn', 'open']) {
     assert.equal(premature.approval, undefined);
     let result;
     if (ruling === 'open') {
-      const resumed = review('approve', [first('open', { owner: true, reply: 'Изменить формат.' })]);
+      const resumed = review('approve', [first('open', { owner: true, reply: 'Change the format.' })]);
       assert.equal(resumed.issues.C1.parked, false);
       assert.equal(resumed.issues.C1.author.round, 4);
-      assert.match(calls()[3].prompt, /Owner decision \(final\): Изменить формат\./);
+      assert.match(calls()[3].prompt, /Owner decision \(final\): Change the format\./);
       result = review('approve', [first('resolved')]);
     } else {
-      result = review('approve', [first('withdrawn', { owner: true, reply: 'Сохранить текущий формат.' })]);
+      result = review('approve', [first('withdrawn', { owner: true, reply: 'Keep the current format.' })]);
       assert.equal(calls().length, 3);
     }
     assert.equal(result.phase, 'done');
@@ -2990,6 +3107,18 @@ for (const end of ['finish', 'discard']) {
     assert.equal(duet(['retry', '--session', sid]).code, 2);
     assert.match(duet(['status', '--session', sid]).out, /build (finished|discarded)/);
     if (end === 'finish') assert.equal(git(['show', subject.branch + ':partial']), 'before the failure\n');
+    else {
+      const { discard } = state(sid);
+      assert.deepEqual(discard, { at: discard.at, phase: 'codex-failed', round: 0, by: { user: os.userInfo().username } });
+      const saved = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
+      assert.match(saved, /Outcome: discarded \(from codex-failed\).*round 0/);
+      assert.equal(duet(['report', '--session', sid]).out, saved);
+      for (const text of [saved, duet(['status', '--session', sid]).out]) {
+        assert.match(text, /discarded \(from codex-failed\)/);
+        assert.ok(text.includes(`Branch ${subject.branch} and worktree ${subject.worktree} were deleted.`));
+        assert.doesNotMatch(text, /Last decision:|retry --session|codex resume|finish --session/);
+      }
+    }
   });
 }
 
@@ -3220,9 +3349,9 @@ await test('integrity/a build reports an untouched index and fails on divergent 
 });
 
 for (const options of [[], ['--unreviewed']]) {
-  await test(`finish ${options.join(' ')} сохраняет расходящуюся версию в индексе до решения владельца`, () => {
+  await test(`${['finish', ...options].join(' ')} preserves a divergent staged version until the owner decides`, () => {
     const dir = approvalRepo();
-    scriptCodex([{ ...author('Добавлен a.txt'), write: { 'a.txt': 'A\n' } }]);
+    scriptCodex([{ ...author('Added a.txt'), write: { 'a.txt': 'A\n' } }]);
     const start = duet(['start', '--kind', 'build', '--subject', '-', '--language', 'zh'], { cwd: dir, input: requestSpec });
     assert.equal(start.code, 0, start.err);
     const sid = sessionId(start.out);
@@ -3258,7 +3387,7 @@ for (const options of [[], ['--unreviewed']]) {
   });
 }
 
-await test('finish называет до десяти путей и указывает, сколько осталось', () => {
+await test('finish lists up to ten paths and counts the rest', () => {
   const { sid, worktree } = approvalBuild();
   approveBuild(sid);
   const files = Array.from({ length: 12 }, (_, index) => `stage-${String(index).padStart(2, '0')}.txt`);
@@ -3727,15 +3856,64 @@ await test('verification: agreeing passed and failed checks are executed, shown 
   assert.equal(r.receipt.label, 'executed');
   assert.deepEqual(r.receipt.checks.map((c) => c.confirmation), ['confirmed', 'confirmed']);
   assert.deepEqual(r.receipt.checks[1].event, { command: 'node repro.mjs', exit_code: 1, status: 'failed' });
-  assert.match(r.out, /^Decision: DONE.* · verification: executed$/m);
-  assert.match(r.out, /Verification: executed\n\n- passed \[confirmed; exit 0; completed\]: node --test/);
+  assert.match(r.out, /^Decision: DONE.* · verification: executed · 1 check failed: node repro\.mjs$/m);
+  assert.match(r.out, /Verification: executed · 1 check failed: node repro\.mjs\n\n- passed \[confirmed; exit 0; completed\]: node --test/);
   assert.match(r.out, /failed \[confirmed; exit 1; failed\]: node repro.mjs — Reproduced the reported crash/);
   assert.match(r.report, /## Verification\n\n- Round 1: executed/);
   assert.match(r.report, /failed \[confirmed; exit 1; failed\]: node repro.mjs — Reproduced the reported crash/);
-  assert.match(duet(['status', '--session', r.sid]).out, /verification: executed/);
+  assert.match(duet(['status', '--session', r.sid]).out, /verification: executed · 1 check failed: node repro\.mjs/);
   const events = fs.readFileSync(path.join(home, r.sid, 'round-1.events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.ok(events.some((e) => e.type === 'item.started' && e.item.command === "/bin/zsh -lc 'node --test'"));
   assert.ok(events.some((e) => e.type === 'item.completed' && e.item.exit_code === 1 && e.item.status === 'failed'));
+});
+
+for (const kind of ['code', 'build']) {
+  for (const rerun of [false, true]) {
+    await test(`${kind} after approval: ${rerun ? 'a passing rerun clears the warning' : 'a confirmed failure is visible'}`, () => {
+      const cwd = approvalRepo();
+      const command = 'npm test';
+      const checks = [check(command, 'failed')];
+      const commands = [{ command, exit_code: 1 }];
+      if (rerun) {
+        checks.push(check(command));
+        commands.push({ command, exit_code: 0 });
+      }
+      const build = kind === 'build';
+      const step = build ? { ...author('implemented'), write: { 'reviewed.txt': 'edited\n' } } : turn('approve', []);
+      if (!build) fs.writeFileSync(path.join(cwd, 'reviewed.txt'), 'edited\n');
+      scriptCodex([withReceipt(step, checks, [], commands)]);
+      const start = duet(['start', '--kind', kind, ...(build ? ['--subject', '-'] : [])], { cwd, env: realPolicy, input: build ? requestSpec : '' });
+      assert.equal(start.code, 0, start.err);
+      const sid = sessionId(start.out);
+      const done = build ? approveBuild(sid) : start;
+      const status = duet(['status', '--session', sid]);
+      const report = duet(['report', '--session', sid]);
+      assert.equal(status.code, 0, status.err);
+      assert.equal(report.code, 0, report.err);
+      const expected = rerun ? 'executed' : 'executed · 1 check failed: npm test';
+      for (const text of [done.out, status.out]) {
+        assert.match(text, new RegExp(`^Decision: DONE.* · verification: ${expected}$`, 'm'));
+      }
+      assert.match(report.out, new RegExp(`^Verification: ${expected}$`, 'm'));
+      assert.match(report.out, /failed \[confirmed; exit 1; failed\]: npm test/, 'the receipt keeps the first run');
+      if (rerun) assert.doesNotMatch(done.out + status.out + report.out, /checks? failed:/);
+      assert.equal(duet(['discard', '--session', sid]).code, 0);
+      assert.match(duet(['status', '--session', sid]).out, new RegExp(`^Verification: ${expected}$`, 'm'));
+    });
+  }
+}
+
+await test('only a later confirmed pass of the same command clears a failure', () => {
+  const r = receiptReview([
+    check('npm test'), check('npm test', 'failed'), check('npm run lint', 'failed'),
+    check('npm test'), check('npm run lint', 'skipped'), check('npm run build', 'failed'),
+  ], [], [
+    { command: 'npm test', exit_code: 0 }, { command: 'npm test', exit_code: 1 },
+    { command: 'npm run lint', exit_code: 1 }, { command: 'npm test', exit_code: 1 },
+  ]);
+  assert.deepEqual(r.receipt.checks.map((c) => c.confirmation), ['confirmed', 'confirmed', 'confirmed', 'contradicted', 'skipped', 'unconfirmed']);
+  assert.match(r.out, /^Decision: DONE.*verification: partial · 2 checks failed: npm test, npm run lint$/m);
+  assert.match(r.report, /^Verification: partial · 2 checks failed: npm test, npm run lint$/m);
 });
 
 await test('verification: unrelated later commands cannot hide a failing check in the summary or report', () => {
@@ -3956,15 +4134,17 @@ await test('verification: retry in the same review/build thread uses only the ov
 
 await test('verification: report lists each Codex round and gives the latest receipt', () => {
   scriptCodex([
-    withReceipt(turn('revise', [issue('C1', 'open')]), [check('node first.mjs')], [], [{ command: 'node first.mjs', exit_code: 0 }]),
+    withReceipt(turn('revise', [issue('C1', 'open')]), [check('node first.mjs', 'failed')], [], [{ command: 'node first.mjs', exit_code: 1 }]),
     withReceipt(turn('approve', [issue('C1', 'resolved')]), [check('node second.mjs', 'skipped', 'No time')], ['Second path not examined']),
   ]);
   const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
   const sid = sessionId(start.out);
   const next = duet(['reply', '--session', sid, '--responses', '-'], { input: responses('fixed', [{ id: 'C1', action: 'fixed', note: 'Fixed' }]), env: realPolicy });
   assert.equal(next.code, 0, next.err);
-  assert.match(next.out, /verification: static-analysis-only/);
+  assert.match(start.out, /1 check failed: node first\.mjs/);
+  assert.match(next.out, /^Decision: DONE.*verification: static-analysis-only$/m);
   const report = duet(['report', '--session', sid]).out;
+  assert.doesNotMatch(next.out + duet(['status', '--session', sid]).out + report, /checks? failed:|node first\.mjs/);
   assert.match(report, /- Round 1: executed\n- Round 2: static-analysis-only/);
   assert.match(report, /Last Codex turn: round 2\nVerification: static-analysis-only/);
   assert.match(report, /skipped: node second.mjs — No time/);

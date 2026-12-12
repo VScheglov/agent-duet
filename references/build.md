@@ -96,7 +96,7 @@ Use `matches` when the owner settles that the request is met, or `narrowed-accep
 
 ## Finish or discard
 
-After `DONE` (or whenever the user decides to stop), present the result and its verification label, explaining failed or missing checks and gaps when it is not `executed`, then ask. A post-approval round has no receipt; summaries, reports and the pane retain the latest real delegate turn's label.
+After `DONE` (or whenever the user decides to stop), present the result and its verification label. Report the failure count and commands on the `Decision:` line even with `executed`, and explain any missing checks and gaps. Then ask the owner how to proceed. A post-approval round has no receipt; summaries, reports and the pane retain the latest real delegate turn's label.
 
 The runner verifies the registered worktree, its attached branch and the expected commit before recording a review, starting any delegate turn, finishing or discarding. If this check refuses a review, restore the checkout and rerun the review. If a queued turn fails the check when it gets a slot, restore the checkout and run `retry`. Once a stopped or failed delegate exits, the owner can choose either to discard its partial work or to finish it unreviewed.
 
@@ -105,6 +105,6 @@ If the branch has moved, the error identifies the build worktree and prints the 
 - `finish --session <id>` compares the worktree with the approved snapshot, commits on the build branch, and checks both the commit and the files left by hooks. A change at either check returns the files as a review round and undoes any finish commit. Continue with the printed `review` command. A successful finish removes the clean worktree and prints the branch and commit.
 - Use `finish --unreviewed --session <id>` only on the owner's explicit word. The commit body and report record the round and phase, including when the tree has no changes to commit.
 - `verify --session <id>` checks the worktree and reports staged differences. If nothing is staged in a build, it reports that `finish` will stage the worktree. A divergent partial staging fails verification. After finish it checks the branch commit and reports if the branch has been deleted.
-- `discard --session <id>` removes the worktree and deletes the session's branch. Before running this command, name the branch that will be deleted and tell the owner that work saved only in the worktree will be lost. The runner rechecks the session phase and refuses a finished or previously discarded build.
+- `discard --session <id>` removes the worktree and deletes the session's branch. Before running this command, name the branch that will be deleted and tell the owner that work saved only in the worktree will be lost. The runner rechecks the session phase and refuses a finished or previously discarded build. After deletion, `status` and `report.md` show `discarded` separately from the last review decision.
 
 Both change the user's repository: run them only after the user agrees.

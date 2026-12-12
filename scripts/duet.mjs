@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { confirmVerification, unknownVerification, verificationClaims, verificationLines } from './verification.mjs';
+import { confirmVerification, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
 import { checkQuotes, quoteCheckLine, recitesQuote } from './quotes.mjs';
 import { duetEnv, stateRoot } from './config.mjs';
 import { AGY_BIN, AGY_READ_ONLY, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
@@ -328,6 +328,9 @@ function engineWarnings(st) {
 
 function threadLine(st) {
   const id = st.pending?.threadId ?? st.codex.threadId;
+  if (st.kind === 'build' && st.phase === 'discarded') {
+    return `${engineOf(st) === 'agy' ? 'agy conversation' : 'Codex thread'}: ${id ?? 'none'}`;
+  }
   return engineOf(st) === 'agy'
     ? `agy conversation: ${id} (continue it in agy: agy --conversation ${id})`
     : `Codex thread: ${st.codex.threadId} (continue it in Codex: codex resume ${st.codex.threadId})`;
@@ -1136,8 +1139,10 @@ function noteTier(st, tier) {
 // The prompt goes through stdin, which is then closed: `codex exec` waits for EOF on a piped stdin.
 function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
   if (st.language) {
-    prompt = `Write everything meant for people in ${LANGUAGES[st.language]}, including short progress notes while working, `
+    prompt = `Write your messages to people about the work in ${LANGUAGES[st.language]}, including short progress notes while working, `
       + 'summaries, questions, findings, issue titles, bodies, recommendations and replies, and notes for checks and request_check. '
+      + 'The session language applies only to these messages. For code, comments, test names, messages in code, '
+      + 'documentation and commit messages, follow the language already used in the corresponding project files and commit history. '
       + `Keep code, commands, paths, identifiers, field names, status values and quoted lines exactly as they are.\n\n${prompt}`;
   }
   const agy = engineOf(st) === 'agy';
@@ -2281,7 +2286,7 @@ function renderBuildSummary(st, approvalCheck = null) {
   }
   const d = st.decision;
   if (last.verdict) L.push(`Your verdict: ${last.verdict} — ${last.summary}`);
-  if (d) L.push(`Decision: ${d.action.toUpperCase()} — ${d.reason}${d.enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${codexVerification(st).label}`);
+  if (d) L.push(decisionLine(st));
   L.push(...verificationLines(codexVerification(st), 'Tests', lastCodexRound(st)?.author?.tests));
   const open = openIssues(st);
   const parked = parkedIssues(st);
@@ -2562,22 +2567,17 @@ async function cmdDiscard(o) {
   try {
     const st = loadState(id);
     guardFinalization(st, true);
-    if (st.kind !== 'build') {
-      st.discard = { at: now(), phase: st.phase, round: st.round, by: discardActor() };
-      st.phase = 'discarded';
-      const report = renderSessionReport(st);
-      fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), report);
-      saveState(st);
-      if (st.kind === 'code') removeSnapshotRefs(st.cwd, st.id);
-      console.log(`agent-duet ${st.id}: ${st.kind} ${phaseDescription(st)}.`);
-      return;
+    if (st.kind === 'build') {
+      discardWorktree(st);
+      delete st.pending;
     }
-    discardWorktree(st);
-    delete st.pending;
+    st.discard = { at: now(), phase: st.phase, round: st.round, by: discardActor() };
     st.phase = 'discarded';
     saveState(st);
-    removeSnapshotRefs(st.subject.repo, st.id);
-    console.log(`agent-duet ${st.id}: the worktree is removed and ${st.subject.branch} is deleted.`);
+    if (['code', 'build'].includes(st.kind)) removeSnapshotRefs(snapshotRepo(st), st.id);
+    fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderSessionReport(st));
+    console.log(`agent-duet ${st.id}: ${st.kind} ${phaseDescription(st)}.`);
+    if (st.kind === 'build') console.log(buildDeletion(st));
   } finally {
     release();
   }
@@ -2602,6 +2602,9 @@ function discardOutcome(st) {
   const source = by?.claudeSession ? `by Claude session ${by.claudeSession}` : `${actor ? `by ${actor} ` : ''}from the command line`;
   return `${phaseDescription(st)} at ${at}, round ${round}, ${source}`;
 }
+
+const buildDeletion = (st) => `Branch ${st.subject.branch} and worktree ${st.subject.worktree} were deleted.`;
+const decisionText = (st) => `${st.decision?.action ?? st.phase} — ${st.decision?.reason ?? ''}`;
 
 // ---- audit: one read-only Codex turn on a task, findings with evidence, no negotiation
 
@@ -2776,6 +2779,7 @@ function renderAuditReport(st) {
 
 function subjectLine(st) {
   if (st.kind === 'audit') return `${st.cwd} (task: ${st.subject.title})`;
+  if (st.kind === 'build' && st.phase === 'discarded') return st.subject.repo;
   if (st.kind === 'build') return `${st.subject.worktree} (branch ${st.subject.branch})`;
   if (st.kind === 'code') return `${st.cwd} (${st.subject.target})`;
   const inSession = (file) => file.startsWith(sessionDir(st.id));
@@ -2826,6 +2830,11 @@ function codexRequestCheck(st) {
 const isWorktreeRound = (r) => r.kind === 'post-approval' || r.kind === 'snapshot-recovery';
 const lastCodexRound = (st) => st.rounds.findLast((r) => !isWorktreeRound(r));
 const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVerification();
+
+function decisionLine(st) {
+  const { action, reason, enforced } = st.decision;
+  return `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`;
+}
 
 function requestQuestionLines(st, report = false) {
   const rounds = st.decision.requestCheckRounds;
@@ -2879,7 +2888,7 @@ function renderSummary(st) {
     `${engineName(st)} verdict: ${last.verdict} — ${last.summary}`,
     ...(last.kind === 'clarification' ? [`The runner asked for specifics once after round ${last.n - 1} returned revise with no open issue.`] : []),
     ...(requestDecision ? [] : requestCheckLines(st)),
-    `Decision: ${d.action.toUpperCase()} — ${d.reason}${d.enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${codexVerification(st).label}`,
+    decisionLine(st),
     ...verificationLines(codexVerification(st)),
   ];
   if (closedNow.length) {
@@ -2935,16 +2944,16 @@ function outcome(issue, st) {
 function renderReport(st) {
   const all = Object.values(st.issues).sort(byPriority);
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
-  const discarded = st.kind !== 'build' && st.phase === 'discarded';
-  const decision = `${st.decision?.action ?? st.phase} — ${st.decision?.reason ?? ''}`;
+  const discarded = st.phase === 'discarded';
   const L = [
     `# agent-duet report — ${st.id}`,
     '',
     `- Kind: ${st.kind}`,
     `- Subject: ${subjectLine(st)}`,
     `- Rounds: ${st.round}/${st.maxRounds}`,
-    `- Outcome: ${discarded ? discardOutcome(st) : decision}`,
-    ...(discarded && st.decision ? [`- Last decision: ${decision}`] : []),
+    `- Outcome: ${discarded ? discardOutcome(st) : decisionText(st)}`,
+    ...(discarded && st.decision ? [`- Last decision: ${decisionText(st)}`] : []),
+    ...(discarded && st.kind === 'build' ? [`- ${buildDeletion(st)}`] : []),
     ...(discarded && st.pending?.error ? [`- Last turn: ${indent(st.pending.error)}`] : []),
     `- ${threadLine(st)}`,
     ...engineWarnings(st).map((line) => `- ${line}`),
@@ -3222,13 +3231,20 @@ async function cmdRetry(o) {
 
 function cmdStatus(o) {
   const st = resolveSession(o.session);
-  if (st.kind === 'build' && ['finished', 'discarded'].includes(st.phase)) {
-    console.log(`agent-duet ${st.id}: build ${st.phase} (${st.subject.branch}${st.subject.commit ? ` at ${st.subject.commit}` : ''})`);
+  if (st.phase === 'discarded' || (st.kind === 'build' && st.phase === 'finished')) {
+    if (st.phase === 'finished') {
+      console.log(`agent-duet ${st.id}: build finished (${st.subject.branch}${st.subject.commit ? ` at ${st.subject.commit}` : ''})`);
+    } else {
+      console.log(`agent-duet ${st.id}: ${st.kind} ${discardOutcome(st)}.`);
+      if (st.kind === 'build') {
+        if (st.decision) console.log(`Last decision: ${decisionText(st)}`);
+        console.log(buildDeletion(st));
+      }
+    }
+    const receipt = lastCodexRound(st)?.verification;
+    if (receipt && st.kind !== 'audit') console.log(`Verification: ${verificationSummary(receipt)}`);
     console.log(modelLine(st));
-    return;
-  }
-  if (st.phase === 'discarded') {
-    console.log(`agent-duet ${st.id}: ${st.kind} ${discardOutcome(st)}.\n${modelLine(st)}\nReport: ${path.join(sessionDir(st.id), 'report.md')}`);
+    if (st.phase === 'discarded') console.log(`Report: ${path.join(sessionDir(st.id), 'report.md')}`);
     return;
   }
   if (st.pending) {
@@ -3279,9 +3295,15 @@ function cmdVerify(o) {
       } else L.push('Staged tree matches the approved tree.');
     }
     if (!check.matches && st.kind === 'code') {
+      const responses = openIssues(st).map(({ id }) =>
+        `  {"id": ${JSON.stringify(id)}, "action": "${ACTIONS.join('|')}", "note": "<evidence>"}`);
+      const list = responses.length ? `[\n${responses.join(',\n')}\n]` : '[]';
+      const more = st.round >= st.maxRounds ? ` --max-rounds ${st.round + 1}` : '';
+      if (more) L.push(`The round limit has been reached, so another round requires${more}.`);
       L.push(`Send the changes back to ${engineName(st)}:`, '```bash',
-        `node "${SELF}" reply --session ${st.id} --responses - <<'DUET_JSON'`,
-        '{"changes": "<what changed after the approval>", "responses": []}', 'DUET_JSON', '```');
+        `node "${SELF}" reply --session ${st.id}${more} --responses - <<'DUET_JSON'`,
+        `{"changes": "<what changed after the approval>", "responses": ${list}}`,
+        'DUET_JSON', '```');
     }
     L.push(`${check.source}: ${approvalVerdict(check)}`);
     if (indexMismatch) L.push('Verification failed: the staged tree differs from the approval.');
@@ -3301,18 +3323,16 @@ function renderSessionReport(st) {
 }
 
 function cmdReport(o) {
-  const { id, kind } = resolveSession(o.session);
+  const { id } = resolveSession(o.session);
   let release;
-  if (kind !== 'build') {
-    // A report can still be printed while the runner holds the lock, but saving it must not
-    // overwrite a discard report with a snapshot from before the session was closed.
-    try { release = acquireLock(id); } catch (err) {
-      if (!(err instanceof UsageError)) throw err;
-    }
+  // A report can still be printed while the runner holds the lock, but saving it must not
+  // overwrite a discard report with a snapshot from before the session was closed.
+  try { release = acquireLock(id); } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
   }
   try {
     const report = renderSessionReport(loadState(id));
-    if (release || kind === 'build') fs.writeFileSync(path.join(sessionDir(id), 'report.md'), report);
+    if (release) fs.writeFileSync(path.join(sessionDir(id), 'report.md'), report);
     process.stdout.write(report);
   } finally {
     release?.();

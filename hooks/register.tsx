@@ -67,10 +67,30 @@ const clip = (text: string, width: number) => (text.length > width ? `${text.sli
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
 const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
 
+const confirmedFailure = (check: DuetVerification['checks'][number]) =>
+  check.outcome === 'failed' && check.confirmation === 'confirmed'
+
+// As in verificationSummary, a confirmed pass clears earlier failures of the same
+// command in this turn. The log retains every attempt.
+function paneVerification(receipt?: DuetVerification): DuetVerification {
+  if (!receipt) return { label: 'unknown', checks: [], gaps: [] }
+  const lastPass = new Map<string, number>()
+  receipt.checks.forEach((check, index) => {
+    if (check.confirmation === 'confirmed' && check.outcome === 'passed') lastPass.set(check.command, index)
+  })
+  const checks = receipt.checks.filter((check, index) => !confirmedFailure(check) || (lastPass.get(check.command) ?? -1) < index)
+  return { ...receipt, checks }
+}
+
+function doneWarning(view: DuetView) {
+  const failed = view.verification?.checks.filter(confirmedFailure).length
+  return failed ? locale.doneWithFailures(view.kind === 'build', failed) : ''
+}
+
 function phaseWithVerification(view: DuetView) {
-  const label = view.phase === 'done' && view.verification
-    ? locale.verificationStatus(locale.verificationLabels[view.verification.label]) : ''
-  return `${phaseLabel(view.phase, engineName(view))}${label ? ` · ${label}` : ''}`
+  const phase = phaseLabel(view.phase, engineName(view))
+  if (view.phase !== 'done' || !view.verification) return phase
+  return doneWarning(view) || `${phase} · ${locale.verificationStatus(locale.verificationLabels[view.verification.label])}`
 }
 
 // A check is named as Codex typed it while that is one short line; a script fed on stdin or a long chain
@@ -85,8 +105,7 @@ const checkCommand = (command: string) =>
 function verificationDetails(view: DuetView) {
   const receipt = view.verification
   if (!receipt) return []
-  const checks = receipt.checks.filter((check, n) => !(check.outcome === 'failed' && check.confirmation === 'confirmed'
-    && receipt.checks.slice(n + 1).some((later) => later.command === check.command && later.outcome === 'passed' && later.confirmation === 'confirmed')))
+  const checks = receipt.checks
   const describe = (check: DuetVerification['checks'][number], status: keyof typeof locale.verificationChecks) => {
     const exit = check.event?.exit_code ?? check.events?.find((e) => e.exit_code != null && e.exit_code !== 0)?.exit_code
     return `${locale.verificationChecks[status]}: ${checkCommand(check.command)}${exit != null ? ` (exit ${exit})` : ''}${check.note ? ` — ${oneLine(check.note)}` : ''}`
@@ -534,9 +553,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
       ? { action: st.decision.action, cause: st.decision.cause, reason: oneLine(st.decision.reason), issues: st.decision.issues ?? [] }
       : null,
     requestChecks: requestChecksFor(st, lastTurn),
-    verification: st.kind === 'audit' ? null
-      : lastTurn?.verification
-        ?? { label: 'unknown', checks: [], gaps: [] },
+    verification: st.kind === 'audit' ? null : paneVerification(lastTurn?.verification),
     readOnlyViolations: (st.readOnlyViolations ?? (st.rounds ?? []).flatMap((r: any) =>
       (r.readOnlyViolations ?? []).map((violation: any) => ({ ...violation, round: violation.round ?? r.n }))))
       .map((violation: any) => ({ ...violation, path: oneLine(violation.path) })),
@@ -799,7 +816,7 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
   } else if (view.phase === 'done') {
     $.ui.toast(view.kind === 'audit'
       ? locale.toastAuditDone(tag, view.findings.length)
-      : locale.toastReviewDone(tag, view.round), { timeoutMs: 8000 })
+      : locale.toastReviewDone(tag, view.round, doneWarning(view)), { timeoutMs: 8000 })
   } else if (view.phase === 'codex-failed') {
     $.ui.toast(locale.toastFailed(tag, clip(view.failure, 80)), { timeoutMs: 15000 })
   }
@@ -1213,7 +1230,10 @@ function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string
         ? { text: locale.sentStatus, tone: 'success' } : { text: locale.requestDecision, tone: 'warning' }
       return escalation && !unanswered(view, escalation).length
         ? { text: locale.sentStatus, tone: 'success' } : { text: locale.chipDecision, tone: 'warning' }
-    case 'done': return { text: locale.chipDone, tone: 'success' }
+    case 'done': {
+      const warning = doneWarning(view)
+      return warning ? { text: warning, tone: 'warning' } : { text: locale.chipDone, tone: 'success' }
+    }
     case 'finished': return { text: locale.chipFinished, tone: 'success' }
     case 'discarded': return { text: locale.chipDiscarded, tone: 'inactive' }
     case 'starting': return { text: locale.chipStarting, tone: 'suggestion' }
@@ -1257,6 +1277,7 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   const { Box, Text } = kit
   if (!view) return <Box width={width} flexDirection="column"><Text>{TITLE}</Text><Text maxLines={1}>{locale.noSessions}</Text></Box>
   const status = paneStatus(view, escalation)
+  const failedChecks = view.phase === 'done' && status.tone === 'warning'
   let detail = paneSubject(view)
   if (view.isProcessGone) detail = locale.phaseGone
   else if (view.phase === 'codex-failed') detail = view.failure || locale.retryHint
@@ -1278,12 +1299,14 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
     detail = [locale.roundOf(view.round, view.maxRounds), open.length && locale.openIssues(open.length)].filter(Boolean).join(' · ')
   } else if (view.phase === 'done') {
     if (view.kind === 'audit') detail = view.result || locale.findings(view.findings.length)
-    else if (view.verification) detail = locale.verificationStatus(locale.verificationLabels[view.verification.label])
+    else if (view.verification) detail = failedChecks
+      ? view.verification.checks.filter(confirmedFailure).map((check) => checkCommand(check.command)).join(', ')
+      : locale.verificationStatus(locale.verificationLabels[view.verification.label])
   }
   return (
     <Box width={width} flexDirection="column">
       <Box gap="sm" alignItems="center">
-        <Box flexShrink={1} minWidth={0}><Text size="heading" weight="semibold" maxLines={1}>{paneTitle(view)}</Text></Box>
+        {failedChecks ? null : <Box flexShrink={1} minWidth={0}><Text size="heading" weight="semibold" maxLines={1}>{paneTitle(view)}</Text></Box>}
         {chip(kit, status.text, status.tone, 'status')}
       </Box>
       <Text maxLines={1} wrap="truncate-end">{detail}</Text>
@@ -1788,8 +1811,9 @@ export const register: Register = (on, options) => {
       line = locale.bandFailed(view.failure)
       color = 'error'
     } else if (view.phase === 'done') {
-      line = `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
-      color = 'success'
+      const status = paneStatus(view)
+      line = status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
+      color = status.tone
     }
     // the others go into a count; the pane lists them
     const others = ((await read($, listAtom)) ?? []).filter((v: DuetView) => activeInPane(v) && v.id !== view.id).length
@@ -1931,13 +1955,15 @@ export const register: Register = (on, options) => {
     const view = await focusedView($)
     if (!view) return <Text>{locale.noSessions}</Text>
     const escalation = escalationFor(view, await read($, escalationsAtom))
-    const status = paneStatus(view, escalation).text
-    if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text><Text>{status}</Text></Box>
+    const status = paneStatus(view, escalation)
+    const label = view.phase === 'done' && status.tone === 'warning'
+      ? <Text color="warning">{status.text}</Text> : <Text>{status.text}</Text>
+    if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{label}</Box>
     const requestIssues = isRequestDecision(view) && view.phase === 'escalated' ? view.issues.filter((issue) => issue.status === 'open') : []
     return (
       <Box flexDirection="column">
         <Text>{paneTitle(view)}</Text>
-        <Text>{status}</Text>
+        {label}
         {view.phase === 'escalated' ? decisionBlock($, kit, view, escalation, true) : null}
         {requestIssues.length ? <Box flexDirection="column">
           <Text>{locale.issuesHeading}</Text>

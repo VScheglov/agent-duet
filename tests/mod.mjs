@@ -1148,6 +1148,11 @@ async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptio
   return { engine, sid, write, stateHome };
 }
 
+const failedDone = {
+  en: { code: 'Review complete · 1 check failed', build: 'Build complete · 1 check failed' },
+  ru: { code: 'Ревью окончено · упала 1 проверка', build: 'Сборка окончена · упала 1 проверка' },
+  zh: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
+};
 const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 
@@ -1603,6 +1608,13 @@ for (const rejectRich of [true, 'validation']) {
     await engine.tick();
     pane = await engine.render('Pane');
     assert.match(paneText(pane), /Network disappeared/);
+    write({ phase: 'done', rounds: [{ n: 1, verdict: 'approve', verification: { label: 'executed', gaps: [],
+      checks: [{ command: 'npm test', outcome: 'failed', confirmation: 'confirmed', note: '' }] } }] });
+    await engine.tick();
+    for (const placement of ['dock', 'widget']) {
+      const fallback = await engine.render('Pane', { placement });
+      assert.ok(nodes(fallback).some((n) => n.props.color === 'warning' && paneText(n) === failedDone.en.code));
+    }
   });
 }
 
@@ -2029,12 +2041,12 @@ await test('Stop selects the focused queued runner and revalidates the running p
 });
 
 const requestEscalation = {
-  phase: 'escalated', round: 2, issues: { C1: issue('C1', 'open', 'low', { title: 'Регистр имён' }) },
-  decision: { action: 'escalate', cause: 'request-check', issues: [], reason: 'Экспорт отсутствует',
+  phase: 'escalated', round: 2, issues: { C1: issue('C1', 'open', 'low', { title: 'Name capitalization' }) },
+  decision: { action: 'escalate', cause: 'request-check', issues: [], reason: 'Export is missing',
     requestCheckRounds: { reviewer: 1 } },
   rounds: [
-    { n: 1, verdict: 'revise', request_check: { status: 'narrowed', notes: 'Требуется экспорт JSON' } },
-    { n: 2, verdict: 'approve', request_check: { status: 'unclear', notes: 'Нужны подробности' } },
+    { n: 1, verdict: 'revise', request_check: { status: 'narrowed', notes: 'JSON export is required' } },
+    { n: 2, verdict: 'approve', request_check: { status: 'unclear', notes: 'More details needed' } },
   ],
 };
 
@@ -2043,7 +2055,7 @@ for (const [language, requireLabel, acceptLabel, sent] of [
   ['ru', 'Выполнить требование', 'Принять как есть', 'Отправлено Claude'],
   ['zh', '落实需求', '接受现状', '已发送给 Claude'],
 ]) {
-  await test(`Вопрос по запросу виден в полосе, футере, виджете и уведомлении (${language})`, async () => {
+  await test(`the request question appears in the band, footer, widget and toast (${language})`, async () => {
     const { engine, write } = await languageEngine({ language });
     const request = { en: /request/i, ru: /запрос/i, zh: /需求|请求/ }[language];
     write(requestEscalation);
@@ -2060,7 +2072,7 @@ for (const [language, requireLabel, acceptLabel, sent] of [
   });
 
   for (const surface of ['terminal', 'desktop', 'mobile']) {
-    await test(`Клавиши и кнопки отправляют ровно одно решение по запросу, отдельно от C1 (${language}, ${surface})`, async () => {
+    await test(`hotkeys and buttons send exactly one request decision, separate from C1 (${language}, ${surface})`, async () => {
       for (const [digit, label, other] of [['1', requireLabel, 'request-accept'], ['2', acceptLabel, 'request-require']]) {
         const { engine, write, sid } = await languageEngine({ language });
         const current = { ...requestEscalation, updatedAt: new Date().toISOString() };
@@ -2074,7 +2086,7 @@ for (const [language, requireLabel, acceptLabel, sent] of [
         assert.equal(byKey(card, 'request-accept').props.hotkey, '2');
         assert.equal(byKey(pane, 'pick-claude-C1'), undefined);
         assert.equal(byKey(pane, 'pick-codex-C1'), undefined);
-        assert.match(paneText(byKey(pane, 'issue-C1')), /Регистр имён/);
+        assert.match(paneText(byKey(pane, 'issue-C1')), /Name capitalization/);
         write({ ...current, ...escalation('C1') });
         await engine.hotkey(pane, digit);
         assert.deepEqual(engine.submitted, []);
@@ -2085,13 +2097,13 @@ for (const [language, requireLabel, acceptLabel, sent] of [
         const [message] = engine.submitted;
         assert.ok(message.startsWith(`agent-duet ${sid}:`), message);
         assert.ok(message.includes(label), message);
-        assert.match(message, /Требуется экспорт JSON/);
-        assert.doesNotMatch(message, /Нужны подробности|C1|Регистр имён/);
+        assert.match(message, /JSON export is required/);
+        assert.doesNotMatch(message, /More details needed|C1|Name capitalization/);
         const updated = await engine.render('Pane', { surface });
         const receipt = byKey(updated, 'request-check');
         assert.ok(paneText(receipt).includes(sent) && paneText(receipt).includes(label), paneText(receipt));
         assert.ok(!nodes(receipt).some((node) => node.type === 'Button' || node.props.hotkey));
-        assert.match(paneText(byKey(updated, 'issue-C1')), /Регистр имён/);
+        assert.match(paneText(byKey(updated, 'issue-C1')), /Name capitalization/);
         assert.ok(engine.toasts.at(-1).includes(label));
         for (const [component, placement] of [['AbovePrompt', 'dock'], ['SessionMode', 'dock'], ['Pane', 'widget']]) {
           const text = paneText(await engine.render(component, { surface, placement }));
@@ -2101,7 +2113,7 @@ for (const [language, requireLabel, acceptLabel, sent] of [
     });
   }
 
-  await test(`Запасной вид сохраняет обе кнопки решения по запросу (${language})`, async () => {
+  await test(`the plain fallback keeps both request decision buttons (${language})`, async () => {
     for (const [rejectRich, key, label] of [[true, 'request-require', requireLabel], ['validation', 'request-accept', acceptLabel]]) {
       const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich });
       write(requestEscalation);
@@ -2109,10 +2121,10 @@ for (const [language, requireLabel, acceptLabel, sent] of [
       const pane = await engine.render('Pane');
       assert.equal(byKey(pane, 'request-require').props.label, requireLabel);
       assert.equal(byKey(pane, 'request-accept').props.label, acceptLabel);
-      assert.match(paneText(pane), /Требуется экспорт JSON[\s\S]*Регистр имён/);
+      assert.match(paneText(pane), /JSON export is required[\s\S]*Name capitalization/);
       await engine.press(pane, key);
       assert.ok(engine.submitted[0].includes(label));
-      assert.doesNotMatch(engine.submitted[0], /C1|Регистр имён/);
+      assert.doesNotMatch(engine.submitted[0], /C1|Name capitalization/);
       const updated = await engine.render('Pane');
       assert.ok(paneText(updated).includes(label));
       assert.equal(byKey(updated, 'request-accept'), undefined);
@@ -2147,7 +2159,7 @@ for (const [language, requireLabel, acceptLabel, sent] of [
   });
 }
 
-await test('Старая карточка запроса сверяет сессию и оценку перед отправкой', async () => {
+await test('a stale request card rechecks the session and assessment before sending', async () => {
   const { engine, write } = await languageEngine({ language: 'ru' });
   const current = { ...requestEscalation, updatedAt: new Date().toISOString() };
   write(current);
@@ -2156,7 +2168,7 @@ await test('Старая карточка запроса сверяет сесс
   for (const change of [
     { id: '20991231-123457-abcd' }, { phase: 'done' }, { round: 3 }, { updatedAt: ago(1000) },
     { decision: { ...current.decision, requestCheckRounds: { reviewer: 2 } } },
-    { rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'Отсутствует экспорт CSV.' } }] },
+    { rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'CSV export is missing.' } }] },
     { owner: 'claude-other' },
   ]) {
     write({ ...current, ...change });
@@ -2165,12 +2177,12 @@ await test('Старая карточка запроса сверяет сесс
   }
   await engine.tick();
   const foreign = await engine.render('Pane');
-  assert.match(paneText(foreign), /Требуется экспорт JSON/);
+  assert.match(paneText(foreign), /JSON export is required/);
   assert.equal(byKey(foreign, 'request-require'), undefined);
   assert.equal(byKey(foreign, 'request-accept'), undefined);
 });
 
-await test('После переключения задачи старая клавиша не отправляет решение по запросу', async () => {
+await test('a stale hotkey cannot send a request decision after switching tasks', async () => {
   const { engine, write, sid } = await languageEngine({ language: 'ru' });
   const other = '20991231-123457-abcd';
   write(requestEscalation);
@@ -2191,7 +2203,7 @@ await test('После переключения задачи старая кла
   assert.doesNotMatch(paneText(await engine.render('SessionMode')), /Нужно решение по запросу|🙋/);
 });
 
-await test('После перезагрузки панель помнит отправленный вариант до нового вопроса', async () => {
+await test('the pane remembers the choice sent before a reload until the next question', async () => {
   const { engine, write, stateHome } = await languageEngine({ language: 'ru' });
   write(requestEscalation);
   await engine.tick();
@@ -2209,7 +2221,7 @@ await test('После перезагрузки панель помнит отп
   assert.ok(byKey(await reloaded.render('Pane'), 'request-require'));
 });
 
-await test('Устаревшая кнопка замечания не отправляет ответ на новый вопрос по запросу', async () => {
+await test('a stale issue button cannot answer a new request question', async () => {
   const { engine, write } = await languageEngine({ language: 'ru' });
   const updatedAt = new Date().toISOString();
   write({ ...escalation('C1'), updatedAt });
@@ -2217,20 +2229,20 @@ await test('Устаревшая кнопка замечания не отпра
   const oldPane = await engine.render('Pane');
   assert.ok(byKey(oldPane, 'pick-claude-C1'));
   write({ phase: 'escalated', updatedAt,
-    decision: { action: 'escalate', cause: 'request-check', issues: [], reason: 'Экспорт отсутствует',
+    decision: { action: 'escalate', cause: 'request-check', issues: [], reason: 'Export is missing',
       requestCheckRounds: { reviewer: 1 } } });
   await engine.press(oldPane, 'pick-claude-C1');
   assert.deepEqual(engine.submitted, []);
 });
 
-await test('Сборка показывает новую оценку Claude перед сужением, которое уже принял владелец', async () => {
+await test('a build shows the new Claude assessment before the narrowing the owner already accepted', async () => {
   const { engine, write } = await languageEngine({ language: 'ru' });
-  const accepted = 'Ранее отсутствовал JSON.';
-  const pending = 'Не проверен обновлённый CSV.';
+  const accepted = 'JSON was missing earlier.';
+  const pending = 'The updated CSV was not checked.';
   write({ kind: 'build', subject: { repo, branch: 'export' }, phase: 'escalated', round: 2,
     decision: { action: 'escalate', cause: 'request-check', issues: [], requestCheckSource: 'reviewer',
       requestCheckRounds: { implementer: 1, reviewer: 2 } },
-    requestRuling: { round: 1, status: 'narrowed-accepted', notes: 'JSON можно отложить.' },
+    requestRuling: { round: 1, status: 'narrowed-accepted', notes: 'JSON can wait.' },
     rounds: [{ n: 1, author: { request_check: { status: 'narrowed', notes: accepted } } },
       { n: 2, kind: 'post-approval', verdict: 'approve', request_check: { status: 'unclear', notes: pending } }] });
   await engine.tick();
@@ -2587,6 +2599,73 @@ for (const [language, done, labels, skipped, failed, gaps] of [
   ['ru', '✅ готово · проверка: ', ['выполнена', 'частичная', 'только статический анализ', 'неизвестно'], 'пропущено', 'упало', 'Codex не проверял: '],
   ['zh', '✅ 已完成 · 验证：', ['已执行', '部分执行', '仅静态分析', '未知'], '已跳过', '失败', 'Codex 未检查：'],
 ]) {
+  for (const kind of ['code', 'build']) {
+    await test(`check results appear in the status chip, task list, band, widget and toast (${kind}, ${language})`, async () => {
+      const { engine, sid, write } = await languageEngine({ language }, {}, undefined, { store: new Map([['prefs', { sound: true }]]) });
+      engine.setFile(`${APP_SFX}/${APP_SOUNDS[1]}`, false);
+      write({ phase: 'done', updatedAt: ago(60_000) }, '20991231-123455-abcd');
+      const check = (command, exit_code) => ({
+        command, outcome: exit_code ? 'failed' : 'passed', note: '', confirmation: 'confirmed',
+        event: { command, exit_code, status: exit_code ? 'failed' : 'completed' },
+      });
+      const turn = (n, ...checks) => ({ n, verdict: 'approve', verification: { label: 'executed', checks, gaps: [] } });
+      const failure = check('npm test', 1);
+      const warning = failedDone[language][kind];
+      for (const [rounds, hasFailure] of [
+        [[turn(1, failure)], true],
+        [[turn(1, failure), turn(2, failure, check('npm test', 0))], false],
+        [[turn(1, failure), turn(2, failure), turn(3, check('make lint', 0))], false],
+      ]) {
+        if (kind === 'build') rounds.push({ n: rounds.length + 1, kind: 'post-approval', verdict: 'approve' });
+        write({
+          ...(kind === 'build' ? buildOf('receipt') : {}), phase: 'done', round: rounds.length, rounds,
+          decision: { action: 'done', reason: 'Approved', issues: [] }, issues: {},
+        });
+        const cues = engine.sounds.length;
+        const toasts = engine.toasts.length;
+        await engine.tick();
+        assert.deepEqual(engine.sounds.slice(cues), ['sounds/done.wav']);
+        assert.equal(engine.toasts.length, toasts + 1);
+        const toast = engine.toasts.at(-1);
+        if (hasFailure) {
+          assert.ok(toast.includes(warning), toast);
+          assert.match(toast, /⚠/);
+          assert.doesNotMatch(toast, /✅|✓/);
+        } else {
+          assert.match(toast, /✓$/);
+          assert.ok(!toast.includes(warning));
+        }
+        for (const surface of ['terminal', 'desktop', 'mobile']) {
+          const options = { surface, bodyColumns: surface === 'mobile' ? 44 : 80 };
+          const pane = await engine.render('Pane', options);
+          const widget = await engine.render('Pane', { ...options, placement: 'widget' });
+          const row = byKey(pane, `task-${sid}`);
+          const band = await engine.render('AbovePrompt', options);
+          const tone = hasFailure ? 'warning' : 'success';
+          for (const tree of [pane, widget]) {
+            const chip = byKey(tree, 'status');
+            assert.equal(chip.props.backgroundColor, tone);
+            assert.equal(paneText(chip).trim() === warning, hasFailure);
+          }
+          for (const tree of [row, band]) {
+            const text = nodes(tree).find((node) => node.type === 'Text');
+            assert.equal(text.props.color, tone);
+            assert.ok(paneText(text).includes(hasFailure ? warning : done + labels[0]), paneText(text));
+            if (hasFailure) assert.doesNotMatch(paneText(text), /✅|✓/);
+          }
+          if (hasFailure) {
+            assert.ok(paneText(byKey(pane, 'needs-a-look')).includes(`${failed}: npm test (exit 1)`));
+            assert.match(paneText(widget), /npm test/);
+            assert.doesNotMatch(paneText(widget), /✅|✓/);
+          } else {
+            assert.equal(byKey(pane, 'needs-a-look'), undefined);
+            assert.ok(paneText(widget).includes(done.split(' · ')[1] + labels[0]));
+          }
+        }
+      }
+    });
+  }
+
   await test(`${language}: DONE in pane and band carries the last Codex verification, including after post-approval`, async () => {
     const { engine, write } = await languageEngine({ language });
     for (const [i, label] of ['executed', 'partial', 'static-analysis-only', 'unknown'].entries()) {
@@ -2610,7 +2689,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
       const pane = lines(await engine.render('Pane'));
       const band = lines(await engine.render('AbovePrompt'));
       assert.ok(pane.some((line) => line.toLowerCase().includes(done.split(' · ')[1] + labels[i])), pane.join('\n'));
-      assert.ok(band[0].includes(`${done}${labels[i]}`), band.join('\n'));
+      assert.ok(band[0].includes(label === 'partial' ? failedDone[language].build : done + labels[i]), band.join('\n'));
       if (label === 'partial' || label === 'static-analysis-only') {
         assert.ok(pane.some((line) => line.includes(`${skipped}: npm run integration — Missing credentials`)), pane.join('\n'));
         if (label === 'partial') assert.ok(pane.some((line) => line.includes(`${failed}: node repro.mjs (exit 1) — Reproduced crash`)), pane.join('\n'));
@@ -2622,6 +2701,19 @@ for (const [language, done, labels, skipped, failed, gaps] of [
     assert.equal(await engine.render('AbovePrompt'), BELOW, 'an old DONE does not occupy the band');
   });
 }
+
+await test('only confirmed failures after the last pass of the same command count', async () => {
+  const { engine, write } = await languageEngine({ language: 'ru' });
+  const fail = { command: 'npm test', outcome: 'failed', confirmation: 'confirmed', note: '' };
+  const pass = { ...fail, outcome: 'passed' };
+  const checks = [fail, pass, fail, { ...pass, confirmation: 'unconfirmed' }, { ...pass, command: 'npm test --coverage' },
+    { ...fail, command: 'make lint' }, { ...fail, command: 'make fmt', confirmation: 'contradicted' }];
+  write({ phase: 'done', issues: {}, rounds: [{ n: 1, verdict: 'approve', verification: { label: 'partial', checks, gaps: [] } }] });
+  await engine.tick();
+  const widget = await engine.render('Pane', { placement: 'widget' });
+  assert.equal(paneText(byKey(widget, 'status')).trim(), 'Ревью окончено · упали 2 проверки');
+  assert.ok(lines(widget).includes('npm test, make lint'));
+});
 
 await test('ru: a check fed a script on a here-document is named by what it runs, never by its whole source', async () => {
   const { engine, write } = await languageEngine({ language: 'ru' });

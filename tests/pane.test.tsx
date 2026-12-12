@@ -112,8 +112,8 @@ const NOW = Date.parse('2026-10-18T17:30:00Z')
 const SURFACES = ['terminal', 'desktop', 'mobile'] as const
 
 async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], files: Record<string, string>,
-  { stored = {}, bodyColumns = 44, placement = 'dock' }: {
-    stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'
+  { stored = {}, bodyColumns = 44, placement = 'dock', toasts }: {
+    stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'; toasts?: string[]
   } = {}) {
   mock.env(on, { AGENT_DUET_HOME: STATE_ROOT, HOME: '/nonexistent' })
   mock.store(on, stored)
@@ -134,11 +134,18 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.status', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', ($, e) => {
+    toasts?.push(e.text)
+    return { value: undefined }
+  })
   on('session.id', () => ({ value: 'claude-me' }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/work/csv-import', surface, isInteractive: true })
   await clock.advance(2000)
+  return mountPane($, surface, bodyColumns, placement)
+}
+
+function mountPane($: Engine, surface: typeof SURFACES[number], bodyColumns: number, placement: 'dock' | 'inline' | 'widget') {
   return $.ui.mount({
     plugin: 'agent-duet', surface, component: 'Pane', requestId: 'agent-duet',
     props: { title: 'Agent Duet', isFocused: false, bodyColumns, placement, scroll: { offset: 0, bodyRows: 60 }, view: {} },
@@ -191,6 +198,7 @@ test('executed receipt shows the outstanding failure and its exit code', { optio
 
 const TEXT = {
   ru: {
+    failed: { code: 'Ревью окончено · упала 1 проверка', build: 'Сборка окончена · упала 1 проверка' },
     title: JSON.parse(STATE).issues.C1.title as string,
     foreign: /ведёт другая сессия Claude\. Строка над вводом, уведомления и звук работают там/,
     disputed: /^Claude \(возразил\): validate runs in CI/,
@@ -199,6 +207,7 @@ const TEXT = {
     turn: ' Ход Claude ', done: ' Готово ', decision: ' Нужно решение ',
   },
   en: {
+    failed: { code: 'Review complete · 1 check failed', build: 'Build complete · 1 check failed' },
     title: 'A row with the same fields in a different order passes validation even though the schema fixes the column order, and the parser counts it as a match',
     foreign: /^Another Claude session drives this review\./,
     disputed: /^Claude \(disputed\): validate runs in CI/,
@@ -207,6 +216,7 @@ const TEXT = {
     turn: ' Claude’s turn ', done: ' Done ', decision: ' Decision needed ',
   },
   zh: {
+    failed: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
     title: '字段相同但顺序不同的数据行仍然通过验证，尽管架构要求固定的列顺序，解析器却将它视为匹配项，导致不符合规范的数据被接受',
     foreign: /^此审查由另一个 Claude 会话推进/,
     disputed: /^Claude \(有争议\): validate runs in CI/,
@@ -324,6 +334,60 @@ for (const language of LANGUAGES) {
 
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
+    for (const kind of ['code', 'build'] as const) {
+      test(`the pane and widget show a failed npm test after approval (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
+        const command = 'npm test'
+        const failure = { command, outcome: 'failed', confirmation: 'confirmed', note: '', event: { command, exit_code: 1, status: 'failed' } }
+        const round = { n: 1, verdict: 'approve', verification: { label: 'executed', checks: [failure], gaps: [] } }
+        const state = {
+          ...JSON.parse(STATE), owner: 'claude-me', kind, phase: 'done', issues: {}, updatedAt: new Date(NOW).toISOString(),
+          subject: kind === 'build' ? { repo: '/work/csv-import', branch: 'receipt', worktree: '/work/receipt' } : { mode: 'diff' },
+          decision: { action: 'done', reason: 'Approved', issues: [] }, rounds: [round],
+        }
+        const passed = { ...failure, outcome: 'passed', event: { command, exit_code: 0, status: 'completed' } }
+        const rerun = '20261018-171429-8f39'
+        const earlier = '20261018-171428-8f38'
+        const updatedAt = new Date(NOW - 60_000).toISOString()
+        const toasts: string[] = []
+        const ui = await paneOver($, on, surface, {
+          [`${ID}/state.json`]: JSON.stringify(state),
+          [`${rerun}/state.json`]: JSON.stringify({ ...state, id: rerun, updatedAt,
+            rounds: [{ ...round, verification: { ...round.verification, checks: [failure, passed] } }] }),
+          [`${earlier}/state.json`]: JSON.stringify({ ...state, id: earlier, updatedAt, round: 2,
+            rounds: [round, { ...round, n: 2, verification: { label: 'static-analysis-only', checks: [], gaps: [] } }] }),
+        }, { toasts })
+        const warning = TEXT[language].failed[kind]
+        expect(toasts).toEqual([expect.stringContaining(warning)])
+        expect(toasts[0]).not.toMatch(/✅|✓/)
+        const chip = (text: string) => ({ type: 'Text', text: new RegExp(`^ ${text.trim()} $`) } as const)
+        expect(await ui.find(chip(warning))).toMatchObject({ props: { color: 'inverseText', backgroundColor: 'warning' } })
+        const task = await ui.find({ key: `task-${ID}` })
+        expect(task?.props.label).toContain(warning)
+        expect(task?.props.label).not.toContain('✅')
+        expect((await ui.find({ key: 'needs-a-look' }))?.text).toContain('npm test (exit 1)')
+        await ui.unmount()
+        const widget = await mountPane($, surface, 44, 'widget')
+        expect(await widget.find(chip(warning))).toMatchObject({ props: { backgroundColor: 'warning' } })
+        expect(await widget.find({ type: 'Text', text: command })).toBeDefined()
+        await widget.unmount()
+        const band = await $.ui.mount({
+          plugin: 'agent-duet', surface, component: 'AbovePrompt',
+          props: { bodyColumns: 44, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 2,
+            scroll: { offset: 0, bodyRows: 2 }, view: {} },
+          viewport: { columns: 44, rows: 60, isFullscreen: true },
+        })
+        expect(await band.find({ type: 'Text', text: warning })).toMatchObject({ props: { color: 'warning' } })
+        await band.unmount()
+        const tasks = await mountPane($, surface, 44, 'dock')
+        for (const id of [rerun, earlier]) {
+          await tasks.press({ key: `task-${id}` })
+          expect(await tasks.find(chip(TEXT[language].done))).toMatchObject({ props: { backgroundColor: 'success' } })
+          expect(await tasks.find({ key: 'needs-a-look' })).toBeUndefined()
+        }
+        await tasks.unmount()
+      })
+    }
+
     test(`a completed ${language} build on ${surface} keeps the verification and gaps visible after post-approval`, { options: { language } }, async ($, on) => {
       const state = {
         ...JSON.parse(STATE), owner: 'claude-me', kind: 'build', phase: 'done', round: 2, issues: {},
@@ -427,15 +491,15 @@ test('a refused batch remains picked and can be sent again', { options: { langua
   await ui.unmount()
 })
 
-test('Отклонённое сообщение о запросе можно отправить ещё раз', { options: { language: 'ru' } }, async ($, on) => {
+test('a refused request decision can be sent again', { options: { language: 'ru' } }, async ($, on) => {
   const attempts: string[] = []
   on('prompt.submit', ($, event) => {
     attempts.push(event.text)
-    return attempts.length === 1 ? { drop: 'Отказ при первой попытке' } : { text: event.text }
+    return attempts.length === 1 ? { drop: 'First attempt refused' } : { text: event.text }
   })
   const state = { ...ESCALATED, round: 1, issues: {},
     decision: { action: 'escalate', cause: 'request-check', issues: [], requestCheckRounds: { reviewer: 1 } },
-    rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'Экспорт отсутствует.' } }],
+    rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'Export is missing.' } }],
   }
   const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
   await ui.press({ key: 'request-accept' })
@@ -477,17 +541,17 @@ for (const language of LANGUAGES) {
 
     for (const [kind, choice] of [['file', 'require'], ['file', 'accept'], ['build', 'require'], ['build', 'accept']] as const) {
       const buttons = REQUEST_LABELS[language]
-      test(`Решение «${buttons[choice]}» касается запроса при открытом C1 (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
+      test(`the ${choice} decision applies to the request while C1 is open (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
         const submissions: string[] = []
         on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
-        const missing = { status: 'narrowed', notes: 'Вы просили JSON. Экспорт отсутствует.' }
-        const unclear = { status: 'unclear', notes: 'Нет новой оценки.' }
-        const matches = { status: 'matches', notes: 'Claude считает JSON необязательным.' }
+        const missing = { status: 'narrowed', notes: 'You requested JSON. Export is missing.' }
+        const unclear = { status: 'unclear', notes: 'No new assessment.' }
+        const matches = { status: 'matches', notes: 'Claude considers JSON optional.' }
         const build = kind === 'build'
-        const title = 'Регистр имён в примере'
+        const title = 'Name capitalization in the example'
         const state = { ...ESCALATED, kind, round: 2, issues: { C1: { ...ESCALATED.issues.C1, severity: 'low', title } },
           subject: build ? { repo: '/work/csv-import', branch: 'export' } : ESCALATED.subject,
-          decision: { action: 'escalate', reason: 'Экспорт отсутствует', cause: 'request-check', issues: [],
+          decision: { action: 'escalate', reason: 'Export is missing', cause: 'request-check', issues: [],
             requestCheckRounds: build ? { implementer: 1, reviewer: 2 } : { reviewer: 1 } },
           rounds: build
             ? [{ n: 1, verdict: 'revise', author: { request_check: missing }, request_check: unclear },
@@ -503,7 +567,7 @@ for (const language of LANGUAGES) {
         expect(await ui.find({ key: 'request-require' })).toMatchObject({ props: { label: buttons.require, hotkey: '1' } })
         expect(await ui.find({ key: 'request-accept' })).toMatchObject({ props: { label: buttons.accept, hotkey: '2' } })
         if (build) expect(card?.text).toContain(matches.notes)
-        expect(await ui.find({ type: 'Text', text: /Нет новой оценки/ })).toBeUndefined()
+        expect(await ui.find({ type: 'Text', text: /No new assessment/ })).toBeUndefined()
         expect((await ui.find({ key: 'issue-C1' }))?.text).toContain(title)
         const labels = (await ui.findAll({ type: 'Text' })).map(node => node.text)
         const noteIndex = labels.findIndex(label => label.includes(missing.notes))

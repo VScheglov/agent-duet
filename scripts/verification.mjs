@@ -288,11 +288,25 @@ export async function confirmVerification(reply, file) {
   return { label, checks, gaps };
 }
 
+const showCommand = (command) => /[\r\n]/.test(command) ? JSON.stringify(command) : command;
+
+// Keep the full receipt below. Like the pane, only warn about confirmed failures
+// without a later confirmed pass of the exact same command in this turn.
+export function verificationSummary({ label, checks }) {
+  const lastPass = new Map();
+  checks.forEach((check, index) => {
+    if (check.confirmation === 'confirmed' && check.outcome === 'passed') lastPass.set(check.command, index);
+  });
+  const failed = checks.filter((check, index) => check.confirmation === 'confirmed' && check.outcome === 'failed'
+    && (lastPass.get(check.command) ?? -1) < index);
+  if (!failed.length) return label;
+  return `${label} · ${failed.length} check${failed.length === 1 ? '' : 's'} failed: ${failed.map((c) => showCommand(c.command)).join(', ')}`;
+}
+
 export function verificationLines(receipt, heading = 'Verification', legacyTests = '') {
   const { label, checks, gaps } = receipt ?? unknownVerification();
   const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
-  const showCommand = (command) => /[\r\n]/.test(command) ? JSON.stringify(command) : command;
-  const lines = [`${heading}: ${label}`, ''];
+  const lines = [`${heading}: ${verificationSummary({ label, checks })}`, ''];
   if (label === 'unknown') {
     lines.push(legacyTests ? `- Legacy Tests claim (unconfirmed): ${oneLine(legacyTests)}` : '- Checks not reported.');
   } else if (!checks.length) lines.push('- No verification checks reported.');

@@ -16,6 +16,7 @@ export const ru: Locale = {
   status: { resolved: 'закрыто', withdrawn: 'снято' },
   verificationLabels: { executed: 'выполнена', partial: 'частичная', 'static-analysis-only': 'только статический анализ', unknown: 'неизвестно' },
   verificationStatus: (label: string) => `проверка: ${label}`,
+  doneWithFailures: (build: boolean, n: number) => `${build ? 'Сборка окончена' : 'Ревью окончено'} · ${plural(n, 'упала', 'упали', 'упало')} ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   verificationChecks: { skipped: 'пропущено', failed: 'упало', unconfirmed: 'не подтверждено', contradicted: 'противоречит событиям' },
   verificationConfirmed: (confirmed: number, total: number) => `Подтверждено ${confirmed} из ${total}`,
   verificationGaps: (gaps: string, engine = 'Codex') => `${engine} не проверял: ${gaps}`,
@@ -61,7 +62,9 @@ export const ru: Locale = {
   continuePrompt: 'продолжай agent-duet',
   toastEscalated: (tag: string, issues: string) => `${tag}agent-duet: нужно твоё решение${issues ? ` — ${issues}` : ''}. Панель: /duet`,
   toastAuditDone: (tag: string, n: number) => `${tag}agent-duet: аудит готов, находок ${n} ✓`,
-  toastReviewDone: (tag: string, n: number) => `${tag}agent-duet: ревью завершено за ${n} ${plural(n, 'раунд', 'раунда', 'раундов')} ✓`,
+  toastReviewDone: (tag: string, n: number, warning = '') => warning
+    ? `${tag}⚠️ agent-duet · ${warning} · ${n} ${plural(n, 'раунд', 'раунда', 'раундов')}`
+    : `${tag}agent-duet: ревью завершено за ${n} ${plural(n, 'раунд', 'раунда', 'раундов')} ✓`,
   toastFailed: (tag: string, failure: string) => `${tag}agent-duet: раунд не завершился — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `Сейчас нет раунда ${engine}, который можно остановить.`,
   stopUnverified: 'Не удалось подтвердить, что процесс относится к выбранному раунду.',

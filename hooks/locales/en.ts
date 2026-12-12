@@ -11,6 +11,7 @@ export const en = {
   status: { resolved: 'resolved', withdrawn: 'withdrawn' },
   verificationLabels: { executed: 'executed', partial: 'partial', 'static-analysis-only': 'static-analysis-only', unknown: 'unknown' },
   verificationStatus: (label: string) => `verification: ${label}`,
+  doneWithFailures: (build: boolean, n: number) => `${build ? 'Build' : 'Review'} complete · ${n} ${plural(n, 'check', 'checks')} failed`,
   verificationChecks: { skipped: 'skipped', failed: 'failed', unconfirmed: 'unconfirmed', contradicted: 'contradicted' },
   verificationConfirmed: (confirmed: number, total: number) => `Confirmed ${confirmed} of ${total}`,
   verificationGaps: (gaps: string, engine = 'Codex') => `${engine} did not check: ${gaps}`,
@@ -56,7 +57,9 @@ export const en = {
   continuePrompt: 'continue agent-duet',
   toastEscalated: (tag: string, issues: string) => `${tag}agent-duet: your decision is needed${issues ? ` — ${issues}` : ''}. Pane: /duet`,
   toastAuditDone: (tag: string, n: number) => `${tag}agent-duet: audit complete, ${n} ${plural(n, 'finding', 'findings')} ✓`,
-  toastReviewDone: (tag: string, n: number) => `${tag}agent-duet: review complete in ${n} ${plural(n, 'round', 'rounds')} ✓`,
+  toastReviewDone: (tag: string, n: number, warning = '') => warning
+    ? `${tag}⚠️ agent-duet · ${warning} · ${n} ${plural(n, 'round', 'rounds')}`
+    : `${tag}agent-duet: review complete in ${n} ${plural(n, 'round', 'rounds')} ✓`,
   toastFailed: (tag: string, failure: string) => `${tag}agent-duet: round did not finish — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `There is no ${engine} round to stop right now.`,
   stopUnverified: 'Could not verify that this process belongs to the selected round.',
