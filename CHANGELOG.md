@@ -2,6 +2,21 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.17.2 (2026-12-13)
+
+The card that lists the delegate's checks can be read.
+
+### Fixed
+
+- **The checks that need a look are a list.** The “Needs a look” card showed every such check in one paragraph, joined by semicolons, with the command almost in full. Each check is now a row: what the delegate said about it, then, dimmed, the status, a short name of the command and the exit code. A line above the rows says how many checks there are and what is wrong with them, for example “The command log does not confirm 18 checks”. Three rows are shown, and a button opens the rest.
+- **`env -i` no longer makes a check unconfirmed.** A check the delegate ran as `env -i python3 …` was found in the command log and still marked unconfirmed, because any option of `env` was treated as able to hide the exit code. `-i`, `--ignore-environment`, `-u NAME` and `--unset=NAME` only shape the environment and are now passed over. `-S`, which runs a string, still leaves the check unconfirmed. Receipts already stored in a session are not recomputed.
+- **Inline scripts are named, not quoted.** A command such as `python3 -B -S -c '…'` is described as “runs a Python script”, and `python3 -B -S -m unittest …` as a test run, in the rows, in the “Now” card and in the recent commands. Before, interpreter options in front of `-c` or `-m` left the first 70 characters of the source on screen.
+
+### Changed
+
+- **A reviewer's failing probe is evidence, not an alarm.** While a review is running, a check the reviewer ran to reproduce a defect (it exits non-zero, and the log confirms it) no longer appears in “Needs a look”. The pane shows a folded line near the issues, for example “Codex reproduced bugs in 12 checks”, which opens into the same rows. A check that contradicts the log, or that the log does not back, still warns. So does a failed check of a build or of a finished review.
+- “Confirmed N of M” counts every run the command log backs, including confirmed failures. Skipped checks are listed on lines of their own.
+
 ## 0.17.1 (2026-12-12)
 
 The last five findings of the review of 0.16.0, and two fixes found on the way.
