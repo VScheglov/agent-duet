@@ -2,6 +2,21 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.17.3 (2026-12-13)
+
+Three fixes from a re-audit of 0.17.2.
+
+### Fixed
+
+- **A button no longer offers an outcome its side has moved on from.** When a side answered an open issue again without naming an outcome (for example, the author disputed with “Lowercase every name”, then changed the code and answered `fixed`), the button still showed the earlier words, and a click sent them as your decision. Now only the outcome given with a side's latest position counts. Without two current outcomes the buttons name the sides only and the pane invites you to answer in your own words. A pick made for an outcome that has since changed is dropped. Sessions stored by 0.17.2 are corrected when they are read.
+- **An empty `--session` is refused.** `discard --session ""`, as an unset variable in a script produces it, searched for the session of the current directory and could delete the only matching build. A `--session` with an empty or whitespace-only value now ends with exit code 2 before any session is looked up, in every command. Leaving the option out still finds the only session of the directory.
+- **A passing check clears only the failure of the same run.** Two checks reported as `npm test`, one failing in `backend` and one passing in `frontend`, were taken for one command run twice, and the failure disappeared from the `Decision:` line and from the pane. A pass now clears an earlier failure only when the command log shows the same command, in the same working directory where the log records one, later in the log. The runner and the pane are tested against one table of cases.
+
+### Changed
+
+- The prompts tell the delegate to put the directory into the command when a check runs elsewhere (`cd backend && npm test`). Codex does not record a command's working directory, so two identical commands are taken to have started in the session's directory.
+- An empty `choice` in a reply or a review now retires that side's earlier outcome. To keep an outcome through a continuing dispute, repeat it.
+
 ## 0.17.2 (2026-12-13)
 
 The card that lists the delegate's checks can be read.
