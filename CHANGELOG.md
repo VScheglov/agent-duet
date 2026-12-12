@@ -2,6 +2,21 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.16.2 (2026-12-12)
+
+Three more fixes from the review of 0.16.0, and a correction to the language rule of 0.16.0.
+
+### Fixed
+
+- **A finished review does not look clean when a check failed.** When the last delegate turn has a confirmed failed check that no later run of the same command put right, the status chip, the task list, the band, the minimized widget and the notification say so, for example “Review complete · 1 check failed”, in the warning tone. The `Decision:` line, `status` and the report give the number of failed checks and their commands. Before, only the full pane showed it.
+- **The command `verify` prints can be run.** It lists every open issue with a place for the answer, and at the round limit it carries `--max-rounds`. Before, it always printed `"responses": []`, which a session with an open issue refuses.
+- **A discarded build says so.** `status`, `report` and the report file give the outcome as discarded, keep the review's last decision on its own line, and say that the branch and the worktree were deleted. Before, the report still read `Outcome: done`.
+- **The delegate's language stops at the project's files.** Since 0.16.0 the delegate writes to you in the interface language, and it also wrote code comments and test names in that language. Now the session language covers only what the delegate tells people about the work. Code, comments, test names, documentation and commit messages follow the language the project's files already use.
+
+### Changed
+
+- The plugin's own tests are in English again: the test names and fixtures that 0.16.1 added in Russian were translated.
+
 ## 0.16.1 (2026-12-12)
 
 Four fixes from an independent review of 0.16.0, and one for the session history.
