@@ -4,7 +4,45 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { confirmVerification, verificationClaims, verificationLines } from '../scripts/verification.mjs';
+import { confirmVerification, verificationClaims, verificationLines, verificationSummary } from '../scripts/verification.mjs';
+
+// The runner and pane both get these receipts. The claims alone cannot distinguish the runs.
+const run = (index, command, exit_code, context = {}) => ({
+  command: 'npm test', outcome: exit_code ? 'failed' : 'passed', note: '', confirmation: 'confirmed',
+  event: { index, command, exit_code, status: exit_code ? 'failed' : 'completed', ...context },
+});
+const backend = 'cd backend; npm test';
+const codexRun = (index, command, exit) => ({
+  ...run(index, command, exit, { loggedCommand: `/bin/zsh -lc '${command}'` }), command,
+});
+export const rerunCases = [
+  { name: 'Codex checks with explicit directory changes stay separate', hasFailure: true,
+    checks: [codexRun(0, 'cd backend && npm test', 1), codexRun(1, 'cd frontend && npm test', 0)] },
+  { name: 'identical Codex commands without a recorded cwd are assumed to run in the session directory', hasFailure: false,
+    checks: [codexRun(0, 'npm test', 1), codexRun(1, 'npm test', 0)] },
+  { name: 'a frontend pass leaves a backend failure', hasFailure: true,
+    checks: [run(0, backend, 1), run(1, 'cd frontend; npm test', 0)] },
+  { name: 'a backend rerun clears the backend failure', hasFailure: false,
+    checks: [run(0, backend, 1), run(1, backend, 0)] },
+  { name: 'a pass before the failure does not clear it', hasFailure: true,
+    checks: [run(0, backend, 0), run(1, backend, 1)] },
+  { name: 'a segment claim listed last can match an earlier pass', hasFailure: true,
+    checks: [{ ...run(1, backend, 1), command: backend }, run(0, backend, 0)] },
+  { name: 'a legacy receipt cannot establish order across whole and segment claims', hasFailure: true,
+    checks: [{ ...run(undefined, backend, 1), command: backend }, run(undefined, backend, 0)] },
+  { name: 'a legacy receipt keeps the order of identical claims', hasFailure: false,
+    checks: [run(undefined, backend, 1), run(undefined, backend, 0)] },
+  { name: 'a saved pass without a matched event cannot clear a failure', hasFailure: true,
+    checks: [run(undefined, 'npm test', 1), { command: 'npm test', outcome: 'passed', note: '', confirmation: 'confirmed' }] },
+  { name: 'different shells running the same script are not a rerun', hasFailure: true,
+    checks: [run(0, 'npm test', 1, { loggedCommand: "bash -c 'npm test'" }), run(1, 'npm test', 0, { loggedCommand: "zsh -c 'npm test'" })] },
+  { name: 'different working directories mean different runs', hasFailure: true,
+    checks: [run(0, 'npm test', 1, { cwd: '/backend' }), run(1, 'npm test', 0, { cwd: '/frontend' })] },
+  { name: 'a directory on only one run is not enough', hasFailure: true,
+    checks: [run(0, 'npm test', 1, { cwd: '/backend' }), run(1, 'npm test', 0)] },
+  { name: 'a pass in the same working directory clears a failure', hasFailure: false,
+    checks: [run(0, 'npm test', 1, { cwd: '/backend' }), run(1, 'npm test', 0, { cwd: '/backend' })] },
+];
 
 // Exercise the pane and the matcher with the same review and harness log.
 export async function reviewReceipt(dir) {
@@ -29,6 +67,22 @@ export async function reviewReceipt(dir) {
 
 export async function matchingTests(test, dir) {
   const file = path.join(dir, 'matching.events.jsonl');
+  for (const { name, checks, hasFailure } of rerunCases) {
+    await test(`verification reruns: ${name}`, async () => {
+      const receipt = { label: 'executed', checks, gaps: [] };
+      const expected = hasFailure ? `executed · 1 check failed: ${checks.find((c) => c.outcome === 'failed').command}` : 'executed';
+      if (checks.every((c) => c.event?.index !== undefined)) {
+        const events = checks.map((c) => c.event).sort((a, b) => a.index - b.index);
+        fs.writeFileSync(file, events.map(({ command, loggedCommand, index, ...event }) => JSON.stringify({
+          type: 'item.completed', item: { type: 'command_execution', command: loggedCommand ?? command, ...event },
+        })).join('\n'));
+        const claims = checks.map(({ command, outcome, note }) => ({ command, outcome, note }));
+        assert.deepEqual(await confirmVerification({ checks: claims }, file), receipt);
+      }
+      assert.equal(verificationSummary(receipt), expected);
+      assert.equal(verificationLines(receipt).filter((line) => line.startsWith('- ')).length, 2);
+    });
+  }
   for (const { name, claim, events, want, selected, outcome = 'passed' } of [
     { name: 'ls inside tools cannot replace a failing exact event', claim: 'pytest tests/test_tools.py',
       events: [['pytest tests/test_tools.py', 1], ['ls', 0]], want: 'contradicted', selected: 'pytest tests/test_tools.py' },

@@ -83,6 +83,7 @@ if (commands.length || step.reply || step.response) {
 for (const [i, command] of commands.entries()) {
   const chars = [...command.command];
   const info = { name: 'run_command', parameters: { CommandLine: chars.length > 512 ? chars.slice(0, 512).join('') + '…' : command.command } };
+  if (command.cwd) info.parameters.Cwd = command.cwd;
   const update = { conversation_id: conversation, step_index: first + 2 + i, step_type: 'tool', tool_name: 'run_command', tool_info: info };
   emit({ event: 'step_update', step_update: { ...update, state: 'ACTIVE' } });
   if (command.completed === false) continue;

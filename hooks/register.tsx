@@ -86,7 +86,18 @@ function outcomePair<A extends string, B extends string>(a: A, first: unknown, b
   return { [a]: left, [b]: right } as Record<A | B, string>
 }
 
-const issueChoices = (issue: any) => outcomePair('codex', issue?.choices?.codex?.text, 'claude', issue?.choices?.claude?.text)
+// The pane can read a 0.17.2 ledger before the runner does. Validate its
+// cached pair against each side's last position, including same-round edits.
+function issueChoices(issue: any) {
+  if (issue?.status !== 'open' || !issue.choices) return
+  for (const side of ['codex', 'claude'] as const) {
+    const saved = issue.choices[side]
+    if (!saved) return
+    const last = issue.history?.findLast((h: any) => h.by === side || (h.status && h.status !== 'open'))
+    if (last && last.choice !== saved.text) return
+  }
+  return outcomePair('codex', issue.choices.codex.text, 'claude', issue.choices.claude.text)
+}
 
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
 const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
@@ -95,15 +106,25 @@ type VerificationCheck = DuetVerification['checks'][number]
 const confirmedFailure = (check: VerificationCheck) =>
   check.outcome === 'failed' && check.confirmation === 'confirmed'
 
-// As in verificationSummary, a confirmed pass clears earlier failures of the same
-// command in this turn. The log retains every attempt.
+// As in verificationSummary, only identical claims have a known relative
+// order in old receipts that lack the log index.
+function runKey({ command: claim, event }: VerificationCheck) {
+  if (!event) return ''
+  const command = event.loggedCommand ?? event.command
+  if (typeof command !== 'string' || !command.trim()) return ''
+  return JSON.stringify([command, event.cwd, event.index === undefined ? claim : null])
+}
+
 function paneVerification(receipt?: DuetVerification): DuetVerification {
   if (!receipt) return { label: 'unknown', checks: [], gaps: [] }
   const lastPass = new Map<string, number>()
   receipt.checks.forEach((check, index) => {
-    if (check.confirmation === 'confirmed' && check.outcome === 'passed') lastPass.set(check.command, index)
+    if (check.confirmation !== 'confirmed' || check.outcome !== 'passed') return
+    const key = runKey(check)
+    if (key) lastPass.set(key, Math.max(lastPass.get(key) ?? -1, check.event?.index ?? index))
   })
-  const checks = receipt.checks.filter((check, index) => !confirmedFailure(check) || (lastPass.get(check.command) ?? -1) < index)
+  const checks = receipt.checks.filter((check, index) => !confirmedFailure(check)
+    || (lastPass.get(runKey(check)) ?? -1) <= (check.event?.index ?? index))
   return { ...receipt, checks }
 }
 
@@ -1031,12 +1052,25 @@ function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetVie
     && ((!current.atLimit && !current.request) || current.openedAt === state.updatedAt)
 }
 
+// Drop superseded picks so a later return to the same wording cannot revive
+// them. Already sent decisions keep their original receipts.
+function currentPicks(current: DuetEscalation, st: any): DuetEscalation {
+  const picks = Object.entries(current.picked)
+  const kept = picks.filter(([id]) => st.decision.issues.includes(id)
+    && pickedSide(current, { id, choices: issueChoices(st.issues?.[id]) }))
+  if (kept.length === picks.length) return current
+  return { ...current, picked: Object.fromEntries(kept) }
+}
+
 // Follow every owned escalation, including tasks outside the visible list. Switching focus or
 // reloading the pane keeps its rulings; a new round or a return from another phase starts fresh.
 async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
   const active = seen.filter(({ st }) => isMine(st) && st.phase === 'escalated' && (isRequestDecision(st) || st.decision?.issues?.length))
   const previous = await read($, escalationsAtom)
-  if (Object.keys(previous).length === active.length && active.every(({ id, st }) => tracksDecision(previous[id], st))) return
+  if (Object.keys(previous).length === active.length && active.every(({ id, st }) => {
+    const current = previous[id]
+    return current && tracksDecision(current, st) && currentPicks(current, st) === current
+  })) return
 
   const legacy = await read($, choicesAtom)
   const imported = new Set<string>()
@@ -1058,7 +1092,7 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
   })
   await update($, escalationsAtom, (all) => Object.fromEntries(entries.map(({ id, st, fresh }) => {
     const current = all[id]
-    return [id, current && tracksDecision(current, st) ? current : fresh]
+    return [id, currentPicks(current && tracksDecision(current, st) ? current : fresh, st)]
   })))
   if (imported.size) {
     await update($, choicesAtom, (all) => Object.fromEntries(Object.entries(all).filter(([key]) => !imported.has(key))))
@@ -1094,7 +1128,7 @@ const issueRound = (view: DuetView, sides: (DuetChoice | undefined)[]) =>
 
 // A build review can change the proposal in the same round. A pending
 // pick belongs to the outcome the owner saw, even across a pane reload.
-function pickedSide(shown: DuetEscalation | undefined, issue: DuetIssue) {
+function pickedSide(shown: DuetEscalation | undefined, issue: Pick<DuetIssue, 'id' | 'choices'>) {
   const pick = shown?.picked[issue.id]
   if (typeof pick === 'string') return issue.choices ? undefined : pick
   if (pick && pick.outcome === issue.choices?.[pick.side]) return pick.side

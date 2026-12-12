@@ -80,6 +80,13 @@ function assertPromptLanguage(prompt, language) {
   assert.doesNotMatch(prompt, /the natural language of the (?:specification|task|subject)/);
 }
 
+function assertCheckDirectoryRule(prompt) {
+  const rule = prompt.split('\n').find((line) => line.includes('`cd backend && npm test`'));
+  assert.ok(rule, 'show how to make the check directory visible in the command');
+  assert.match(rule, /In Codex, start checks from the session's working directory.*command you run and report/);
+  assert.match(rule, /Do not switch directories via the tool's working directory parameter.*Codex omits it from the command log/);
+}
+
 // Fingerprints of the default prompts. Callers replace only fixture paths and Git identifiers.
 const promptHash = (prompt) => createHash('sha256').update(prompt).digest('hex');
 
@@ -456,10 +463,11 @@ await test('legacy review replies and responses keep the exact decision summary'
 await test('review choices follow each side across rounds, with a history and no ambiguous pair', () => {
   const open = (id, choice) => issue(id, 'open', 'high', { choice });
   const repeated = [open('C1', ''), open('C2', ''), open('C3', '')];
+  const stillOpen = [open('C1', 'Keep name case'), open('C2', 'Keep CSV'), open('C3', '')];
   scriptCodex([
     turn('revise', [open('C1', ' Keep  names\nunchanged '), open('C2', 'Keep CSV'), open('C3', 'x'.repeat(61))]),
-    turn('revise', [open('C1', 'Keep name case'), ...repeated.slice(1)]),
-    turn('revise', repeated),
+    turn('revise', stillOpen),
+    turn('revise', stillOpen),
     turn('revise', [issue('C1', 'resolved', 'high', { choice: 'Ignore me' }), ...repeated.slice(1)]),
     turn('revise', repeated),
   ]);
@@ -477,11 +485,12 @@ await test('review choices follow each side across rounds, with a history and no
     return r.out;
   };
   answer([['C1', ' Lowercase\tall columns '], ['C2', 'keep\nCSV'], ['C3', 'x'.repeat(61)]]);
-  const result = answer([['C1', ' '], ['C2', ''], ['C3', 'y'.repeat(60)]]);
+  const result = answer([['C1', 'Lowercase all columns'], ['C2', 'keep CSV'], ['C3', 'y'.repeat(60)]]);
   const { C1, C2, C3 } = state(sid).issues;
-  assert.deepEqual(C1.choices, { codex: { text: 'Keep name case', round: 2 }, claude: { text: 'Lowercase all columns', round: 1 } });
+  assert.deepEqual(C1.choices, { codex: { text: 'Keep name case', round: 3 }, claude: { text: 'Lowercase all columns', round: 2 } });
   assert.deepEqual(C1.history.filter((h) => h.choice).map((h) => [h.by, h.round, h.choice]), [
     ['codex', 1, 'Keep names unchanged'], ['claude', 1, 'Lowercase all columns'], ['codex', 2, 'Keep name case'],
+    ['claude', 2, 'Lowercase all columns'], ['codex', 3, 'Keep name case'],
   ]);
   assert.equal(C2.choices, undefined);
   assert.deepEqual(C3.choices, { claude: { text: 'y'.repeat(60), round: 2 } });
@@ -493,7 +502,7 @@ await test('review choices follow each side across rounds, with a history and no
   const closed = state(sid).issues;
   assert.equal(closed.C1.choices, undefined);
   assert.ok(!closed.C1.history.some((h) => h.choice === 'Ignore me'));
-  assert.deepEqual(closed.C2.choices, { codex: { text: 'Keep CSV', round: 1 }, claude: { text: 'Accept JSON', round: 3 } });
+  assert.deepEqual(closed.C2.choices, { claude: { text: 'Accept JSON', round: 3 } });
   answer([['C2', ''], ['C3', '']]);
   assert.equal(state(sid).issues.C1.choices, undefined, 'reopening starts a new pair');
 });
@@ -676,7 +685,8 @@ await test('file review: the second round carries a unified diff of the edits', 
   const env = { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'done' }) };
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
-  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '311eebf906f0cbff9695110b3f21599d26e524d7eb57615c3201207089b332d6',
+  assertCheckDirectoryRule(calls()[0].prompt);
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), 'c90eba1ad0b259fdf03304a8327efa4f22fafb4be089eb00e462cced2d01f715',
     'a review without a language keeps the default prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
@@ -687,6 +697,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   });
   assert.equal(r2.code, 0, r2.err);
   assert.doesNotMatch(calls()[1].prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
+  assertCheckDirectoryRule(calls()[1].prompt);
   assert.match(calls()[1].prompt, /\+line two/);
   assert.match(r2.out, /Decision: DONE/);
 });
@@ -1096,7 +1107,7 @@ await test('C3: the reviewer cannot close an issue parked for the owner', () => 
   assert.equal(r.code, 0, r.err);
   const c1 = state(sid).issues.C1;
   assert.deepEqual([c1.status, c1.parked], ['open', true]);
-  assert.deepEqual(c1.choices, { codex: { text: 'Add JSON', round: 1 }, claude: { text: 'Keep CSV', round: 1 } });
+  assert.deepEqual(c1.choices, { claude: { text: 'Keep CSV', round: 1 } });
   assert.match(r.out, /Decision: ESCALATE — only issues parked for the owner remain/);
   assert.equal(state(sid).decision.cause, 'parked');
 });
@@ -1201,7 +1212,8 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
   assert.ok(call.args.some((a) => a.endsWith('build.schema.json')));
   const legacyPrompt = call.prompt.replaceAll(s.subject.worktree, '<tree>').replaceAll(s.subject.branch, '<branch>')
     .replaceAll(s.subject.base.slice(0, 10), '<base>').replaceAll(s.subject.repo, '<repo>');
-  assert.equal(promptHash(legacyPrompt), '58dbe642db368d5cc2cc991cb986dfba7d4a7f088b75be59c75261f0a123d058',
+  assertCheckDirectoryRule(call.prompt);
+  assert.equal(promptHash(legacyPrompt), '6910b17137a29cab0432bae401d2f969ba4b347f44a58c92ee0a4a9b1efa9def',
     'a build without a language keeps the default prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);
@@ -1222,6 +1234,7 @@ await test('build: the review reaches Codex, its fixes come back as the round di
   const [call] = calls();
   assert.deepEqual(call.args.slice(0, 3), ['exec', 'resume', state(buildId).codex.threadId]);
   assert.match(call.prompt, /C1 \[high\] Issue C1/);
+  assertCheckDirectoryRule(call.prompt);
   assert.match(r.out, /C1 \[high\] Issue C1 → fixed: greet\.js:1/);
   assert.match(r.out, /^\+.*"there"/m);
   assert.match(r.out, /^-export const greet = \(n\) => `hi \$\{n\}`;/m, 'the round diff starts from the previous round');
@@ -1285,6 +1298,33 @@ await test('build: finish keeps the spec title whole and names agent-duet once; 
   assert.ok(cut.length <= 'agent-duet: '.length + 120, cut);
 });
 
+await test('an empty --session cannot select the only build, but omitting the option can', () => {
+  const { cwd, run, ok, saved } = snapshotFixture('empty-session');
+  scriptCodex([{ ...author('started'), write: { 'work.txt': 'keep this work\n' } }]);
+  const sid = sessionId(ok(['start', '--kind', 'build', '--subject', '-'], "## Owner's request\nBuild it.\n"));
+  const before = saved(sid);
+  assert.equal(before.phase, 'awaiting-review');
+  const { worktree, branch } = before.subject;
+  const tip = () => git(['rev-parse', '--verify', `refs/heads/${branch}`], cwd);
+  const head = tip();
+  for (const cmd of ['discard', 'finish', 'review', 'reply', 'retry', 'verify', 'status', 'report']) {
+    for (const id of ['', ' \t ']) {
+      const result = run([cmd, '--session', id]);
+      assert.equal(result.code, 2, cmd);
+      assert.match(result.err, /--session.*id.*duet\.mjs list/i);
+    }
+  }
+  assert.deepEqual(saved(sid), before);
+  assert.equal(tip(), head);
+  assert.equal(fs.readFileSync(path.join(worktree, 'work.txt'), 'utf8'), 'keep this work\n');
+  assert.equal(fs.readFileSync(path.join(worktree, 'file.txt'), 'utf8'), 'original\n');
+  assert.equal(calls().length, 1);
+  ok(['discard']);
+  assert.equal(saved(sid).phase, 'discarded');
+  assert.ok(!fs.existsSync(worktree));
+  assert.equal(git(['branch', '--list', branch], cwd), '');
+});
+
 await test('build: discard removes the worktree and deletes the branch', () => {
   scriptCodex([{ ...author('started'), write: { 'tmp.txt': 'x\n' } }]);
   const r = duet(['start', '--kind', 'build', '--subject', '-', '--branch', 'try/discard'], { input: "Try something\n\n## Owner's request\n> Try something.\n" });
@@ -1298,9 +1338,50 @@ await test('build: discard removes the worktree and deletes the branch', () => {
   assert.equal(state(sid).phase, 'discarded');
 });
 
+for (const kind of ['code', 'build']) {
+  await test(`${kind}: fixed retires an earlier dispute even when the reviewer keeps the issue open`, () => {
+    const build = kind === 'build';
+    const { file, saved, dir, env, ok } = snapshotFixture(`retire-${kind}`);
+    env.FIXTURE_DECISIONS = '{"3":"escalate"}';
+    const retired = build ? 'Keep CSV only' : 'Lowercase every name';
+    const current = build ? 'Add JSON' : 'Keep original names';
+    const edit = build ? 'Added JSON export' : 'Changed the code to use title case';
+    const disputed = { id: 'C1', action: 'disputed', note: 'Keep the current behavior.', choice: retired };
+    const fixed = { id: 'C1', action: 'fixed', note: edit, choice: '' };
+    const open = issue('C1', 'open', 'high', { choice: current, reply: 'Still incomplete.' });
+    const review = turn('revise', [open]);
+    scriptCodex(build ? [author('Initial build'), author('Dispute', [disputed]),
+      { ...author(edit, [fixed]), write: { 'file.txt': 'JSON export\n' } }] : [review, review, review]);
+    if (!build) fs.writeFileSync(file, 'ada lovelace\n');
+    const sid = sessionId(ok(['start', '--kind', kind, ...(build ? ['--subject', '-'] : [])], "## Owner's request\nMake the change.\n"));
+    const advance = (answer) => build
+      ? ok(['review', '--session', sid, '--issues', '-'], reviewJSON('revise', [open]))
+      : ok(['reply', '--session', sid, '--responses', '-'], responses(answer.note, [answer]));
+    advance(disputed);
+    const side = build ? 'codex' : 'claude';
+    const other = build ? 'claude' : 'codex';
+    const previous = saved(sid).issues.C1.choices[side];
+    assert.equal(previous.text, retired);
+    if (!build) fs.writeFileSync(file, 'Ada Lovelace\n');
+    let summary = advance(fixed);
+    if (build) {
+      assert.equal(saved(sid).issues.C1.choices[side], undefined);
+      summary = advance();
+    }
+    const st = saved(sid);
+    assert.deepEqual(st.issues.C1.choices, { [other]: { text: current, round: 3 } });
+    assert.ok(summary.includes(edit) && summary.includes(`Choice: ${current}`) && !summary.includes(retired), summary);
+    // Recreate 0.17.2's stale cache without changing the saved positions.
+    st.issues.C1.choices[side] = previous;
+    fs.writeFileSync(path.join(dir, sid, 'state.json'), JSON.stringify(st));
+    const status = ok(['status', '--session', sid]);
+    assert.ok(status.includes(`Choice: ${current}`) && !status.includes(retired), status);
+  });
+}
+
 await test('build: an owner ruling ends a deadlock and reaches Codex as final', () => {
   const env = { AGENT_DUET_POLICY: path.join(HERE, '..', 'scripts', 'policy.mjs') };
-  const dispute = author('kept as is', [{ id: 'C1', action: 'disputed', note: 'the spec allows it' }]);
+  const dispute = author('kept as is', [{ id: 'C1', action: 'disputed', note: 'the spec allows it', choice: 'Keep CSV only' }]);
   const first = author('kept as is', [{ id: 'C1', action: 'disputed', note: 'the spec allows it', choice: '  Keep CSV\tonly' }]);
   scriptCodex([author('done'), first, dispute, author('fixed per owner', [{ id: 'C1', action: 'fixed', note: 'x.js:1' }])]);
   const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: "Owner ruling test\n\n## Owner's request\n> Follow the owner's ruling.\n", env });
@@ -1315,9 +1396,10 @@ await test('build: an owner ruling ends a deadlock and reaches Codex as final', 
   assert.match(third.out, /Decision: ESCALATE — deadlock/);
   assert.match(third.out, /Codex: the spec allows it\n    Choice: Keep CSV only\n  Claude: still no\n    Choice: Add the JSON export/);
   const disputed = state(sid).issues.C1;
-  assert.deepEqual(disputed.choices, { codex: { text: 'Keep CSV only', round: 2 }, claude: { text: 'Add the JSON export', round: 3 } });
+  assert.deepEqual(disputed.choices, { codex: { text: 'Keep CSV only', round: 3 }, claude: { text: 'Add the JSON export', round: 3 } });
   assert.deepEqual(disputed.history.filter((h) => h.choice).map((h) => [h.by, h.round, h.choice]), [
-    ['claude', 1, 'Add JSON'], ['codex', 2, 'Keep CSV only'], ['claude', 2, 'Add JSON'], ['claude', 3, 'Add the JSON export'],
+    ['claude', 1, 'Add JSON'], ['codex', 2, 'Keep CSV only'], ['claude', 2, 'Add JSON'],
+    ['codex', 3, 'Keep CSV only'], ['claude', 3, 'Add the JSON export'],
   ]);
   const ruled = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen('Owner decision: fix it', true), env });
   assert.equal(ruled.code, 0, ruled.err);
@@ -3071,6 +3153,7 @@ await test('retry: a first turn cut off after Codex began it goes on in its own 
   const second = calls()[1];
   assert.deepEqual(second.args.slice(0, 3), ['exec', 'resume', thread]);
   assert.match(second.prompt, /<interrupted_turn>/);
+  assertCheckDirectoryRule(second.prompt);
   assert.ok(!second.prompt.includes('cut.md'), 'not the whole first-round prompt again');
   assert.equal(state(sid).codex.threadId, thread, 'later rounds go on in it too');
   assert.equal(state(sid).phase, 'done');
@@ -4079,7 +4162,7 @@ await test('language: a missing, unknown or unreadable pane setting preserves th
     const r = duet(['start', '--kind', 'audit', '--subject', '-'], { cwd, input: 'Check the example.', env });
     assert.equal(r.code, 0, r.err);
     const legacyPrompt = calls()[0].prompt.replaceAll(cwd, '<repo>').replace(`branch ${branch} at ${head}`, 'branch <branch> at <head>');
-    assert.equal(promptHash(legacyPrompt), '805901950ea6c85d5d6de03317dfde0d8bea332b6bcf3543f7af75f47b70c714', source);
+    assert.equal(promptHash(legacyPrompt), '90306b7d0be747493bee66ae6ed43a07cbadba62988863d50ff0da5460bfb71b', source);
   }
 });
 
@@ -4116,6 +4199,7 @@ await test('audit: one read-only turn in the current directory, a summary and a 
   assert.deepEqual(call.args.slice(0, 5), ['exec', '-C', repo, '-s', 'read-only']);
   assert.ok(call.args.some((a) => a.endsWith('audit.schema.json')));
   assert.match(call.prompt, /Find stale outcomes\./);
+  assertCheckDirectoryRule(call.prompt);
   assert.match(call.prompt, /sandbox is read-only/);
   assert.equal(state(sid).phase, 'done');
   assert.equal(state(sid).findings.length, 2);
@@ -4438,7 +4522,9 @@ await test('verification: agreeing passed and failed checks are executed, shown 
   ]);
   assert.equal(r.receipt.label, 'executed');
   assert.deepEqual(r.receipt.checks.map((c) => c.confirmation), ['confirmed', 'confirmed']);
-  assert.deepEqual(r.receipt.checks[1].event, { command: 'node repro.mjs', exit_code: 1, status: 'failed' });
+  assert.deepEqual(r.receipt.checks[1].event, {
+    index: 1, command: 'node repro.mjs', loggedCommand: "/bin/zsh -lc 'node repro.mjs'", exit_code: 1, status: 'failed',
+  });
   assert.match(r.out, /^Decision: DONE.* · verification: executed · 1 check failed: node repro\.mjs$/m);
   assert.match(r.out, /Verification: executed · 1 check failed: node repro\.mjs\n\n- passed \[confirmed; exit 0; completed\]: node --test/);
   assert.match(r.out, /failed \[confirmed; exit 1; failed\]: node repro.mjs — Reproduced the reported crash/);
@@ -4485,6 +4571,17 @@ for (const kind of ['code', 'build']) {
     });
   }
 }
+
+await test('verification: a frontend pass leaves a backend failure on the decision line and in the receipt', () => {
+  const r = receiptReview([check('npm test', 'failed', 'Backend failed'), check('npm test', 'passed', 'Frontend passed')], [], [
+    { command: 'cd backend; npm test', exit_code: 1 }, { command: 'cd frontend; npm test', exit_code: 0 },
+  ]);
+  assert.match(r.out, /^Decision: DONE.*verification: executed · 1 check failed: npm test$/m);
+  for (const text of [r.out, r.report]) {
+    assert.match(text, /failed \[confirmed; exit 1; failed\]: npm test — Backend failed\n  Matched command: cd backend; npm test/);
+    assert.match(text, /passed \[confirmed; exit 0; completed\]: npm test — Frontend passed\n  Matched command: cd frontend; npm test/);
+  }
+});
 
 await test('only a later confirmed pass of the same command clears a failure', () => {
   const r = receiptReview([

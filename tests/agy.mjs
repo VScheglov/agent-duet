@@ -81,6 +81,17 @@ export async function agyTests(test, parent) {
     }
   });
 
+  await test('agy: run_command keeps the working directory for reruns', () => {
+    const command = 'npm test';
+    const commands = [{ command, cwd: '/backend', exit_code: 1 }, { command, cwd: '/frontend', exit_code: 0 }];
+    const checks = [{ command, outcome: 'failed', note: '' }, { command, outcome: 'passed', note: '' }];
+    const x = setup([{ commands, reply: review({ checks }) }]);
+    const result = x.run(start('code'));
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(x.state().rounds[0].verification.checks.map((c) => c.event.cwd), ['/backend', '/frontend']);
+    assert.match(result.out, /^Decision: .*verification: executed · 1 check failed: npm test$/m);
+  });
+
   await test('agy: killed and cancelled commands cannot claim an exit from their output', () => {
     const preview = "The tool's output was truncated due to being too long. You can find the full output in a file at file:///tmp/output.txt.\n\nHere is a preview with the middle of the output truncated:\n";
     const commands = [

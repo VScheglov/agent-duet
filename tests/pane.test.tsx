@@ -466,16 +466,20 @@ for (const language of LANGUAGES) {
         await ui.unmount()
       })
 
-      test(`the pane and widget show a failed npm test after approval (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
+      test(`a frontend pass leaves a failed backend npm test visible after approval (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
         const command = 'npm test'
         const failure = loggedCheck(command, 1)
-        const round = { n: 1, verdict: 'approve', verification: { label: 'executed', checks: [failure], gaps: [] } }
+        failure.event.command = 'cd backend; npm test'
+        const passed = loggedCheck(command, 0)
+        passed.event.command = 'cd frontend; npm test'
+        const round = { n: 1, verdict: 'approve', verification: { label: 'executed', checks: [failure, passed], gaps: [] } }
         const state = {
           ...JSON.parse(STATE), owner: 'claude-me', kind, phase: 'done', issues: {}, updatedAt: new Date(NOW).toISOString(),
           subject: kind === 'build' ? { repo: '/work/csv-import', branch: 'receipt', worktree: '/work/receipt' } : { mode: 'diff' },
           decision: { action: 'done', reason: 'Approved', issues: [] }, rounds: [round],
         }
-        const passed = loggedCheck(command, 0)
+        const retry = loggedCheck(command, 0)
+        retry.event.command = failure.event.command
         const rerun = '20261018-171429-8f39'
         const earlier = '20261018-171428-8f38'
         const updatedAt = new Date(NOW - 60_000).toISOString()
@@ -483,7 +487,7 @@ for (const language of LANGUAGES) {
         const ui = await paneOver($, on, surface, {
           [`${ID}/state.json`]: JSON.stringify(state),
           [`${rerun}/state.json`]: JSON.stringify({ ...state, id: rerun, updatedAt,
-            rounds: [{ ...round, verification: { ...round.verification, checks: [failure, passed] } }] }),
+            rounds: [{ ...round, verification: { ...round.verification, checks: [failure, retry] } }] }),
           [`${earlier}/state.json`]: JSON.stringify({ ...state, id: earlier, updatedAt, round: 2,
             rounds: [round, { ...round, n: 2, verification: { label: 'static-analysis-only', checks: [], gaps: [] } }] }),
         }, { toasts })
@@ -662,6 +666,60 @@ const SIDE_LABELS = {
 }
 const choices = (codex: string, claude: string) => ({ codex: { text: codex, round: 1 }, claude: { text: claude, round: 1 } })
 const quoted = (language: string, text: string) => language === 'ru' ? `«${text}»` : `“${text}”`
+
+for (const kind of ['code', 'build']) {
+  for (const action of ['fixed', 'disputed']) {
+    test(`${kind}: a 0.17.2 choice after a new ${action} answer on the same issue`, { options: { language: 'en' } }, async ($, on) => {
+      const submissions: string[] = []
+      const toasts: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      const build = kind === 'build'
+      const side = build ? 'codex' : 'claude'
+      const other = build ? 'claude' : 'codex'
+      const proposal = build ? 'Keep CSV only' : 'Lowercase every name'
+      const alternative = build ? 'Add JSON' : 'Keep original names'
+      const repeated = action === 'disputed'
+      const note = repeated ? 'I still disagree.' : build ? 'Added JSON export.' : 'Changed the code to use title case.'
+      const round = build ? 3 : 2
+      const author = { action, note, round }
+      const state = { ...ESCALATED, kind, round: 3,
+        subject: build ? { repo: '/work/csv-import', branch: 'export', worktree: '/work/export' } : { mode: 'diff' },
+        issues: { C2: { ...ESCALATED.issues.C2, title: 'Import format', author, codexReply: 'Still incomplete.',
+          choices: { [side]: { text: proposal, round: repeated ? round : round - 1 }, [other]: { text: alternative, round: 3 } },
+          history: [
+            { by: other, round: 1, status: 'open', choice: alternative },
+            { by: side, round: round - 1, action: 'disputed', choice: proposal },
+            { by: other, round: 2, status: 'open', choice: alternative },
+            { by: side, ...author, ...(repeated ? { choice: proposal } : {}) },
+            { by: other, round: 3, status: 'open', choice: alternative },
+          ],
+        } },
+      }
+      const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns: 100, toasts })
+      const card = (await ui.find({ key: 'esc-C2' }))?.text
+      expect(card).toContain(note)
+      for (const key of [side, other] as const) {
+        const label = (await ui.find({ key: `pick-${key}-C2` }))?.props.label
+        if (repeated) expect(label).toContain(key === side ? proposal : alternative)
+        else expect(label).toBe(SIDE_LABELS.en[key])
+      }
+      if (!repeated) {
+        expect(card).toContain(SIDE_LABELS.en.hint)
+        expect(card).not.toContain(proposal)
+      }
+      await ui.press({ key: `pick-${side}-C2` })
+      expect(submissions).toHaveLength(1)
+      expect(submissions[0]).toContain(build ? 'status withdrawn, owner: true' : 'reply owner-decided')
+      const receipt = (await ui.find({ key: 'esc-C2' }))?.text
+      expect(receipt).toContain(SIDE_LABELS.en.sent)
+      for (const text of [submissions[0], receipt, toasts.at(-1)]) {
+        if (repeated) expect(text).toContain(proposal)
+        else expect(text).not.toContain(proposal)
+      }
+      await ui.unmount()
+    })
+  }
+}
 
 test('a refused batch remains picked and can be sent again', { options: { language: 'en' } }, async ($, on) => {
   const attempts: string[] = []

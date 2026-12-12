@@ -39,7 +39,7 @@ export type DuetVerification = {
     outcome: 'passed' | 'failed' | 'skipped'
     note: string
     confirmation: 'confirmed' | 'contradicted' | 'unconfirmed' | 'skipped'
-    event?: { command: string; exit_code: number | null; status: string | null }
+    event?: { index?: number; command: string; loggedCommand?: string; cwd?: string; exit_code: number | null; status: string | null }
     events?: { command: string; exit_code: number | null; status: string | null }[] // compound check, one event per segment
   }[]
   gaps: string[]

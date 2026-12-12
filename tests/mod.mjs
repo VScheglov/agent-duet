@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
-import { reviewReceipt } from './verification.mjs';
+import { rerunCases, reviewReceipt } from './verification.mjs';
 import { layout as captureLayout } from '../assets/capture/pane.mjs';
 
 // Check every tree this suite draws, including the band, footer and open folds.
@@ -320,7 +320,7 @@ await test('no session: nothing above the prompt or in the footer, the pane says
 await test("round 1 ends: toast and suggestion, no sound; band and footer show Claude's turn over other mods' rows", async () => {
   scriptCodex([
     turn('revise', [issue('C1', 'open', 'high', { choice: 'Guard the call' }), issue('C2', 'open', 'medium')]),
-    turn('revise', [issue('C1', 'open', 'high', { reply: 'Still reachable' }), issue('C2', 'resolved', 'medium')]),
+    turn('revise', [issue('C1', 'open', 'high', { reply: 'Still reachable', choice: 'Guard the call' }), issue('C2', 'resolved', 'medium')]),
     turn('approve', [issue('C1', 'open', 'high', { reply: 'I still disagree' })]),
   ]);
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 2;\n');
@@ -2202,6 +2202,36 @@ const wideOutcome = '**保留原始名称**'.repeat(5);
 const choice = (text) => ({ text, round: 1 });
 const quoted = (language, text) => language === 'ru' ? `«${text}»` : `“${text}”`;
 
+await test('a same-round review without an outcome drops a pending pick even if the outcome returns', async () => {
+  const { engine, write, sid } = await languageEngine({ language: 'en' });
+  const pair = { codex: choice('Keep data'), claude: choice('Export data') };
+  const history = [
+    { by: 'codex', round: 1, action: 'disputed', choice: pair.codex.text },
+    { by: 'claude', round: 1, status: 'open', choice: pair.claude.text },
+  ];
+  const show = async () => {
+    write({ ...buildOf('case'), ...escalation('C1', 'C2'), issues: {
+      C1: issue('C1', 'open', 'high', { choices: pair, history }), C2: issue('C2', 'open'),
+    } });
+    await engine.tick();
+    return engine.render('Pane');
+  };
+  await engine.press(await show(), 'pick-claude-C1');
+  const selected = await engine.render('Pane');
+  assert.match(byKey(selected, 'send-decisions').props.label, /1\/2/);
+  history.push({ by: 'claude', round: 1, status: 'open', reply: 'Still checking the export.' });
+  const updated = await show();
+  assert.deepEqual(engine.atoms.get('agent-duet:escalations')[sid].picked, {});
+  assert.doesNotMatch(paneText(updated), /Export data|Keep data/);
+  await engine.press(selected, 'send-decisions');
+  history.push({ by: 'claude', round: 1, status: 'open', choice: pair.claude.text });
+  const restored = await show();
+  assert.match(byKey(restored, 'pick-claude-C1').props.label, /Export data/);
+  assert.match(byKey(restored, 'send-decisions').props.label, /0\/2/);
+  await engine.press(restored, 'send-decisions');
+  assert.deepEqual(engine.submitted, []);
+});
+
 await test('a revised outcome in the same round needs a fresh pick and cannot rewrite a receipt', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
   const item = (id, text) => issue(id, 'open', 'high', { choices: { codex: choice('Keep data'), claude: choice(text) } });
@@ -3179,10 +3209,12 @@ for (const [language, done, labels, skipped, failed, gaps] of [
         [[turn(1, failure)], true],
         [[turn(1, failure), turn(2, failure, check('npm test', 0))], false],
         [[turn(1, failure), turn(2, failure), turn(3, check('make lint', 0))], false],
+        ...rerunCases.map(({ checks, hasFailure }, i) => [[turn(i + 4, ...checks)], hasFailure]),
       ]) {
-        if (kind === 'build') rounds.push({ n: rounds.length + 1, kind: 'post-approval', verdict: 'approve' });
+        const failedCommand = rounds.at(-1).verification.checks.find((c) => c.outcome === 'failed')?.command;
+        if (kind === 'build') rounds.push({ n: rounds.at(-1).n + 1, kind: 'post-approval', verdict: 'approve' });
         write({
-          ...(kind === 'build' ? buildOf('receipt') : {}), phase: 'done', round: rounds.length, rounds,
+          ...(kind === 'build' ? buildOf('receipt') : {}), phase: 'done', round: rounds.at(-1).n, rounds,
           decision: { action: 'done', reason: 'Approved', issues: [] }, issues: {},
         });
         const cues = engine.sounds.length;
@@ -3218,7 +3250,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
             if (hasFailure) assert.doesNotMatch(paneText(text), /✅|✓/);
           }
           if (hasFailure) {
-            assert.deepEqual(lines(byKey(byKey(pane, 'needs-a-look'), 'check-0')), ['npm test', `${failed} (exit 1)`]);
+            assert.deepEqual(lines(byKey(byKey(pane, 'needs-a-look'), 'check-0')), [failedCommand, `${failed} (exit 1)`]);
             assert.match(paneText(widget), /npm test/);
             assert.doesNotMatch(paneText(widget), /✅|✓/);
           } else {
@@ -3271,10 +3303,12 @@ for (const [language, done, labels, skipped, failed, gaps] of [
 
 await test('only confirmed failures after the last pass of the same command count', async () => {
   const { engine, write } = await languageEngine({ language: 'ru' });
-  const fail = { command: 'npm test', outcome: 'failed', confirmation: 'confirmed', note: '' };
-  const pass = { ...fail, outcome: 'passed' };
-  const checks = [fail, pass, fail, { ...pass, confirmation: 'unconfirmed' }, { ...pass, command: 'npm test --coverage' },
-    { ...fail, command: 'make lint' }, { ...fail, command: 'make fmt', confirmation: 'contradicted' }];
+  const check = (command, exit_code, confirmation = 'confirmed') => ({
+    command, outcome: exit_code ? 'failed' : 'passed', confirmation, note: '',
+    event: { command, exit_code, status: exit_code ? 'failed' : 'completed' },
+  });
+  const checks = [check('npm test', 1), check('npm test', 0), check('npm test', 1), check('npm test', 0, 'unconfirmed'),
+    check('npm test --coverage', 0), check('make lint', 1), check('make fmt', 1, 'contradicted')];
   write({ phase: 'done', issues: {}, rounds: [{ n: 1, verdict: 'approve', verification: { label: 'partial', checks, gaps: [] } }] });
   await engine.tick();
   const widget = await engine.render('Pane', { placement: 'widget' });

@@ -186,6 +186,9 @@ function parseArgs(argv) {
     }
     i += 1;
     const value = rest[i];
+    if (key === 'session' && !value?.trim()) {
+      throw new UsageError('--session needs a non-empty id. Run duet.mjs list to see the sessions.');
+    }
     if (value === undefined) {
       syntaxError ??= cliError(`missing value for --${key}`);
       continue;
@@ -448,6 +451,10 @@ function loadState(id, { readOnly = false } = {}) {
     // Older session folders may be read-only. Their state can still be read.
   }
   const st = readJSON(statePath(id));
+  // 0.17.2 could keep a choice after its side had changed position.
+  for (const issue of Object.values(st.issues ?? {})) {
+    if (issue.choices && issue.history?.length) refreshChoices(issue);
+  }
   const document = st.kind === 'plan' || st.kind === 'file';
   const reviewed = document ? st.rounds?.at(-1) : st.approval && st.rounds?.find((r) => r.n === st.approval.round);
   // An old runner could turn an explicit rejection into DONE. Reopen that active
@@ -496,7 +503,7 @@ function covers(st, dir) {
 }
 
 function resolveSession(id, options) {
-  if (id) return loadState(id, options);
+  if (id !== undefined) return loadState(id, options);
   const here = fs.realpathSync(process.cwd());
   const matches = allSessions(options).filter((s) => covers(s, here));
   if (!matches.length) throw new UsageError('no agent-duet session for this directory; pass --session <id> (see: duet.mjs list --all)');
@@ -1554,25 +1561,20 @@ function recordRequestRuling(st, { status, notes }) {
 function recordPosition(issue, entry, choice) {
   if (choice) entry.choice = choice;
   issue.history.push(entry);
-  if (issue.status !== 'open') {
-    delete issue.choices;
-    return;
+  refreshChoices(issue);
+}
+
+function refreshChoices(issue) {
+  delete issue.choices;
+  if (issue.status !== 'open') return;
+  // A new position supersedes the last one even without a choice. A build
+  // can receive several reviews in one round, so use ledger order.
+  const choices = {};
+  for (const side of ['codex', 'claude']) {
+    const last = issue.history.findLast((h) => h.by === side || (h.status && h.status !== 'open'));
+    if (last?.choice) choices[side] = { text: last.choice, round: last.round };
   }
-  if (!choice) return;
-  // Recover the other side even if the previous pair was identical. Never
-  // carry an option across a closure when the reviewer reopens an issue.
-  const choices = { [entry.by]: { text: choice, round: entry.round } };
-  for (let n = issue.history.length - 2; n >= 0; n--) {
-    const h = issue.history[n];
-    if (h.status && h.status !== 'open') break;
-    if (h.by === entry.by || !h.choice) continue;
-    if (sameChoice(choice, h.choice)) {
-      delete issue.choices;
-      return;
-    }
-    choices[h.by] = { text: h.choice, round: h.round };
-    break;
-  }
+  if ((!choices.codex && !choices.claude) || sameChoice(choices.codex?.text, choices.claude?.text)) return;
   issue.choices = choices;
 }
 

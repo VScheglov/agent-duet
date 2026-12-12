@@ -242,6 +242,8 @@ async function completedCommands(file) {
       commands.push({
         index: commands.length,
         command,
+        loggedCommand: item.command,
+        cwd: item.cwd ?? item.workdir,
         ...commandParts(command),
         exit_code: Number.isInteger(item.exit_code) ? item.exit_code : null,
         status: typeof item.status === 'string' ? item.status : null,
@@ -265,8 +267,10 @@ export async function confirmVerification(reply, file) {
   const before = new Map();
   function record(check, event, known) {
     used.add(event);
-    const { command, exit_code, status } = event;
-    check.event = { command, exit_code, status };
+    const { index, command, loggedCommand, cwd, exit_code, status } = event;
+    check.event = { index, command, exit_code, status };
+    if (loggedCommand !== command) check.event.loggedCommand = loggedCommand;
+    if (typeof cwd === 'string' && cwd) check.event.cwd = cwd;
     if (known) check.confirmation = (exit_code === 0) === (check.outcome === 'passed') ? 'confirmed' : 'contradicted';
   }
   // Reserve whole commands first, including compound commands. Separate calls share no shell context.
@@ -297,15 +301,24 @@ export async function confirmVerification(reply, file) {
 
 const showCommand = (command) => /[\r\n]/.test(command) ? JSON.stringify(command) : command;
 
-// Keep the full receipt below. Like the pane, only warn about confirmed failures
-// without a later confirmed pass of the exact same command in this turn.
+// Whole and segment claims can be allocated out of order. As in paneVerification,
+// use the log index, or the order of identical claims for older receipts.
+function runKey({ command: claim, event }) {
+  if (!event) return '';
+  const command = event.loggedCommand ?? event.command;
+  if (typeof command !== 'string' || !command.trim()) return '';
+  return JSON.stringify([command, event.cwd, event.index === undefined ? claim : null]);
+}
+
 export function verificationSummary({ label, checks }) {
   const lastPass = new Map();
   checks.forEach((check, index) => {
-    if (check.confirmation === 'confirmed' && check.outcome === 'passed') lastPass.set(check.command, index);
+    if (check.confirmation !== 'confirmed' || check.outcome !== 'passed') return;
+    const key = runKey(check);
+    if (key) lastPass.set(key, Math.max(lastPass.get(key) ?? -1, check.event.index ?? index));
   });
   const failed = checks.filter((check, index) => check.confirmation === 'confirmed' && check.outcome === 'failed'
-    && (lastPass.get(check.command) ?? -1) < index);
+    && (lastPass.get(runKey(check)) ?? -1) <= (check.event?.index ?? index));
   if (!failed.length) return label;
   return `${label} · ${failed.length} check${failed.length === 1 ? '' : 's'} failed: ${failed.map((c) => showCommand(c.command)).join(', ')}`;
 }

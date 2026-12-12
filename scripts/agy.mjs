@@ -264,6 +264,7 @@ export class AgyEvents {
       if (step.state === 'ERROR') status = info.output ? 'failed' : 'declined';
       else if (complete) status = exit === null ? 'incomplete' : exit === 0 ? 'completed' : 'failed';
       item = { id: `step_${index}`, type: 'command_execution', command, exit_code: exit, status };
+      if (typeof parameters.Cwd === 'string') item.cwd = parameters.Cwd;
       if (typeof command === 'string' && command.endsWith('…') && command.length >= 500) {
         this.truncated.set(index, { command, exit });
         item.command_truncated = true;
