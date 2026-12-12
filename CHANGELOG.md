@@ -2,6 +2,25 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.17.1 (2026-12-12)
+
+The last five findings of the review of 0.16.0, and two fixes found on the way.
+
+### Fixed
+
+- **At the round limit the pane asks for every decision and for the round.** When a review or a build stops at its round limit, the decision card collects your choice on every listed issue before anything is sent. If a choice changes the work, the button says what it allows, for example “Send and allow round 3”; otherwise it reads “Send final decisions”. The request card says the same about “Require the request”. The runner's summary prints both commands for Claude, and you can still simply allow more rounds without ruling on each issue. Nothing raises the limit on its own. Before, the card let you send one decision of two and told Claude to continue, and the runner then refused.
+- **A queued turn cannot lose its place.** A queue ticket now appears together with its process id, and a waiting turn that finds its ticket gone publishes it again. Before, another process could remove a ticket in the moment between its creation and the write of the id, and the turn waited beside a free slot.
+- **A state directory inside the project is refused unless Git ignores it.** With `AGENT_DUET_HOME` inside the repository and visible to Git, session files entered the reviewed content and `verify` failed right after an approval. `start` and the later commands now refuse and name the two ways out: an ignore rule, or a directory outside the repository. A directory inside `.git` needs no rule.
+- **`Model:` names the model a finished round ran on.** `status` and the summaries took it from the current `config.toml`, so a finished round was attributed to a model configured later.
+- **Each window keeps its own language.** The pane language is now published per Claude session, so a review started from an English window no longer gets the language of a Russian window opened later. The shared file stays as the fallback outside Claude Code.
+- **The Pane button shows a pane that is open but out of sight.** With the side area hidden, the Pane button above the prompt, the Duet button in the footer and `/duet` did nothing, because Claude Code only retitles a pane that is already open. They now open it anew, and say why when it cannot be placed.
+- **Two sessions started in the same second no longer collide.** A session id is the start second plus four random hex digits, and a `start` that drew a taken id failed with `EEXIST`. It now draws another.
+
+### Changed
+
+- At the round limit a single disputed issue is no longer sent by one click: you pick a side, then send.
+- Per-session language entries live in `.pane-languages/` in the state directory and are removed after 30 days without an update.
+
 ## 0.17.0 (2026-12-12)
 
 The decision buttons say what each choice does.
