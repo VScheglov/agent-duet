@@ -64,6 +64,28 @@ const oneLine = (text: unknown) => String(text ?? '').replace(/\s+/g, ' ').trim(
 // Codex's words keep their paragraphs for the pane, which draws them as markdown; the band takes one line.
 const paragraphs = (text: unknown) => String(text ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 const clip = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text)
+
+// Button labels do not wrap. Count wide characters in cells and never split a surrogate pair.
+const wide = /[\p{Emoji_Presentation}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3ffff}]/u
+function clipLabel(text: string, columns: number) {
+  let used = 0, cut = 0
+  for (const ch of text) {
+    used += wide.test(ch) ? 2 : 1
+    if (used > columns) return `${text.slice(0, cut)}…`
+    if (used < columns) cut += ch.length
+  }
+  return text
+}
+
+function outcomePair<A extends string, B extends string>(a: A, first: unknown, b: B, second: unknown) {
+  const left = typeof first === 'string' ? oneLine(first) : ''
+  const right = typeof second === 'string' ? oneLine(second) : ''
+  if (!left || !right || [...left].length > 60 || [...right].length > 60 || left.toLowerCase() === right.toLowerCase()) return
+  return { [a]: left, [b]: right } as Record<A | B, string>
+}
+
+const issueChoices = (issue: any) => outcomePair('codex', issue?.choices?.codex?.text, 'claude', issue?.choices?.claude?.text)
+
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
 const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
 
@@ -471,7 +493,10 @@ function requestChecksFor(st: any, lastTurn?: any): DuetView['requestChecks'] {
     ...(st.kind === 'build' ? [{ who: name, check: implementer?.author?.request_check, round: decidingRounds?.implementer }] : []),
     { who: st.kind === 'build' ? 'Claude' : name, check: reviewer?.request_check, round: decidingRounds?.reviewer },
   ].filter(({ check, round }) => check?.status || round !== undefined)
-    .map(({ who, check, round }) => ({ who, round, status: check?.status ?? 'unclear', notes: oneLine(check?.notes) }))
+    .map(({ who, check, round }) => ({
+      who, round, status: check?.status ?? 'unclear', notes: oneLine(check?.notes),
+      options: outcomePair('require', check?.require, 'accept', check?.accept),
+    }))
   if (st.kind === 'build' && decidingRounds && st.decision.requestCheckSource === 'reviewer') checks.reverse()
   return checks
 }
@@ -492,6 +517,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
       lastAction: i.author?.action ?? null,
       codexReply: oneLine(i.codexReply || i.body),
       authorNote: oneLine(i.author?.note),
+      choices: issueChoices(i),
       quoteCheck: i.quoteCheck,
     }))
     .sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open')
@@ -1034,7 +1060,16 @@ const sendingDecisions = new Set<string>()
 type OwnerAnswer = { request: DuetRequestChoice } | { issues: DuetIssue[]; singleChoice?: DuetChoice }
 
 const checkText = (check: DuetView['requestChecks'][number]) => locale.requestCheck(check.who, check.status, check.notes, check.round)
-const requestReceipt = (choice: DuetRequestChoice) => `${locale.sentStatus} · ${locale.requestOptions[choice]}`
+const requestOptions = (view: DuetView) => view.requestChecks?.[0]?.options ?? locale.requestOptions
+const requestReceipt = (view: DuetView, choice: DuetRequestChoice) => `${locale.sentStatus} · ${requestOptions(view)[choice]}`
+
+// A build review can change the proposal in the same round. A pending
+// pick belongs to the outcome the owner saw, even across a pane reload.
+function pickedSide(shown: DuetEscalation | undefined, issue: DuetIssue) {
+  const pick = shown?.picked[issue.id]
+  if (typeof pick === 'string') return issue.choices ? undefined : pick
+  if (pick && pick.outcome === issue.choices?.[pick.side]) return pick.side
+}
 
 async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEscalation, answer: OwnerAnswer) {
   if (sendingDecisions.has(view.id)) return
@@ -1057,29 +1092,33 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
         const displayed = view.requestChecks[index]
         return !displayed || check.round !== displayed.round || check.who !== displayed.who
           || check.status !== displayed.status || check.notes !== displayed.notes
+          || check.options?.require !== displayed.options?.require || check.options?.accept !== displayed.options?.accept
       })) return
-      const text = locale.requestDecisionMessage(view.id, locale.requestOptions[answer.request], checkText(decisive))
+      const text = locale.requestDecisionMessage(view.id, locale.requestOptions[answer.request], checkText(decisive), decisive.options?.[answer.request])
       const result = await $.prompt.submit({ text })
       if (result.drop !== undefined) return
       await changeEscalation($, view.id, shown, (latest) => ({ ...latest, request: answer.request }))
-      $.ui.toast(requestReceipt(answer.request))
+      $.ui.toast(requestReceipt(view, answer.request))
       return
     }
     const { issues, singleChoice } = answer
     const remaining = issues.filter((issue) => !current.sent[issue.id])
     if (!remaining.length) return
     const sent: Record<string, DuetChoice> = {}
+    const sentOutcomes: Record<string, string> = {}
     const lines: string[] = []
     for (const issue of remaining) {
-      const side = singleChoice ?? current.picked[issue.id]
+      const side = singleChoice ?? pickedSide(current, issue)
       if (!side) continue
+      const outcome = issue.choices?.[side]
+      if (issueChoices(ledger.issues?.[issue.id])?.[side] !== outcome) return
       sent[issue.id] = side
+      if (outcome) sentOutcomes[issue.id] = outcome
       // In a build Claude reviews: siding with the delegate withdraws the issue.
-      if (view.kind === 'build') {
-        lines.push(side === 'codex' ? locale.buildChooseCodex(issue.id, engineName(view)) : locale.buildChooseClaude(issue.id))
-      } else {
-        lines.push(side === 'codex' ? locale.reviewChooseCodex(issue.id, engineName(view)) : locale.reviewChooseClaude(issue.id))
-      }
+      const line = view.kind === 'build'
+        ? side === 'codex' ? locale.buildChooseCodex(issue.id, engineName(view)) : locale.buildChooseClaude(issue.id)
+        : side === 'codex' ? locale.reviewChooseCodex(issue.id, engineName(view)) : locale.reviewChooseClaude(issue.id)
+      lines.push(outcome ? `${line} · ${locale.quotedChoice(outcome)}` : line)
     }
     if (!lines.length) {
       $.ui.toast(locale.chooseFirst)
@@ -1091,8 +1130,10 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
       ...latest,
       picked: Object.fromEntries(Object.entries(latest.picked).filter(([id]) => !sent[id])),
       sent: { ...latest.sent, ...sent },
+      sentOutcomes: { ...latest.sentOutcomes, ...sentOutcomes },
     }))
-    $.ui.toast(locale.decisionsSent)
+    const outcome = lines.length === 1 && Object.values(sentOutcomes)[0]
+    $.ui.toast(outcome ? `${locale.sentStatus} · ${outcome}` : locale.decisionsSent)
   } finally {
     sendingDecisions.delete(view.id)
   }
@@ -1285,11 +1326,12 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
     const remaining = unanswered(view, escalation)
     const sent = sentRequest(escalation)
     if (!view.isMine) detail = locale.otherSession
-    else if (sent) detail = locale.requestOptions[sent]
+    else if (sent) detail = requestOptions(view)[sent]
     else if (isRequestDecision(view)) detail = view.requestChecks?.[0]?.notes || locale.requestGuidance
     else if (view.decision?.cause && !view.decision.issues.length) detail = view.decision.reason
     else if (!escalation || remaining.length) detail = locale.widgetDecision(remaining.join(', '))
-    else detail = (view.decision?.issues ?? []).map((id) => `${id} · ${escalation.sent[id] === 'codex' ? engineName(view) : 'Claude'}`).join(', ')
+    else detail = (view.decision?.issues ?? []).map((id) =>
+      `${id} · ${escalation.sentOutcomes?.[id] ?? (escalation.sent[id] === 'codex' ? engineName(view) : 'Claude')}`).join(', ')
   } else if (view.runningRound) {
     const { what, freshness } = nowText(view)
     detail = [what, freshness].filter(Boolean).join(' · ')
@@ -1314,14 +1356,45 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   )
 }
 
+// If clipping hides the difference, let the buttons stack. For a very
+// long common prefix, identify the two actions beside their full text.
+function requestLabels(options: Record<DuetRequestChoice, string> | undefined, width: number, fullWidth: number) {
+  if (!options) return locale.requestOptions
+  for (const limit of [width, fullWidth]) {
+    const require = clipLabel(options.require, limit)
+    const accept = clipLabel(options.accept, limit)
+    if (require.toLowerCase() !== accept.toLowerCase()) return { require, accept }
+  }
+  return {
+    require: clipLabel(`${locale.requestOptions.require} · ${options.require}`, fullWidth),
+    accept: clipLabel(`${locale.requestOptions.accept} · ${options.accept}`, fullWidth),
+  }
+}
+
 // Use the same buttons and owner messages in the plain fallback. Only the rich view needs styling and hotkeys.
-function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalation?: DuetEscalation, plain = false) {
+function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: number, escalation?: DuetEscalation, plain = false) {
   const { Box, Button, Text } = kit
   const issues = (view.decision?.issues ?? []).flatMap((id) => view.issues.find((issue) => issue.id === id) ?? [])
+  // Reserve the card edges, the gap and the button's brackets and hotkey.
+  // On narrow surfaces the buttons can stack and use the whole row.
+  const inner = width - (plain ? 0 : 4)
+  const padding = plain ? 2 : 5
+  const labelWidth = (inner >= 68 ? Math.floor((inner - 1) / 2) : inner) - padding
+  const decisionButtons = (hasOutcomes: boolean, first: RenderChildren, second: RenderChildren) => {
+    const row = <Box flexWrap="wrap" gap={1}>{first}{second}</Box>
+    return hasOutcomes ? row : (
+      <Box flexDirection="column">
+        {row}
+        <Text dimColor wrap="wrap">{locale.replyInOwnWords}</Text>
+      </Box>
+    )
+  }
   if (isRequestDecision(view) || (!view.decision?.cause && !issues.length)) {
     const sent = sentRequest(escalation)
+    const options = view.requestChecks?.[0]?.options
+    const buttons = requestLabels(options, labelWidth, inner - padding)
     const requestButton = (choice: DuetRequestChoice, shown: DuetEscalation) => {
-      const label = locale.requestOptions[choice]
+      const label = buttons[choice]
       const onPress = () => sendDecisions($, view, shown, { request: choice })
       if (plain) return <Button key={`request-${choice}`} label={label} onPress={onPress} />
       return <Button key={`request-${choice}`} label={label} onPress={onPress} variant="secondary" hotkey={choice === 'require' ? '1' : '2'} />
@@ -1331,9 +1404,11 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalat
         {(view.requestChecks ?? []).map((check) => (
           <Text key={check.who} wrap="wrap">{checkText(check)}</Text>
         ))}
-        {sent ? <Text wrap="wrap">{requestReceipt(sent)}</Text>
+        {!sent && options ? (['require', 'accept'] as const).map((key) => buttons[key] !== options[key]
+          ? <Text key={key} wrap="wrap">{`${locale.requestOptions[key]} · ${options[key]}`}</Text> : null) : null}
+        {sent ? <Text wrap="wrap">{requestReceipt(view, sent)}</Text>
           : escalation?.request === 'pending' && view.requestChecks.length
-            ? <Box flexWrap="wrap" gap={1}>{requestButton('require', escalation)}{requestButton('accept', escalation)}</Box>
+            ? decisionButtons(!!options, requestButton('require', escalation), requestButton('accept', escalation))
             : <Text wrap="wrap">{locale.requestGuidance}</Text>}
       </Box>
     )
@@ -1346,13 +1421,22 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalat
   const engine = engineName(view)
   const single = issues.length === 1
   const remaining = issues.filter((issue) => !escalation?.sent[issue.id])
-  const picked = remaining.filter((issue) => escalation?.picked[issue.id]).length
+  const picked = remaining.filter((issue) => pickedSide(escalation, issue)).length
+  const sideName = (side: DuetChoice) => side === 'codex' ? engine : 'Claude'
+  const choiceLabel = (issue: DuetIssue, side: DuetChoice) => {
+    const selected = !single && pickedSide(escalation, issue) === side
+    const outcome = issue.choices?.[side]
+    const full = outcome ? locale.choiceLabel(sideName(side), outcome, selected)
+      : side === 'codex' ? locale.chooseCodex(selected, engine) : locale.chooseClaude(selected)
+    const label = outcome ? clipLabel(full, labelWidth) : full
+    return { selected, label, detail: label !== full ? outcome : undefined }
+  }
   const choiceButton = (issue: DuetIssue, side: DuetChoice, shown: DuetEscalation) => {
-    const selected = !single && shown.picked[issue.id] === side
-    const label = side === 'codex' ? locale.chooseCodex(selected, engine) : locale.chooseClaude(selected)
+    const { selected, label } = choiceLabel(issue, side)
+    const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
     const onPress = () => single ? sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
       : changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
-        : { ...current, picked: { ...current.picked, [issue.id]: side } })
+        : { ...current, picked: { ...current.picked, [issue.id]: pick } })
     const buttonKey = `pick-${side}-${issue.id}`
     if (plain) return <Button key={buttonKey} label={label} onPress={onPress} />
     return (
@@ -1366,9 +1450,14 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalat
     <Box flexDirection="column" gap={plain ? 0 : 'sm'}>
       {issues.map((issue) => {
         const side = escalation?.sent[issue.id]
-        const choicesRow = side ? <Text wrap="wrap">{locale.sentRuling(side === 'codex' ? engine : 'Claude')}</Text>
-          : escalation ? <Box flexWrap="wrap" gap={1}>{choiceButton(issue, 'codex', escalation)}{choiceButton(issue, 'claude', escalation)}</Box>
+        const outcome = escalation?.sentOutcomes?.[issue.id]
+        const choicesRow = side ? <Text wrap="wrap">{outcome ? `${locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
+          : escalation ? decisionButtons(!!issue.choices, choiceButton(issue, 'codex', escalation), choiceButton(issue, 'claude', escalation))
           : null
+        const fullChoice = (key: DuetChoice) => {
+          const { detail } = choiceLabel(issue, key)
+          return !side && detail ? <Text wrap="wrap">{detail}</Text> : null
+        }
         const heading = `${issue.id} · ${severityLabel(issue.severity)}`
         const delegate = view.kind === 'build' ? issue.authorNote : issue.codexReply
         const claude = view.kind === 'build' ? issue.codexReply : issue.authorNote
@@ -1377,7 +1466,9 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalat
           <Box key={key} flexDirection="column">
             <Text>{`${heading} · ${issue.title}`}</Text>
             <Text>{`${engine}: ${delegate || '—'}`}</Text>
+            {fullChoice('codex')}
             <Text>{`Claude: ${claude || '—'}`}</Text>
+            {fullChoice('claude')}
             {choicesRow}
           </Box>
         )
@@ -1390,10 +1481,12 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalat
           <Box flexDirection="column">
             <Text weight="semibold" color="suggestion">{engine}</Text>
             <Text wrap="wrap">{delegate || '—'}</Text>
+            {fullChoice('codex')}
           </Box>,
           <Box flexDirection="column">
             <Text weight="semibold" color="claude">Claude</Text>
             <Text wrap="wrap">{claude || '—'}</Text>
+            {fullChoice('claude')}
           </Box>,
           choicesRow,
         ])
@@ -1804,7 +1897,7 @@ export const register: Register = (on, options) => {
       line = locale.bandReview(view.round, view.maxRounds, engineName(view))
     } else if (view.phase === 'escalated') {
       const sent = sentRequest(escalationFor(view, await read($, escalationsAtom)))
-      line = sent ? requestReceipt(sent)
+      line = sent ? requestReceipt(view, sent)
         : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · agent-duet` : locale.bandEscalated(escalationDetail(view))
       color = sent ? 'success' : 'warning'
     } else if (view.phase === 'codex-failed') {
@@ -1821,7 +1914,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         <Box gap={1}>
-          <Text color={color}>{clip(line, width)}</Text>
+          <Text color={color}>{isRequestDecision(view) && view.requestChecks?.[0]?.options ? clipLabel(line, width) : clip(line, width)}</Text>
           <Button key="open-pane" label={locale.paneButton} plain onPress={() => { void $.ui.open({ id: PANE, title: TITLE }) }} />
         </Box>
         {below}
@@ -1915,7 +2008,7 @@ export const register: Register = (on, options) => {
     if (view.phase === 'escalated') {
       headline = [header,
         <Box flexDirection="column" gap="sm">
-          {decisionBlock($, kit, view, escalation)}
+          {decisionBlock($, kit, view, width, escalation)}
           {alerts}
         </Box>
       ]
@@ -1964,7 +2057,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Text>{paneTitle(view)}</Text>
         {label}
-        {view.phase === 'escalated' ? decisionBlock($, kit, view, escalation, true) : null}
+        {view.phase === 'escalated' ? decisionBlock($, kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80, escalation, true) : null}
         {requestIssues.length ? <Box flexDirection="column">
           <Text>{locale.issuesHeading}</Text>
           {requestIssues.map((issue) => <Text key={`issue-${issue.id}`}>{`${issue.id} · ${issue.title}`}</Text>)}

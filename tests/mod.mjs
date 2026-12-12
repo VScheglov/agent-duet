@@ -239,7 +239,7 @@ await test('no session: nothing above the prompt or in the footer, the pane says
 
 await test("round 1 ends: toast and suggestion, no sound; band and footer show Claude's turn over other mods' rows", async () => {
   scriptCodex([
-    turn('revise', [issue('C1', 'open'), issue('C2', 'open', 'medium')]),
+    turn('revise', [issue('C1', 'open', 'high', { choice: 'Guard the call' }), issue('C2', 'open', 'medium')]),
     turn('revise', [issue('C1', 'open', 'high', { reply: 'Still reachable' }), issue('C2', 'resolved', 'medium')]),
     turn('approve', [issue('C1', 'open', 'high', { reply: 'I still disagree' })]),
   ]);
@@ -663,7 +663,7 @@ await test("Stop hold: the person's message the loop did not answer lets Claude 
 await test('escalation: decision cue and toast, footer asks for you, the pane sends the chosen side to Claude', async () => {
   await E.command('duet', 'sound on');
   const r = duet(['reply', '--session', id, '--responses', '-'], responses([
-    { id: 'C1', action: 'disputed', note: 'not reachable' },
+    { id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep caller checks' },
     { id: 'C2', action: 'fixed', note: 'done' },
   ]));
   assert.equal(r.code, 0, r.err);
@@ -673,8 +673,12 @@ await test('escalation: decision cue and toast, footer asks for you, the pane se
   assert.match(lines(await E.render('AbovePrompt'))[0], /ждёт твоего решения: C1/);
   assert.deepEqual(await footer(E), ['[Duet 🙋 нужен ты]']);
   assert.equal((await E.stop()).block, undefined, 'escalated: the owner moves next');
-  await E.press(await E.render('Pane'), 'pick-codex-C1');
+  const pane = await E.render('Pane');
+  assert.match(lines(byKey(pane, 'pick-codex-C1'))[0], /Guard the call/);
+  assert.match(lines(byKey(pane, 'pick-claude-C1'))[0], /Keep caller checks/);
+  await E.press(pane, 'pick-codex-C1');
   assert.match(E.submitted.at(-1), new RegExp(`^agent-duet ${id}: мои решения[\\s\\S]*C1: прав Codex`));
+  assert.match(E.submitted.at(-1), /«Guard the call»/);
 });
 
 await test('the board: a long title wraps whole beside its badge, an issue unfolds to both sides, closed issues fold away', async () => {
@@ -1155,11 +1159,11 @@ const failedDone = {
 };
 const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
+const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
 
 // Draw a terminal settings row from its fixed controls and flexible caption. Count display
 // cells for the three locales and keep overlong words intact so overflow fails the test.
 function terminalSettingLines(row, columns, language) {
-  const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
   const [slot, description] = row.children;
   const [toggle] = slot.children;
   const [heading, hint] = description.children;
@@ -1595,6 +1599,7 @@ for (const rejectRich of [true, 'validation']) {
     assert.match(paneText(pane), /Code review/i);
     assert.match(paneText(pane), /decision/i);
     assert.match(paneText(pane), /Issue C1/);
+    assert.ok(lines(pane).includes('Or tell Claude in your own words'));
     assert.ok(!nodes(pane).some((n) => n.props.borderStyle || n.props.backgroundColor));
     await engine.press(pane, 'pick-claude-C1');
     assert.match(engine.submitted.at(-1), /C1: Claude is right/);
@@ -1602,6 +1607,7 @@ for (const rejectRich of [true, 'validation']) {
     assert.equal(engine.submitted.length, 1);
     pane = await engine.render('Pane');
     assert.ok(lines(pane).includes('Sent to Claude: Claude is right'));
+    assert.ok(!lines(pane).includes('Or tell Claude in your own words'));
     assert.equal(byKey(pane, 'pick-codex-C1'), undefined);
     assert.equal(byKey(pane, 'pick-claude-C1'), undefined);
     write({ phase: 'codex-failed', pending: { round: 1, error: 'Network disappeared' } });
@@ -2050,10 +2056,63 @@ const requestEscalation = {
   ],
 };
 
-for (const [language, requireLabel, acceptLabel, sent] of [
-  ['en', 'Require the request', 'Accept as is', 'Sent to Claude'],
-  ['ru', 'Выполнить требование', 'Принять как есть', 'Отправлено Claude'],
-  ['zh', '落实需求', '接受现状', '已发送给 Claude'],
+const sideLabels = {
+  en: ['Codex is right', 'Claude is right'],
+  ru: ['Прав Codex', 'Прав Claude'],
+  zh: ['Codex 是对的', 'Claude 是对的'],
+};
+const wideOutcome = '**保留原始名称**'.repeat(5);
+const choice = (text) => ({ text, round: 1 });
+const quoted = (language, text) => language === 'ru' ? `«${text}»` : `“${text}”`;
+
+await test('a revised outcome in the same round needs a fresh pick and cannot rewrite a receipt', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const item = (id, text) => issue(id, 'open', 'high', { choices: { codex: choice('Keep data'), claude: choice(text) } });
+  const show = async (text) => {
+    write({ ...buildOf('case'), ...escalation('C1', 'C2'), issues: { C1: item('C1', text), C2: item('C2', text) } });
+    await engine.tick();
+    return engine.render('Pane');
+  };
+  await engine.press(await show('Export data'), 'pick-claude-C1');
+  await engine.press(await engine.render('Pane'), 'send-decisions');
+  await engine.press(await engine.render('Pane'), 'pick-claude-C2');
+  const updated = await show('Delete data');
+  assert.match(paneText(byKey(updated, 'esc-C1')), /Sent to Claude.*Export data/);
+  assert.match(byKey(updated, 'send-decisions').props.label, /0\/1/);
+  await engine.press(updated, 'send-decisions');
+  assert.equal(engine.submitted.length, 1);
+  await engine.press(updated, 'pick-claude-C2');
+  await engine.press(await engine.render('Pane'), 'send-decisions');
+  assert.equal(engine.submitted.length, 2);
+  assert.match(engine.submitted[1], /C2:.*“Delete data”/);
+});
+
+await test('long request labels with the same prefix remain distinct and send the full choice', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const [first, last] = requestEscalation.rounds;
+  const require = 'Export all customer records with emails';
+  const accept = 'Export all customer records without IDs';
+  write({ ...requestEscalation, rounds: [{ ...first, request_check: { ...first.request_check, require, accept } }, last] });
+  await engine.tick();
+  for (const bodyColumns of [44, 80]) {
+    const pane = await engine.render('Pane', { surface: 'terminal', bodyColumns });
+    const a = byKey(pane, 'request-require').props.label;
+    const b = byKey(pane, 'request-accept').props.label;
+    assert.notEqual(a, b);
+    for (const [label, full] of [[a, require], [b, accept]]) {
+      assert.ok(cells(label) + 9 <= bodyColumns);
+      assert.ok(paneText(pane).includes(full));
+      if (label !== full) assert.ok(label.includes('…'));
+    }
+  }
+  await engine.hotkey(await engine.render('Pane'), '2');
+  assert.ok(engine.submitted[0].includes(quoted('en', accept)));
+});
+
+for (const [language, requireLabel, acceptLabel, sent, hint] of [
+  ['en', 'Require the request', 'Accept as is', 'Sent to Claude', 'Or tell Claude in your own words'],
+  ['ru', 'Выполнить требование', 'Принять как есть', 'Отправлено Claude', 'Или ответь Claude своими словами'],
+  ['zh', '落实需求', '接受现状', '已发送给 Claude', '也可以用自己的话告诉 Claude'],
 ]) {
   await test(`the request question appears in the band, footer, widget and toast (${language})`, async () => {
     const { engine, write } = await languageEngine({ language });
@@ -2072,18 +2131,112 @@ for (const [language, requireLabel, acceptLabel, sent] of [
   });
 
   for (const surface of ['terminal', 'desktop', 'mobile']) {
+    const bodyColumns = surface === 'mobile' ? 44 : 80;
+    await test(`one press sends the full plain-text outcome once, even from a clipped button (${language}, ${surface})`, async () => {
+      const { engine, write, sid } = await languageEngine({ language });
+      const choices = { codex: choice(wideOutcome), claude: choice('Lowercase all') };
+      write({ ...escalation('C1'), issues: { C1: issue('C1', 'open', 'high', {
+        choices, disputes: 2, author: { action: 'disputed', note: 'Names are identifiers' },
+      }) } });
+      await engine.tick();
+      const pane = await engine.render('Pane', { surface, bodyColumns });
+      const card = byKey(pane, 'esc-C1');
+      const first = byKey(card, 'pick-codex-C1');
+      const second = byKey(card, 'pick-claude-C1');
+      assert.equal(first.props.hotkey, '1');
+      assert.equal(second.props.hotkey, '2');
+      assert.match(paneText(first), /Codex/);
+      assert.match(paneText(first), /\*\*保留.*…/);
+      assert.match(paneText(second), /Claude/);
+      assert.match(paneText(second), /Lowercase all/);
+      assert.ok(!lines(card).includes(hint));
+      assert.equal(byKey(pane, 'send-decisions'), undefined);
+      // Include the card's padding and border, button delimiters and the hotkey.
+      for (const button of [first, second]) {
+        const row = `│ ${button.props.hotkey}: ${paneText(button)} │`;
+        assert.doesNotMatch(row, /[\r\n]/);
+        assert.ok(cells(row) <= bodyColumns, row);
+      }
+      assert.ok(lines(card).join('').includes(wideOutcome));
+      assert.ok(!nodes(card).some((n) => n.type === 'Markdown'));
+      await Promise.all([engine.hotkey(pane, '1'), engine.press(pane, 'pick-claude-C1')]);
+      await engine.hotkey(pane, '2');
+      assert.equal(engine.submitted.length, 1);
+      const [message] = engine.submitted;
+      assert.ok(message.startsWith(`agent-duet ${sid}:`));
+      assert.match(message, LANGUAGE_TEXT[language].codex);
+      assert.ok(message.includes(quoted(language, wideOutcome)), message);
+      assert.doesNotMatch(message, /Lowercase all/);
+      assert.ok(engine.toasts.at(-1).includes(wideOutcome));
+      const receipt = byKey(await engine.render('Pane', { surface, bodyColumns }), 'esc-C1');
+      assert.ok(lines(receipt).join('').split(sent)[1]?.includes(wideOutcome));
+      assert.ok(!nodes(receipt).some((n) => n.type === 'Button'));
+    });
+
+    await test(`a build batch pairs each side with its outcome and falls back per issue (${language}, ${surface})`, async () => {
+      const { engine, write } = await languageEngine({ language });
+      const choices = { codex: choice('Keep names'), claude: choice('Fold case') };
+      write({ ...buildOf('case'), ...escalation('C1', 'C2'), issues: {
+        C1: issue('C1', 'open', 'high', { choices }),
+        C2: issue('C2', 'open', 'high', { choices: { codex: choice('Skip validation') } }),
+      } });
+      await engine.tick();
+      const draw = () => engine.render('Pane', { surface, bodyColumns });
+      const pane = await draw();
+      assert.ok(!lines(byKey(pane, 'esc-C1')).includes(hint));
+      const generic = byKey(pane, 'esc-C2');
+      assert.equal(lines(generic).at(-1), hint);
+      assert.ok(nodes(generic).some((n) => n.type === 'Text' && n.props.dimColor && paneText(n) === hint));
+      assert.ok(cells(hint) + 4 <= bodyColumns);
+      for (const [index, side] of ['codex', 'claude'].entries()) {
+        const button = byKey(pane, `pick-${side}-C1`);
+        assert.ok(paneText(button).includes(choices[side].text));
+        assert.ok(paneText(button).includes(index ? 'Claude' : 'Codex'));
+        assert.equal(button.props.hotkey, undefined);
+        assert.equal(byKey(pane, `pick-${side}-C2`).props.label, sideLabels[language][index]);
+      }
+      await engine.press(pane, 'pick-claude-C1');
+      await engine.press(await draw(), 'pick-codex-C2');
+      assert.equal(engine.submitted.length, 0);
+      const picked = await draw();
+      await engine.press(picked, 'send-decisions');
+      await engine.press(picked, 'send-decisions');
+      assert.equal(engine.submitted.length, 1);
+      const [message] = engine.submitted;
+      assert.match(message, /C1:.*Claude.*owner: true/);
+      assert.ok(message.includes(quoted(language, choices.claude.text)), message);
+      assert.match(message, /C2:.*Codex.*status withdrawn, owner: true/);
+      assert.doesNotMatch(message, /Keep names|Skip validation/);
+      const updated = await draw();
+      assert.ok(lines(byKey(updated, 'esc-C1')).some((line) => line.includes(sent) && line.includes(choices.claude.text)));
+      assert.ok(!lines(updated).includes(hint));
+      assert.equal(byKey(updated, 'send-decisions'), undefined);
+    });
+
     await test(`hotkeys and buttons send exactly one request decision, separate from C1 (${language}, ${surface})`, async () => {
-      for (const [digit, label, other] of [['1', requireLabel, 'request-accept'], ['2', acceptLabel, 'request-require']]) {
+      const outcomes = { require: 'Add JSON export', accept: 'Ship CSV only' };
+      for (const [digit, label, other, options] of [
+        ['1', requireLabel, 'request-accept', {}],
+        ['2', acceptLabel, 'request-require', { accept: outcomes.accept }],
+        ['1', requireLabel, 'request-accept', outcomes],
+        ['2', acceptLabel, 'request-require', outcomes],
+      ]) {
         const { engine, write, sid } = await languageEngine({ language });
-        const current = { ...requestEscalation, updatedAt: new Date().toISOString() };
+        const [first, last] = requestEscalation.rounds;
+        const current = { ...requestEscalation, updatedAt: new Date().toISOString(),
+          rounds: [{ ...first, request_check: { ...first.request_check, ...options } }, last] };
+        const named = options === outcomes;
+        const chosen = named ? outcomes[digit === '1' ? 'require' : 'accept'] : label;
         write(current);
         await engine.tick();
-        const pane = await engine.render('Pane', { surface });
+        const pane = await engine.render('Pane', { surface, bodyColumns });
         const card = byKey(pane, 'request-check');
-        assert.equal(byKey(card, 'request-require').props.label, requireLabel);
-        assert.equal(byKey(card, 'request-accept').props.label, acceptLabel);
+        assert.equal(byKey(card, 'request-require').props.label, named ? outcomes.require : requireLabel);
+        assert.equal(byKey(card, 'request-accept').props.label, named ? outcomes.accept : acceptLabel);
         assert.equal(byKey(card, 'request-require').props.hotkey, '1');
         assert.equal(byKey(card, 'request-accept').props.hotkey, '2');
+        assert.equal(lines(card).includes(hint), !named);
+        if (!named) assert.equal(lines(card).at(-1), hint);
         assert.equal(byKey(pane, 'pick-claude-C1'), undefined);
         assert.equal(byKey(pane, 'pick-codex-C1'), undefined);
         assert.match(paneText(byKey(pane, 'issue-C1')), /Name capitalization/);
@@ -2097,14 +2250,17 @@ for (const [language, requireLabel, acceptLabel, sent] of [
         const [message] = engine.submitted;
         assert.ok(message.startsWith(`agent-duet ${sid}:`), message);
         assert.ok(message.includes(label), message);
+        if (named) assert.ok(message.includes(quoted(language, chosen)), message);
+        else assert.doesNotMatch(message, /Ship CSV only/);
         assert.match(message, /JSON export is required/);
         assert.doesNotMatch(message, /More details needed|C1|Name capitalization/);
         const updated = await engine.render('Pane', { surface });
         const receipt = byKey(updated, 'request-check');
-        assert.ok(paneText(receipt).includes(sent) && paneText(receipt).includes(label), paneText(receipt));
+        assert.ok(lines(receipt).some((line) => line.includes(sent) && line.includes(chosen)), paneText(receipt));
+        assert.ok(!lines(receipt).includes(hint));
         assert.ok(!nodes(receipt).some((node) => node.type === 'Button' || node.props.hotkey));
         assert.match(paneText(byKey(updated, 'issue-C1')), /Name capitalization/);
-        assert.ok(engine.toasts.at(-1).includes(label));
+        assert.ok(engine.toasts.at(-1).includes(chosen));
         for (const [component, placement] of [['AbovePrompt', 'dock'], ['SessionMode', 'dock'], ['Pane', 'widget']]) {
           const text = paneText(await engine.render(component, { surface, placement }));
           assert.ok(text.includes(sent) && !text.includes('C1'), text);
@@ -2121,12 +2277,14 @@ for (const [language, requireLabel, acceptLabel, sent] of [
       const pane = await engine.render('Pane');
       assert.equal(byKey(pane, 'request-require').props.label, requireLabel);
       assert.equal(byKey(pane, 'request-accept').props.label, acceptLabel);
+      assert.ok(lines(pane).includes(hint));
       assert.match(paneText(pane), /JSON export is required[\s\S]*Name capitalization/);
       await engine.press(pane, key);
       assert.ok(engine.submitted[0].includes(label));
       assert.doesNotMatch(engine.submitted[0], /C1|Name capitalization/);
       const updated = await engine.render('Pane');
       assert.ok(paneText(updated).includes(label));
+      assert.ok(!lines(updated).includes(hint));
       assert.equal(byKey(updated, 'request-accept'), undefined);
       assert.equal(byKey(updated, 'request-require'), undefined);
     }
@@ -2169,6 +2327,7 @@ await test('a stale request card rechecks the session and assessment before send
     { id: '20991231-123457-abcd' }, { phase: 'done' }, { round: 3 }, { updatedAt: ago(1000) },
     { decision: { ...current.decision, requestCheckRounds: { reviewer: 2 } } },
     { rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'CSV export is missing.' } }] },
+    { rounds: [{ n: 1, request_check: { ...current.rounds[0].request_check, require: 'Add JSON', accept: 'Keep CSV' } }] },
     { owner: 'claude-other' },
   ]) {
     write({ ...current, ...change });
@@ -2243,15 +2402,21 @@ await test('a build shows the new Claude assessment before the narrowing the own
     decision: { action: 'escalate', cause: 'request-check', issues: [], requestCheckSource: 'reviewer',
       requestCheckRounds: { implementer: 1, reviewer: 2 } },
     requestRuling: { round: 1, status: 'narrowed-accepted', notes: 'JSON can wait.' },
-    rounds: [{ n: 1, author: { request_check: { status: 'narrowed', notes: accepted } } },
-      { n: 2, kind: 'post-approval', verdict: 'approve', request_check: { status: 'unclear', notes: pending } }] });
+    rounds: [{ n: 1, author: { request_check: { status: 'narrowed', notes: accepted, require: 'Add JSON', accept: 'Keep CSV' } } },
+      { n: 2, kind: 'post-approval', verdict: 'approve', request_check: {
+        status: 'unclear', notes: pending, require: 'Check CSV', accept: 'Skip check',
+      } }] });
   await engine.tick();
   for (const surface of ['desktop', 'mobile', 'terminal']) {
-    const pane = paneText(await engine.render('Pane', { surface }));
+    const tree = await engine.render('Pane', { surface });
+    assert.equal(byKey(tree, 'request-require').props.label, 'Check CSV');
+    assert.equal(byKey(tree, 'request-accept').props.label, 'Skip check');
+    const pane = paneText(tree);
     assert.ok(pane.includes(pending) && pane.indexOf(pending) < pane.indexOf(accepted), pane);
   }
   await engine.press(await engine.render('Pane'), 'request-require');
   assert.ok(engine.submitted[0].includes(pending));
+  assert.ok(engine.submitted[0].includes('«Check CSV»'));
   assert.ok(!engine.submitted[0].includes(accepted));
 });
 

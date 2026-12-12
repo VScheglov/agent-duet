@@ -152,9 +152,12 @@ export const zh: Locale = {
   retryHint: '请让 Claude 重试本轮。',
   needsALook: '需要留意',
   requestGuidance: '请告诉 Claude 你是否接受这个结果，或还有哪些地方需要修改。',
+  replyInOwnWords: '也可以用自己的话告诉 Claude',
   requestOptions: { require: '落实需求', accept: '接受现状' },
-  requestDecisionMessage: (id: string, choice: string, check: string) =>
-    `agent-duet ${id}: 我对需求的决定是“${choice}”。\n${check}\n继续 agent-duet 循环。`,
+  choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
+  quotedChoice: (text: string) => `“${text}”`,
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string) =>
+    `agent-duet ${id}: 我对需求的决定是“${choice}”${outcome ? ` · “${outcome}”` : ''}。\n${check}\n继续 agent-duet 循环。`,
   widgetDecision: (ids: string) => ids ? `请你决定：${ids}` : '查看需求核对结果',
   taskCounts: (running: number, queued: number, total: number) =>
     ['任务', running && `${running} 个运行中`, queued && `${queued} 个排队中`, `共 ${total} 个`].filter(Boolean).join(' · '),

@@ -401,6 +401,11 @@ function accepts(value, schema) {
 
 export function agyAnswer(result, schemaFile) {
   const schema = JSON.parse(fs.readFileSync(schemaFile, 'utf8'));
+  // An older conversation may still answer without the button labels.
+  const { request_check, issues, responses } = schema.properties;
+  for (const part of [request_check, issues?.items, responses?.items]) {
+    if (part) part.required = part.required.filter((key) => !['choice', 'require', 'accept'].includes(key));
+  }
   // The common verificationClaims path handles absent/invalid receipt fields.
   // Validate every other field against the same schema supplied to the CLI.
   const valid = (v) => accepts(schema.properties.checks ? { ...v, checks: [], gaps: [] } : v, schema);

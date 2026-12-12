@@ -3,8 +3,9 @@ export type DuetRequestChoice = 'require' | 'accept'
 export type DuetEscalation = {
   round: number
   openedAt: string // ledger timestamp when the pane first observed this escalation
-  picked: Record<string, DuetChoice>
+  picked: Record<string, DuetChoice | { side: DuetChoice; outcome: string }>
   sent: Record<string, DuetChoice> // issue id → side accepted by prompt.submit
+  sentOutcomes?: Record<string, string> // the wording at submission, even if a later review revises it
   request?: 'pending' | DuetRequestChoice
 }
 export type DuetEngine = 'codex' | 'agy'
@@ -24,6 +25,7 @@ export type DuetIssue = {
   lastAction: string | null
   codexReply: string
   authorNote: string
+  choices?: Record<DuetChoice, string>
   quoteCheck?: { mark: string; round: number; path?: string; tree?: string }
 }
 
@@ -85,7 +87,7 @@ export type DuetView = {
   failureAction: 'hide' | 'dismiss' | null // a failed turn whose runner has exited, in this Claude session or without an owner
   failure: string
   decision: { action: string; cause?: string; reason: string; issues: string[] } | null
-  requestChecks: { who: string; status: string; notes: string; round?: number }[]
+  requestChecks: { who: string; status: string; notes: string; round?: number; options?: Record<DuetRequestChoice, string> }[]
   verification: DuetVerification | null // the latest real Codex turn; null for audits
   readOnlyViolations: DuetReadOnlyViolation[] // cumulative read-only changes reported by the runner
   issues: DuetIssue[]

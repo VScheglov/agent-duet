@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
-const review = (extra = {}) => ({ verdict: 'revise', summary: 'agy reviewed', issues: [{ id: 'C1', status: 'open', severity: 'high', title: 'Check input', body: 'Evidence', location: 'a.js:1', recommendation: 'Guard it', confidence: 0.9, reply: '', path: 'a.js', line: 1, quote: 'export const a = 2;' }], request_check: { status: 'matches', notes: 'checked' }, checks: [], gaps: [], ...extra });
-const build = { summary: 'agy implemented', request_check: { status: 'matches', notes: 'checked' }, responses: [], questions: [], checks: [{ command: 'node --test', outcome: 'passed', note: '' }], gaps: [] };
+const matching = { status: 'matches', notes: 'checked', require: '', accept: '' };
+const review = (extra = {}) => ({ verdict: 'revise', summary: 'agy reviewed', issues: [{ id: 'C1', status: 'open', severity: 'high', title: 'Check input', body: 'Evidence', location: 'a.js:1', recommendation: 'Guard it', choice: 'Validate the input', confidence: 0.9, reply: '', path: 'a.js', line: 1, quote: 'export const a = 2;' }], request_check: matching, checks: [], gaps: [], ...extra });
+const build = { summary: 'agy implemented', request_check: matching, responses: [], questions: [], checks: [{ command: 'node --test', outcome: 'passed', note: '' }], gaps: [] };
 const audit = { summary: 'agy audited', findings: [{ id: 'A1', severity: 'high', title: 'Audit finding', body: 'Evidence', location: 'a.js:1', recommendation: 'Fix it', confidence: 0.8 }], coverage: 'All files', notes: '' };
 
 export async function agyTests(test, parent) {
@@ -500,6 +501,7 @@ export async function agyTests(test, parent) {
       assert.equal(r.code, 0, r.err);
       const s = x.state();
       assert.equal(s.engine, 'agy');
+      if (kind !== 'build' && kind !== 'audit') assert.deepEqual(s.issues.C1.choices.codex, { round: 1, text: 'Validate the input' });
       assert.match(r.out, /agy/);
       assert.match(r.out, /Model: gemini-3\.8-flash-high \(config\)/);
       assert.match(r.out, kind === 'audit' ? /A1.*Audit finding/ : kind === 'build' ? /agy implemented/ : /C1.*Check input/);
@@ -630,7 +632,10 @@ export async function agyTests(test, parent) {
   });
 
   await test('agy: JSON response fallback is schema checked; joined agent deltas and tool events normalize', () => {
-    const reply = review({ checks: [{ command: 'node --test', outcome: 'failed', note: 'failed' }] });
+    // Conversations started on 0.16.2 can still return the old shape.
+    const reply = review({ request_check: { status: 'matches', notes: 'checked' },
+      checks: [{ command: 'node --test', outcome: 'failed', note: 'failed' }] });
+    delete reply.issues[0].choice;
     const text = 'A streamed message';
     const x = setup([{ response: `Some prose\n${JSON.stringify(reply)}`, commands: [{ command: 'node --test', exit_code: 7 }, { command: 'denied', state: 'ERROR', noOutput: true }], updates: [
       { step_index: 8, step_type: 'agent_response', state: 'ACTIVE', text_delta: 'A streamed ' },
@@ -682,7 +687,7 @@ export async function agyTests(test, parent) {
   await test('agy: build review, approval, verify and finish share the existing workflow', () => {
     const x = setup([
       { reply: build, write: { 'a.js': 'export const a = 4;\n' }, commands: [{ command: 'node --test' }] },
-      { reply: { ...build, responses: [{ id: 'C1', action: 'fixed', note: 'fixed a.js' }] }, write: { 'a.js': 'export const a = 5;\n' }, commands: [{ command: 'node --test' }] },
+      { reply: { ...build, responses: [{ id: 'C1', action: 'fixed', note: 'fixed a.js', choice: '' }] }, write: { 'a.js': 'export const a = 5;\n' }, commands: [{ command: 'node --test' }] },
     ]);
     const r = x.run(start('build'), "# Implement input\n## Owner's request\n> Change a\n");
     assert.equal(r.code, 0, r.err);

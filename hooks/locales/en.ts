@@ -153,9 +153,12 @@ export const en = {
   retryHint: 'Ask Claude to retry this round.',
   needsALook: 'Needs a look',
   requestGuidance: 'Tell Claude whether you accept this result or what still needs to change.',
+  replyInOwnWords: 'Or tell Claude in your own words',
   requestOptions: { require: 'Require the request', accept: 'Accept as is' },
-  requestDecisionMessage: (id: string, choice: string, check: string) =>
-    `agent-duet ${id}: my decision on the request is “${choice}”.\n${check}\nContinue the agent-duet loop.`,
+  choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
+  quotedChoice: (text: string) => `“${text}”`,
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string) =>
+    `agent-duet ${id}: my decision on the request is “${choice}”${outcome ? ` · “${outcome}”` : ''}.\n${check}\nContinue the agent-duet loop.`,
   widgetDecision: (ids: string) => ids ? `Needs your decision: ${ids}` : 'Review the request checks',
   taskCounts: (running: number, queued: number, total: number) =>
     ['Tasks', running && `${running} running`, queued && `${queued} queued`, `${total} total`].filter(Boolean).join(' · '),

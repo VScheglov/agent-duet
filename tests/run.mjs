@@ -43,7 +43,7 @@ const baseEnv = {
 
 const issue = (id, status, severity = 'high', extra = {}) => ({
   id, status, severity, title: `Issue ${id}`, body: `Body of ${id}`, location: 'a.js:1',
-  recommendation: `Fix ${id}`, confidence: 0.8, reply: '', ...extra,
+  recommendation: `Fix ${id}`, confidence: 0.8, reply: '', choice: '', ...extra,
 });
 const turn = (verdict, issues, request_check) => ({ reply: { verdict, summary: `summary: ${verdict}`, issues, request_check } });
 
@@ -79,7 +79,7 @@ function assertPromptLanguage(prompt, language) {
   assert.doesNotMatch(prompt, /the natural language of the (?:specification|task|subject)/);
 }
 
-// Fingerprints of the 0.15.2 prompts. Callers replace only fixture paths and Git identifiers.
+// Fingerprints of the default prompts. Callers replace only fixture paths and Git identifiers.
 const promptHash = (prompt) => createHash('sha256').update(prompt).digest('hex');
 
 function isAlive(pid) {
@@ -337,12 +337,104 @@ commit('a');
 const decisions = JSON.stringify({ 1: 'continue', 2: 'continue', 3: 'escalate', 4: 'done' });
 let id;
 
+await test('both engine schemas require the outcome strings, including empty ones', () => {
+  for (const [mode, collection] of [['review', 'issues'], ['build', 'responses']]) {
+    const schema = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'schemas', mode + '.schema.json'), 'utf8'));
+    const item = schema.properties[collection].items;
+    const check = schema.properties.request_check;
+    for (const group of [item, check]) assert.deepEqual(group.required, Object.keys(group.properties));
+    for (const field of [item.properties.choice, check.properties.require, check.properties.accept]) assert.equal(field.type, 'string');
+  }
+});
+
 await test('start refuses an empty diff and leaves no session behind', () => {
   scriptCodex([]);
   const r = duet(['start', '--kind', 'code']);
   assert.equal(r.code, 2);
   assert.match(r.err, /nothing to review/);
   assert.equal(fs.existsSync(home) ? fs.readdirSync(home).length : 0, 0);
+});
+
+await test('legacy review replies and responses keep the exact decision summary', () => {
+  const old = issue('C1', 'open');
+  delete old.choice;
+  const reply = { verdict: 'revise', summary: 'Check the name.', issues: [old], request_check: { status: 'matches', notes: 'Checked.' } };
+  scriptCodex([{ reply }, { reply }]);
+  const env = { FIXTURE_DECISIONS: '{"2":"escalate"}' };
+  const file = path.join(tmp, 'legacy.md');
+  fs.writeFileSync(file, 'Names\n');
+  const start = duet(['start', '--kind', 'file', '--subject', file], { env });
+  assert.equal(start.code, 0, start.err);
+  assert.doesNotMatch(start.out, /"choice"/);
+  const sid = sessionId(start.out);
+  const result = duet(['reply', '--session', sid, '--responses', '-'], {
+    env, input: responses('No change.', [{ id: 'C1', action: 'disputed', note: 'Already correct.' }]),
+  });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.out.replace(/\(\d+s\)/, '(0s)'), [
+    `## agent-duet ${sid} · file · round 2/10 (0s)`,
+    `Subject: ${file}`,
+    'Model: Codex default · default effort · Codex (sandbox: inherit)',
+    'Codex verdict: revise — Check the name.',
+    'Owner brief: none',
+    "Owner's request: matches — Checked.",
+    'Decision: ESCALATE — fixture: round 2 · verification: unknown',
+    'Verification: unknown', '', '- Checks not reported.', '',
+    '### Open (1)',
+    '- **C1** [high] Issue C1 — a.js:1 (disputes: 1)',
+    '  Problem: Body of C1',
+    '  Suggested fix: Fix C1', '',
+    "### Needs the owner's decision",
+    '- **C1** [high] Issue C1 — a.js:1',
+    '  Codex: Body of C1',
+    '  Claude: Already correct.', '',
+    `Report: ${path.join(home, sid, 'report.md')}`, '',
+  ].join('\n'));
+});
+
+await test('review choices follow each side across rounds, with a history and no ambiguous pair', () => {
+  const open = (id, choice) => issue(id, 'open', 'high', { choice });
+  const repeated = [open('C1', ''), open('C2', ''), open('C3', '')];
+  scriptCodex([
+    turn('revise', [open('C1', ' Keep  names\nunchanged '), open('C2', 'Keep CSV'), open('C3', 'x'.repeat(61))]),
+    turn('revise', [open('C1', 'Keep name case'), ...repeated.slice(1)]),
+    turn('revise', repeated),
+    turn('revise', [issue('C1', 'resolved', 'high', { choice: 'Ignore me' }), ...repeated.slice(1)]),
+    turn('revise', repeated),
+  ]);
+  const env = { FIXTURE_DECISIONS: '{"3":"escalate","5":"escalate"}' };
+  const start = duet(['start', '--kind', 'plan', '--subject', '-'], { env, input: 'Normalize input.' });
+  assert.equal(start.code, 0, start.err);
+  assert.match(start.out, /"choice": ""/);
+  const sid = sessionId(start.out);
+  const answer = (choices) => {
+    const r = duet(['reply', '--session', sid, '--responses', '-'], {
+      env, input: responses('Review the options.', choices.map(([id, choice, action = 'disputed']) =>
+        ({ id, action, note: 'Keep our approach.', choice }))),
+    });
+    assert.equal(r.code, 0, r.err);
+    return r.out;
+  };
+  answer([['C1', ' Lowercase\tall columns '], ['C2', 'keep\nCSV'], ['C3', 'x'.repeat(61)]]);
+  const result = answer([['C1', ' '], ['C2', ''], ['C3', 'y'.repeat(60)]]);
+  const { C1, C2, C3 } = state(sid).issues;
+  assert.deepEqual(C1.choices, { codex: { text: 'Keep name case', round: 2 }, claude: { text: 'Lowercase all columns', round: 1 } });
+  assert.deepEqual(C1.history.filter((h) => h.choice).map((h) => [h.by, h.round, h.choice]), [
+    ['codex', 1, 'Keep names unchanged'], ['claude', 1, 'Lowercase all columns'], ['codex', 2, 'Keep name case'],
+  ]);
+  assert.equal(C2.choices, undefined);
+  assert.deepEqual(C3.choices, { claude: { text: 'y'.repeat(60), round: 2 } });
+  const positions = result.split("### Needs the owner's decision")[1];
+  assert.match(positions, /Codex: Body of C1\n    Choice: Keep name case\n  Claude: Keep our approach\.\n    Choice: Lowercase all columns/);
+  assert.doesNotMatch(positions, /keep csv|x{61}/i);
+  assert.ok(positions.includes('y'.repeat(60)), 'a single valid choice still follows its position');
+  answer([['C1', 'Ignore me', 'fixed'], ['C2', 'Accept JSON'], ['C3', '']]);
+  const closed = state(sid).issues;
+  assert.equal(closed.C1.choices, undefined);
+  assert.ok(!closed.C1.history.some((h) => h.choice === 'Ignore me'));
+  assert.deepEqual(closed.C2.choices, { codex: { text: 'Keep CSV', round: 1 }, claude: { text: 'Accept JSON', round: 3 } });
+  answer([['C2', ''], ['C3', '']]);
+  assert.equal(state(sid).issues.C1.choices, undefined, 'reopening starts a new pair');
 });
 
 await test('quotes: closing and unchanged citations keep their earlier check; open re-citations use the new snapshot', () => {
@@ -523,8 +615,8 @@ await test('file review: the second round carries a unified diff of the edits', 
   const env = { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'done' }) };
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
-  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '3d55af1caf82935e9c18aef2c2b205d4a8c8d50f14ab2ba160f7a33fc24a0dbe',
-    'a review without a language keeps the original prompt');
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '311eebf906f0cbff9695110b3f21599d26e524d7eb57615c3201207089b332d6',
+    'a review without a language keeps the default prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
   assert.doesNotMatch(calls()[0].prompt, /git worktree add/);
@@ -932,17 +1024,18 @@ await test('a cancelled round says so and can be retried', async () => {
 });
 
 await test('C3: the reviewer cannot close an issue parked for the owner', () => {
-  scriptCodex([turn('revise', [issue('C1', 'open')]), turn('approve', [issue('C1', 'withdrawn')])]);
+  scriptCodex([turn('revise', [issue('C1', 'open', 'high', { choice: 'Add JSON' })]), turn('approve', [issue('C1', 'withdrawn')])]);
   fs.writeFileSync(path.join(tmp, 'parked.md'), 'x\n');
   const env = { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue', 2: 'continue' }) };
   const start = duet(['start', '--kind', 'file', '--subject', 'parked.md'], { cwd: tmp, env });
   const sid = sessionId(start.out);
   const r = duet(['reply', '--session', sid, '--responses', '-'], {
-    cwd: tmp, env, input: responses('none', [{ id: 'C1', action: 'needs-user', note: 'owner call' }]),
+    cwd: tmp, env, input: responses('none', [{ id: 'C1', action: 'needs-user', note: 'owner call', choice: 'Keep CSV' }]),
   });
   assert.equal(r.code, 0, r.err);
   const c1 = state(sid).issues.C1;
   assert.deepEqual([c1.status, c1.parked], ['open', true]);
+  assert.deepEqual(c1.choices, { codex: { text: 'Add JSON', round: 1 }, claude: { text: 'Keep CSV', round: 1 } });
   assert.match(r.out, /Decision: ESCALATE — only issues parked for the owner remain/);
   assert.equal(state(sid).decision.cause, 'parked');
 });
@@ -1021,11 +1114,13 @@ await test('C6: owner decisions at the limit end the review even when the histor
 });
 
 // ---- build mode: Codex implements in a worktree on its own branch, Claude reviews
-const matchingRequest = { status: 'matches', notes: 'The requested behavior is covered.' };
-const author = (summary, responses = [], request_check = matchingRequest) => ({ reply: { summary, tests: 'node --test: ok', responses, questions: [], request_check } });
+const matchingRequest = { status: 'matches', notes: 'The requested behavior is covered.', require: '', accept: '' };
+const author = (summary, responses = [], request_check = matchingRequest) => ({ reply: {
+  summary, tests: 'node --test: ok', responses: responses.map((r) => ({ choice: '', ...r })), questions: [], request_check,
+} });
 const reviewJSON = (verdict, issues, request_check = matchingRequest) => JSON.stringify({ verdict, summary: `review: ${verdict}`, issues, request_check });
 const reviewIssue = (iid, status, extra = {}) => ({
-  id: iid, status, severity: 'high', title: `Issue ${iid}`, body: `Body of ${iid}`, location: '', recommendation: `Fix ${iid}`, confidence: 0.9, reply: '', ...extra,
+  id: iid, status, severity: 'high', title: `Issue ${iid}`, body: `Body of ${iid}`, location: '', recommendation: `Fix ${iid}`, confidence: 0.9, reply: '', choice: '', ...extra,
 });
 const gitIdentity = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 let buildId;
@@ -1045,10 +1140,12 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
   assert.ok(call.args.some((a) => a.endsWith('build.schema.json')));
   const legacyPrompt = call.prompt.replaceAll(s.subject.worktree, '<tree>').replaceAll(s.subject.branch, '<branch>')
     .replaceAll(s.subject.base.slice(0, 10), '<base>').replaceAll(s.subject.repo, '<repo>');
-  assert.equal(promptHash(legacyPrompt), '51839f0a7bb29ec07f04782cf5fda562b5a12383546d7c771ce023bf74dd13fa',
-    'a build without a language keeps the original prompt');
+  assert.equal(promptHash(legacyPrompt), '58dbe642db368d5cc2cc991cb986dfba7d4a7f088b75be59c75261f0a123d058',
+    'a build without a language keeps the default prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);
+  assert.match(r.out, /"require": "", "accept": ""/);
+  assert.match(r.out, /"choice": ""/);
   assert.match(r.out, /^\+export const greet/m);
   assert.match(r.out, /review --session/);
 });
@@ -1143,17 +1240,24 @@ await test('build: discard removes the worktree and deletes the branch', () => {
 await test('build: an owner ruling ends a deadlock and reaches Codex as final', () => {
   const env = { AGENT_DUET_POLICY: path.join(HERE, '..', 'scripts', 'policy.mjs') };
   const dispute = author('kept as is', [{ id: 'C1', action: 'disputed', note: 'the spec allows it' }]);
-  scriptCodex([author('done'), dispute, dispute, author('fixed per owner', [{ id: 'C1', action: 'fixed', note: 'x.js:1' }])]);
+  const first = author('kept as is', [{ id: 'C1', action: 'disputed', note: 'the spec allows it', choice: '  Keep CSV\tonly' }]);
+  scriptCodex([author('done'), first, dispute, author('fixed per owner', [{ id: 'C1', action: 'fixed', note: 'x.js:1' }])]);
   const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: "Owner ruling test\n\n## Owner's request\n> Follow the owner's ruling.\n", env });
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
-  const keepOpen = (reply, owner = false) => reviewJSON('revise', [reviewIssue('C1', 'open', { reply, owner })]);
+  const keepOpen = (reply, owner = false, choice = '') => reviewJSON('revise', [reviewIssue('C1', 'open', { reply, owner, choice })]);
   for (const n of [1, 2]) {
-    const r = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen(`no ${n}`), env });
+    const r = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen(`no ${n}`, false, 'Add JSON'), env });
     assert.equal(r.code, 0, r.err);
   }
-  const third = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen('still no'), env });
+  const third = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen('still no', false, 'Add the\nJSON export'), env });
   assert.match(third.out, /Decision: ESCALATE — deadlock/);
+  assert.match(third.out, /Codex: the spec allows it\n    Choice: Keep CSV only\n  Claude: still no\n    Choice: Add the JSON export/);
+  const disputed = state(sid).issues.C1;
+  assert.deepEqual(disputed.choices, { codex: { text: 'Keep CSV only', round: 2 }, claude: { text: 'Add the JSON export', round: 3 } });
+  assert.deepEqual(disputed.history.filter((h) => h.choice).map((h) => [h.by, h.round, h.choice]), [
+    ['claude', 1, 'Add JSON'], ['codex', 2, 'Keep CSV only'], ['claude', 2, 'Add JSON'], ['claude', 3, 'Add the JSON export'],
+  ]);
   const ruled = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen('Owner decision: fix it', true), env });
   assert.equal(ruled.code, 0, ruled.err);
   assert.match(calls()[3].prompt, /Owner decision \(final\): Owner decision: fix it/);
@@ -1824,8 +1928,8 @@ function assertRequestFirst(result, checks, unrelated) {
 
 await test('review shows the JSON question from the deciding round while C1 is open', () => {
   const unrelated = issue('C1', 'open', 'low', { title: 'Name casing' });
-  const narrowed = { status: 'narrowed', notes: 'You requested JSON. Export is missing.' };
-  const unclear = { status: 'unclear', notes: 'Could not recheck export.' };
+  const narrowed = { status: 'narrowed', notes: 'You requested JSON. Export is missing.', require: 'Add\n JSON', accept: ' Keep  CSV ' };
+  const unclear = { status: 'unclear', notes: 'Could not recheck export.', require: 'Recheck JSON', accept: 'Skip checking' };
   scriptCodex([turn('approve', [unrelated], narrowed), turn('approve', [unrelated], unclear)]);
   const start = duet(['start', '--kind', 'code', '--brief', '-'], { input: ownerBrief, env: realPolicy });
   const checks = [['Codex', 1, narrowed]];
@@ -1839,6 +1943,8 @@ await test('review shows the JSON question from the deciding round while C1 is o
   assert.equal(ledger.rounds[1].request_check.status, 'unclear');
   for (const result of [second, duet(['status', '--session', sid])]) {
     assertRequestFirst(result, checks, unrelated);
+    assert.match(result.out, /Ask the owner first.*\n  Require: Add JSON\n  Accept: Keep CSV/);
+    assert.doesNotMatch(result.out, /Recheck JSON|Skip checking/);
     const latestAt = result.out.indexOf(unclear.notes);
     assert.ok(latestAt === -1 || result.out.indexOf(narrowed.notes) < latestAt, result.out);
   }
@@ -1859,6 +1965,17 @@ await test('review shows the JSON question from the deciding round while C1 is o
   assert.equal(legacy.code, 0, legacy.err);
   assert.match(legacy.out, /Owner's request: unclear/);
   assert.match(legacy.out, /### Needs the owner's decision\n- \*\*C1\*\*/);
+});
+
+await test('incomplete, duplicate or oversized request labels do not suggest options', () => {
+  for (const [require, accept] of [['Add JSON', ''], ['Add JSON', ' ADD\tjson '], ['x'.repeat(61), 'Keep CSV']]) {
+    scriptCodex([turn('approve', [], { status: 'narrowed', notes: 'No JSON.', require, accept })]);
+    const r = duet(['start', '--kind', 'plan', '--subject', '-'], { input: 'Export CSV.', env: realPolicy });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /Ask the owner first/);
+    assert.doesNotMatch(r.out, /Require:|Accept:/);
+    assert.deepEqual(state(sessionId(r.out)).rounds[0].request_check, { status: 'narrowed', notes: 'No JSON.', require: '', accept: '' });
+  }
 });
 
 await test('older and malformed Codex checks normalize to unclear without crashing', () => {
@@ -1939,6 +2056,7 @@ await test('build disagreement escalates with both checks, including missing and
     scriptCodex([{ reply }]);
     const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
     assert.equal(start.code, 0, start.err);
+    assert.doesNotMatch(start.out, /"choice"|"require"|"accept"/, 'legacy build reply keeps the original review template');
     const sid = sessionId(start.out);
     const status = ['narrowed', 'unclear'].includes(request_check?.status) ? request_check.status : 'unclear';
     const approved = duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('approve', []), env: realPolicy });
@@ -1957,8 +2075,8 @@ await test('build disagreement escalates with both checks, including missing and
 });
 
 await test('build: an unclear approval cannot finish a CSV and JSON request until the owner rules', () => {
-  const unclear = { status: 'unclear', notes: 'JSON has not been verified.' };
-  const narrowed = { status: 'narrowed', notes: '"Keep both CSV and JSON exports": only CSV exists.' };
+  const unclear = { status: 'unclear', notes: 'JSON has not been verified.', require: 'Verify JSON', accept: 'Ship without verification' };
+  const narrowed = { status: 'narrowed', notes: '"Keep both CSV and JSON exports": only CSV exists.', require: 'Add JSON', accept: 'Ship CSV only' };
   for (const implementer of [narrowed, unclear, matchingRequest]) {
     const write = { 'export.csv': 'id\n1\n' };
     if (implementer.status === 'matches') write['export.json'] = '[{"id":1}]\n';
@@ -1974,6 +2092,11 @@ await test('build: an unclear approval cannot finish a CSV and JSON request unti
     assert.match(pending.out, /Decision: ESCALATE/);
     const st = state(sid);
     assert.match(st.decision.reason, new RegExp(`${implementer.status}.*Claude.*unclear`));
+    const deciding = implementer === matchingRequest ? unclear : implementer;
+    assert.deepEqual(st.rounds[0].author.request_check, implementer);
+    assert.deepEqual(st.rounds[0].request_check, unclear);
+    assert.ok(pending.out.includes(`  Require: ${deciding.require}\n  Accept: ${deciding.accept}`), pending.out);
+    if (implementer === narrowed) assert.doesNotMatch(pending.out, /Verify JSON|Ship without verification/);
     assert.equal(st.approval, undefined);
     const finish = duet(['finish', '--session', sid], { env: gitIdentity });
     assert.equal(finish.code, 2, finish.err);
@@ -2213,7 +2336,7 @@ for (const ruling of ['withdrawn', 'open']) {
   await test(`build keeps C1 parked until the owner rules ${ruling}`, () => {
     const first = (status, extra) => reviewIssue('C1', status, { severity: 'medium', ...extra });
     const second = (status) => reviewIssue('C2', status);
-    const wait = { id: 'C1', action: 'needs-user', note: 'The owner must choose the format.' };
+    const wait = { id: 'C1', action: 'needs-user', note: 'The owner must choose the format.', choice: 'Keep CSV' };
     const fix = { id: 'C2', action: 'fixed', note: 'Fixed.' };
     scriptCodex([
       author('Ready for review.'),
@@ -2229,7 +2352,7 @@ for (const ruling of ['withdrawn', 'open']) {
       assert.equal(result.code, 0, result.err);
       return state(sid);
     };
-    const issues = [first('open'), second('open')];
+    const issues = [first('open', { choice: 'Add JSON' }), second('open')];
     const afterSecond = review('revise', issues);
     assert.equal(afterSecond.issues.C1.parked, true);
     const afterThird = review('revise', issues);
@@ -2238,6 +2361,7 @@ for (const ruling of ['withdrawn', 'open']) {
     assert.doesNotMatch(sentIssues, /\bC1\b/);
     const parked = afterThird.issues.C1;
     assert.equal(parked.parked, true);
+    assert.deepEqual(parked.choices, { codex: { text: 'Keep CSV', round: 2 }, claude: { text: 'Add JSON', round: 2 } });
     assert.deepEqual(parked.author, afterSecond.issues.C1.author);
     assert.equal(parked.history.at(-1).by, 'duet');
     assert.equal(parked.history.at(-1).round, 3);

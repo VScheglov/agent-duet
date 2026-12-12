@@ -11,9 +11,9 @@ node "<base>/scripts/duet.mjs" reply --session <id> --responses - <<'DUET_JSON'
 {
   "changes": "Guarded empty input in parse(); kept the retry loop as is.",
   "responses": [
-    {"id": "C1", "action": "fixed", "note": "parse() returns [] for empty input: src/parse.js:41-47, test added in parse.test.js:88."},
-    {"id": "C2", "action": "disputed", "note": "The retry is bounded: MAX_RETRIES = 3 (src/net.js:12) and the caller times out after 5 s (src/api.js:88). An unbounded loop is not reachable."},
-    {"id": "C3", "action": "needs-user", "note": "The delegate wants soft delete; the user explicitly asked for hard delete. This is a product decision."}
+    {"id": "C1", "action": "fixed", "choice": "", "note": "parse() returns [] for empty input: src/parse.js:41-47, test added in parse.test.js:88."},
+    {"id": "C2", "action": "disputed", "choice": "Keep the three-retry limit", "note": "The retry is bounded: MAX_RETRIES = 3 (src/net.js:12) and the caller times out after 5 s (src/api.js:88). An unbounded loop is not reachable."},
+    {"id": "C3", "action": "needs-user", "choice": "Delete accounts permanently", "note": "The delegate wants soft delete; the user explicitly asked for hard delete. This is a product decision."}
   ]
 }
 DUET_JSON
@@ -21,7 +21,8 @@ DUET_JSON
 
 - Answer every open issue exactly once; the script rejects a reply that skips one. Parked issues need no answer until the user decides.
 - `note` is mandatory and is what the delegate sees. Make it verifiable: paths with lines, commands with their key output, quotes of requirements.
-- Write notes in the language of the issue text.
+- For `disputed` and `needs-user`, fill the optional `choice` with the result of siding with Claude. Use a neutral action of at most 40 characters. Leave it empty for `fixed` and `owner-decided`.
+- Write notes and choices in the language of the issue text.
 
 Issues whose titles start with `Request: ` identify something dropped, narrowed or contradicted from the owner's request, accepted amendments or claimed result. Answer them like any other issue: fix, dispute with evidence, or park for the owner. A dispute must quote the owner's words (and the accepted amendment with its source when relevant) to show why the requirement is still met; the author's narrower specification alone is not evidence. The delegate re-assesses `request_check` each round. Once the reviewer reports `narrowed`, an otherwise complete review escalates until a later check reports `matches` or an owner ruling covers the narrowing's round. A later `unclear`, `no-brief` or missing check leaves the gap open. An `unclear` with no outstanding narrowing still allows `DONE`.
 
@@ -83,16 +84,16 @@ Concede as soon as the delegate brings evidence that was not considered: fix and
 
 A `revise` verdict requires a later approval or an owner decision before `DONE`. In a plan or file review, when there are no open or parked issues and a round remains, the runner starts one more reviewer round in the same command. It asks the reviewer to approve or raise each required change as an issue with its path, line and quote. The summary records the request, and `retry` repeats it if that round is interrupted. Handle any issues raised through the normal review loop. A second empty `revise` escalates to the owner. If the first empty `revise` comes at the round limit, it escalates immediately.
 
-Use the user's language. For each issue:
+Use the user's language. Offer both outcomes from the summary in chat. If either is missing, describe both positions and invite a text answer. For each issue:
 
 **C3 [high] Soft or hard delete** (`src/users/delete.ts:40`)
 - Delegate: …one or two sentences…
 - Claude: …one or two sentences…
-- Decide: …the concrete question…
+- Decide between “Keep accounts for recovery” and “Delete accounts permanently”.
 
 Recommend an option when one is clearly better, and say why.
 
-For a request-check escalation, present the reviewer's notes and the decision needed even when there are no issue IDs. If the owner accepts the narrower result or clarifies that the request is met, relay their decision in a structured field:
+For a request-check escalation, present the reviewer's notes even when there are no issue IDs. Offer the deciding check's `require` and `accept` outcomes, such as “Add JSON export” and “Ship with CSV only”. If either is missing, describe what the owner asked for and what the current result provides. If the owner accepts the narrower result or clarifies that the request is met, relay their decision in a structured field:
 
 ```json
 {"changes": "Owner settled the scope.", "request_ruling": "The owner accepts CSV only for this release.", "responses": []}

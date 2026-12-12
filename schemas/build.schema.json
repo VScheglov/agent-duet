@@ -7,10 +7,12 @@
     "request_check": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "notes"],
+      "required": ["status", "notes", "require", "accept"],
       "properties": {
         "status": { "type": "string", "enum": ["matches", "narrowed", "unclear"] },
-        "notes": { "type": "string", "description": "Round 1: compare the rest of the spec with the owner's request and accepted amendments before building. Later turns: re-check the current implementation. Quote every narrowed requirement and ask about each gap in questions; for unclear say why and what would settle it." }
+        "notes": { "type": "string", "description": "Round 1: compare the rest of the spec with the owner's request and accepted amendments before building. Later turns: re-check the current implementation. Quote every narrowed requirement and ask about each gap in questions; for unclear say why and what would settle it." },
+        "require": { "type": "string", "description": "For narrowed or unclear, what meeting the request adds (action, at most 40 characters). Otherwise empty." },
+        "accept": { "type": "string", "description": "For narrowed or unclear, what accepting the result keeps (action, at most 40 characters). Otherwise empty." }
       }
     },
     "checks": {
@@ -42,7 +44,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "action", "note"],
+        "required": ["id", "action", "note", "choice"],
         "properties": {
           "id": { "type": "string", "description": "The issue id from the review, e.g. C1." },
           "action": {
@@ -50,7 +52,8 @@
             "enum": ["fixed", "disputed", "needs-user"],
             "description": "fixed = changed on disk; disputed = the issue does not hold (give evidence); needs-user = the owner has to decide."
           },
-          "note": { "type": "string", "description": "What changed and where (path:line), or the evidence for a dispute." }
+          "note": { "type": "string", "description": "What changed and where (path:line), or the evidence for a dispute." },
+          "choice": { "type": "string", "description": "For disputed or needs-user, the outcome of your position as a neutral action, at most 40 characters. Otherwise empty." }
         }
       }
     },

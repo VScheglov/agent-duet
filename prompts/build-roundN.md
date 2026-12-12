@@ -30,6 +30,9 @@ Also:
 - summary: what you changed in this turn; questions: anything still open.
 - checks: [{"command": "exact shell command", "outcome": "passed|failed|skipped", "note": "reason"}] is required. Include tests, builds, linters, type checks, scripts and bug reproductions; explain failures in note. Include checks you wanted but did not run as skipped with the reason; [] if none.
 - gaps: parts of the task not examined, or examined only partly; [] when none.
-- request_check: {"status": "matches|narrowed|unclear", "notes": "your independent check"} is required. matches = every requirement and accepted amendment is delivered as far as verified; narrowed = something is dropped, narrowed or contradicted; unclear = cannot tell (say why and what would settle it).
+- request_check: {"status": "matches|narrowed|unclear", "notes": "your independent check", "require": "", "accept": ""} is required. matches = every requirement and accepted amendment is delivered as far as verified; narrowed = something is dropped, narrowed or contradicted; unclear = cannot tell (say why and what would settle it).
+- In each response, set choice to the result of your position for disputed or needs-user, otherwise "".
+- In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
+- Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 - Return only JSON that matches the provided schema.
 </output_contract>

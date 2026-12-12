@@ -466,6 +466,14 @@ const REQUEST_LABELS = {
   zh: { require: '落实需求', accept: '接受现状' },
 }
 
+const SIDE_LABELS = {
+  en: { codex: 'Codex is right', claude: 'Claude is right', sent: 'Sent to Claude', hint: 'Or tell Claude in your own words' },
+  ru: { codex: 'Прав Codex', claude: 'Прав Claude', sent: 'Отправлено Claude', hint: 'Или ответь Claude своими словами' },
+  zh: { codex: 'Codex 是对的', claude: 'Claude 是对的', sent: '已发送给 Claude', hint: '也可以用自己的话告诉 Claude' },
+}
+const choices = (codex: string, claude: string) => ({ codex: { text: codex, round: 1 }, claude: { text: claude, round: 1 } })
+const quoted = (language: string, text: string) => language === 'ru' ? `«${text}»` : `“${text}”`
+
 test('a refused batch remains picked and can be sent again', { options: { language: 'en' } }, async ($, on) => {
   const attempts: string[] = []
   on('prompt.submit', ($, e) => {
@@ -515,36 +523,110 @@ test('a refused request decision can be sent again', { options: { language: 'ru'
 
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
+    const sides = SIDE_LABELS[language]
     for (const bodyColumns of [44, 80]) {
       test(`one disputed issue on ${surface} in ${language} at ${bodyColumns} columns offers two direct choices`, { options: { language } }, async ($, on) => {
         const submissions: string[] = []
         on('prompt.submit', ($, e) => { submissions.push(e.text); return { text: e.text } })
-        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(ESCALATED) }, { bodyColumns })
+        const partial = { claude: { text: 'Keep CI validation', round: 1 } }
+        const state = bodyColumns === 80 ? ESCALATED : {
+          ...ESCALATED, issues: { C2: { ...ESCALATED.issues.C2, choices: partial } },
+        }
+        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns })
         const card = await ui.find({ key: 'esc-C2' })
         expect(card).toMatchObject({ props: { borderStyle: 'round', borderColor: 'warning' } })
         for (const position of [ESCALATED.issues.C2.body, ESCALATED.issues.C2.author.note]) expect(card?.text).toContain(position)
-        expect(await ui.find({ key: 'pick-codex-C2' })).toMatchObject({ props: { hotkey: '1' } })
+        expect(await ui.find({ key: 'pick-codex-C2' })).toMatchObject({ props: { hotkey: '1', label: sides.codex } })
         const claude = await ui.find({ key: 'pick-claude-C2' })
-        expect(claude).toMatchObject({ props: { hotkey: '2' } })
+        expect(claude).toMatchObject({ props: { hotkey: '2', label: sides.claude } })
+        expect(card?.text).toContain(sides.hint)
         expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
         await ui.press({ key: 'pick-claude-C2' })
         expect(submissions).toHaveLength(1)
         expect(submissions[0]).toContain(ID)
         expect(submissions[0]).toContain('C2')
+        expect(submissions[0]).not.toContain(partial.claude.text)
         expect(await ui.find({ key: 'pick-claude-C2' })).toBeUndefined()
         expect(await ui.find({ key: 'pick-codex-C2' })).toBeUndefined()
         const outcome = await ui.find({ key: 'esc-C2' })
         expect(outcome?.text.toLowerCase()).toContain(String(claude?.props.label).toLowerCase())
+        expect(outcome?.text).not.toContain(sides.hint)
         await ui.unmount()
       })
     }
 
+    test(`one press sends the full outcome on ${surface} in ${language} even when the button is clipped`, { options: { language } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      const full = '**保留原始名称**'.repeat(5)
+      const state = { ...ESCALATED, issues: {
+        C2: { ...ESCALATED.issues.C2, disputes: 2, choices: choices('Validate now', full) },
+      } }
+      const bodyColumns = surface === 'terminal' ? 80 : 44
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns })
+      const codex = await ui.find({ key: 'pick-codex-C2' })
+      expect(codex?.props.hotkey).toBe('1')
+      expect(codex?.props.label).toContain('Codex')
+      expect(codex?.props.label).toContain('Validate now')
+      const claude = await ui.find({ key: 'pick-claude-C2' })
+      expect(claude?.props.hotkey).toBe('2')
+      expect(claude?.props.label).toContain('Claude')
+      expect(claude?.props.label).toContain('…')
+      expect((await ui.findAll({ type: 'Text' })).map(node => node.text).join('')).toContain(full)
+      expect((await ui.find({ key: 'esc-C2' }))?.text).not.toContain(sides.hint)
+      expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+      await ui.press({ key: 'pick-claude-C2' })
+      expect(submissions).toHaveLength(1)
+      expect(submissions[0]?.startsWith(`agent-duet ${ID}:`)).toBe(true)
+      expect(submissions[0]?.toLowerCase()).toContain(`C2: ${sides.claude}`.toLowerCase())
+      expect(submissions[0]).toContain(quoted(language, full))
+      expect(submissions[0]).not.toContain('Validate now')
+      expect(await ui.find({ key: 'pick-codex-C2' })).toBeUndefined()
+      expect(await ui.find({ key: 'pick-claude-C2' })).toBeUndefined()
+      const receipt = (await ui.find({ key: 'esc-C2' }))?.text
+      expect(receipt?.split(sides.sent)[1]?.replace(/\s/g, '')).toContain(full)
+      expect(receipt).not.toContain(sides.hint)
+      await ui.unmount()
+    })
+
+    test(`each outcome stays with its issue in a batch on ${surface} in ${language}`, { options: { language } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      const state = { ...ESCALATED, decision: { ...ESCALATED.decision, issues: ['C1', 'C2'] },
+        issues: {
+          C1: { ...ESCALATED.issues.C1, choices: choices('Match order', 'Allow any order') },
+          C2: { ...ESCALATED.issues.C2, choices: choices('Validate now', 'Validate in CI') },
+        },
+      }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      for (const [key, label] of [['pick-codex-C1', 'Match order'], ['pick-claude-C2', 'Validate in CI']] as const) {
+        const button = await ui.find({ key })
+        expect(button?.props.label).toContain(label)
+        expect(button?.props.hotkey).toBeUndefined()
+        await ui.press({ key })
+      }
+      expect(submissions).toHaveLength(0)
+      await ui.press({ key: 'send-decisions' })
+      expect(submissions).toHaveLength(1)
+      const lines = submissions[0]?.split('\n')
+      for (const [id, label] of [['C1', 'Match order'], ['C2', 'Validate in CI']] as const) {
+        expect(lines?.find(line => line.includes(`${id}:`))).toContain(quoted(language, label))
+        const receipt = (await ui.find({ key: `esc-${id}` }))?.text
+        expect(receipt).toContain(sides.sent)
+        expect(receipt?.split(sides.sent).at(-1)).toContain(label)
+      }
+      expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+      await ui.unmount()
+    })
+
     for (const [kind, choice] of [['file', 'require'], ['file', 'accept'], ['build', 'require'], ['build', 'accept']] as const) {
-      const buttons = REQUEST_LABELS[language]
+      const options = { require: 'Add JSON export', accept: 'Ship CSV only' }
+      const buttons = kind === 'build' ? options : REQUEST_LABELS[language]
       test(`the ${choice} decision applies to the request while C1 is open (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
         const submissions: string[] = []
         on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
-        const missing = { status: 'narrowed', notes: 'You requested JSON. Export is missing.' }
+        const missing = { status: 'narrowed', notes: 'You requested JSON. Export is missing.',
+          ...(kind === 'build' ? options : choice === 'require' ? { require: options.require } : {}) }
         const unclear = { status: 'unclear', notes: 'No new assessment.' }
         const matches = { status: 'matches', notes: 'Claude considers JSON optional.' }
         const build = kind === 'build'
@@ -566,6 +648,7 @@ for (const language of LANGUAGES) {
         expect(card?.text).toContain(missing.notes)
         expect(await ui.find({ key: 'request-require' })).toMatchObject({ props: { label: buttons.require, hotkey: '1' } })
         expect(await ui.find({ key: 'request-accept' })).toMatchObject({ props: { label: buttons.accept, hotkey: '2' } })
+        expect(card?.text.includes(sides.hint)).toBe(!build)
         if (build) expect(card?.text).toContain(matches.notes)
         expect(await ui.find({ type: 'Text', text: /No new assessment/ })).toBeUndefined()
         expect((await ui.find({ key: 'issue-C1' }))?.text).toContain(title)
@@ -588,12 +671,17 @@ for (const language of LANGUAGES) {
         expect(submissions).toHaveLength(1)
         const [message] = submissions
         expect(message?.startsWith(`agent-duet ${ID}:`)).toBe(true)
-        expect(message).toContain(buttons[choice])
+        expect(message).toContain(REQUEST_LABELS[language][choice])
+        if (build) expect(message).toContain(quoted(language, options[choice]))
+        else expect(message).not.toContain(options.require)
         expect(message).toContain(missing.notes)
         for (const omitted of [unclear.notes, 'C1', title]) expect(message).not.toContain(omitted)
         expect(await ui.find({ key: 'request-require' })).toBeUndefined()
         expect(await ui.find({ key: 'request-accept' })).toBeUndefined()
-        expect((await ui.find({ key: 'request-check' }))?.text).toContain(buttons[choice])
+        const receipt = (await ui.find({ key: 'request-check' }))?.text
+        expect(receipt).toContain(sides.sent)
+        expect(receipt).not.toContain(sides.hint)
+        expect(receipt?.split(sides.sent).at(-1)).toContain(buttons[choice])
         expect((await ui.find({ key: 'issue-C1' }))?.text).toContain(title)
         await ui.unmount()
       })

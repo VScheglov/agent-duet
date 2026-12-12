@@ -52,7 +52,10 @@ Skip style, naming and formatting unless they cause real misunderstanding. One s
 - In this first round every issue has status "open" and reply "".
 - verdict: "approve" if nothing remains that you would block on; otherwise "revise".
 - summary: 1-3 sentences, a terse ship / no-ship assessment.
-- request_check: {"status": "matches|narrowed|unclear|no-brief", "notes": "your separate check of the owner's request"} is required.
+- request_check: {"status": "matches|narrowed|unclear|no-brief", "notes": "your separate check of the owner's request", "require": "", "accept": ""} is required.
+- For each open issue, set choice to the result of your recommendation. Use "" on closed issues.
+- In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
+- Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 - checks: [{"command": "exact shell command", "outcome": "passed|failed|skipped", "note": "reason"}] is required. Include checks you wanted but did not run as skipped with a reason; explain failures in note. Use [] if none.
 - gaps: list the parts not examined, or examined only partly; [] when none.
 {{DEFAULT_LANGUAGE_RULE}}

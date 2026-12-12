@@ -35,7 +35,10 @@ Use matches when every requirement and accepted amendment is covered as far as v
 - gaps: parts of the task not examined, or examined only partly; [] when none.
 - responses: [] in this first turn.
 - questions: open questions for the architect or the owner, [] if none.
-- request_check: {"status": "matches|narrowed|unclear", "notes": "your independent check"} is required; report each narrowing with a quote and a question.
+- request_check: {"status": "matches|narrowed|unclear", "notes": "your independent check", "require": "", "accept": ""} is required. Report each narrowing with a quote and a question.
+- In later responses, set choice to the result of your position for disputed or needs-user, otherwise "".
+- In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
+- Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 {{DEFAULT_LANGUAGE_RULE}}
 - Return only JSON that matches the provided schema.
 </output_contract>

@@ -158,9 +158,12 @@ export const ru: Locale = {
   retryHint: 'Попроси Claude повторить этот раунд.',
   needsALook: 'Требует внимания',
   requestGuidance: 'Скажи Claude, принимаешь ли ты результат или что ещё нужно изменить.',
+  replyInOwnWords: 'Или ответь Claude своими словами',
   requestOptions: { require: 'Выполнить требование', accept: 'Принять как есть' },
-  requestDecisionMessage: (id: string, choice: string, check: string) =>
-    `agent-duet ${id}: моё решение по запросу — «${choice}».\n${check}\nПродолжай цикл agent-duet.`,
+  choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
+  quotedChoice: (text: string) => `«${text}»`,
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string) =>
+    `agent-duet ${id}: моё решение по запросу — «${choice}»${outcome ? ` · «${outcome}»` : ''}.\n${check}\nПродолжай цикл agent-duet.`,
   widgetDecision: (ids: string) => ids ? `Нужно твоё решение: ${ids}` : 'Посмотри результаты сверки с запросом',
   taskCounts: (running: number, queued: number, total: number) =>
     ['Задачи', running && `идут ${running}`, queued && `в очереди ${queued}`, `всего ${total}`].filter(Boolean).join(' · '),

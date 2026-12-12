@@ -46,6 +46,9 @@ Also:
 </rules_for_this_round>
 
 <output_contract>
+- For each open issue, set choice to the result of your recommendation. Use "" on closed issues.
+- In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
+- Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 - path: file relative to the repository root for code, or as listed in the subject for plan/file; "" when the issue is not about one file.
 - line: the 1-based line of the quote in that file as of this round's reviewed snapshot; 0 when unknown.
 - quote: for new or re-cited open issues, one to three lines copied verbatim from the file as of this snapshot, not from the diff's + lines unless the + is file content; "" when there is nothing to quote (something missing). When closing an issue, you may repeat its earlier citation or use "". For open issues, the runner checks new or changed citations (quote or path) against this snapshot. Closing replies and unchanged or absent citations retain the earlier check.

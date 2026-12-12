@@ -51,22 +51,24 @@ Pass it on stdin (`--engine agy` selects agy; omit it for the default): `start -
 ```bash
 node "<base>/scripts/duet.mjs" review --session <id> --issues - <<'DUET_JSON'
 {"verdict": "revise", "summary": "Parser works; the empty-input path crashes and is untested.",
- "request_check": {"status": "narrowed", "notes": "The owner asked to ‘accept empty input’; parse('') still throws."},
+ "request_check": {"status": "narrowed", "notes": "The owner asked to ‘accept empty input’; parse('') still throws.",
+                   "require": "Return [] for empty input", "accept": "Reject empty input"},
  "issues": [
   {"id": "C1", "status": "open", "severity": "high", "title": "Request: parse('') throws TypeError",
    "body": "parse.js:12 indexes the first token without a length check; node -e \"require('./parse')('')\" throws.",
    "location": "parse.js:12", "recommendation": "Return [] for empty input and add a test.",
-   "confidence": 0.9, "reply": "", "owner": false,
+   "choice": "Return [] for empty input", "confidence": 0.9, "reply": "", "owner": false,
    "path": "parse.js", "line": 12, "quote": "return tokens[0].value;"},
   {"id": "C2", "status": "resolved", "severity": "medium", "title": "Missing README section",
-   "body": "", "location": "", "recommendation": "", "confidence": 0.9, "reply": "Verified.", "owner": false,
+   "body": "", "location": "", "recommendation": "", "choice": "", "confidence": 0.9, "reply": "Verified.", "owner": false,
    "path": "README.md", "line": 0, "quote": ""}
  ]}
 DUET_JSON
 ```
 
 - `verdict`: `approve` when nothing is left that should block the merge, otherwise `revise`.
-- `request_check`: `{"status": "matches|narrowed|unclear", "notes": "…"}`. `matches` means every owner requirement and accepted amendment is delivered as far as you verified; `narrowed` means something is dropped, narrowed or contradicted (quote each gap); `unclear` means you cannot tell (say why and what would settle it). The runner refuses an `approve` with a missing or invalid check or with `narrowed`. For `narrowed`, raise an issue. An `approve` with `unclear` goes to the owner unless a ruling covers that check. The field is optional for `revise`; `no-brief` is for review kinds only.
+- `request_check`: `{"status": "matches|narrowed|unclear", "notes": "…", "require": "", "accept": ""}`. `matches` means every owner requirement and accepted amendment is delivered as far as you verified; `narrowed` means something is dropped, narrowed or contradicted (quote each gap); `unclear` means you cannot tell (say why and what would settle it). The runner refuses an `approve` with a missing or invalid check or with `narrowed`. For `narrowed`, raise an issue. An `approve` with `unclear` goes to the owner unless a ruling covers that check. The field is optional for `revise`; `no-brief` is for review kinds only.
+- For `narrowed` or `unclear`, set `require` to what meeting the request would add and `accept` to what the owner would keep. For each issue you raise or keep open, set `choice` to the result of following your recommendation. Use `""` elsewhere. Write all three labels as neutral actions in the session language, at most 40 characters each.
 - An ordinary approval needs `matches` from both the delegate's latest check and your current check. If either check reports anything else and no owner ruling covers its round, the runner enforces `ESCALATE` and shows both statuses. A request ruling in your review settles the checks through that round. Summaries, `status` and the report show the checks; the report also records the spec's path as the owner brief.
 - Ids are permanent: new issues take the next free number; never reuse one.
 - Include `path` relative to the repository root, `line` (1-based in the reviewed snapshot, or 0 when unknown), and `quote` (one to three consecutive verbatim file lines, without diff markers unless they are file content; `""` for something missing). The runner checks new or changed citations on open issues against the snapshot of the round you reviewed, including a post-approval round. Closing replies and unchanged citations retain their earlier check. Older review JSON without these fields remains accepted; see [protocol.md](protocol.md) for the marks.
@@ -75,7 +77,7 @@ DUET_JSON
 
 ## Owner rulings
 
-When a deadlock or a parked issue goes to the user, relay the decision in the next review with `"owner": true` on that issue:
+When a deadlock or a parked issue goes to the user, offer both outcomes from the summary as the options in chat. If either is missing, describe both positions and invite a text answer. Relay the decision in the next review with `"owner": true` on that issue:
 
 - the user sides with the delegate: `"status": "withdrawn", "owner": true, "reply": "Owner decision: leave it as is"`;
 - the user sides with Claude: `"status": "open", "owner": true, "reply": "Owner decision: make this change"`. The delegate sees it as final and must comply.
@@ -84,11 +86,11 @@ Write the reply in the user's language: “Owner decision”, “Решение 
 
 An owner ruling resets the issue's dispute count, and the runner gives the delegate a turn to act on it even when the stall rule would stop the loop.
 
-For an escalation about the owner's request, show both sides' `request_check` notes and the concrete question even if no issues are listed. If the owner accepts the result, the next review can carry a request ruling:
+For an escalation about the owner's request, show both sides' `request_check` notes even if no issues are listed. Offer the deciding check's `require` and `accept` outcomes. If either is missing, describe what was requested and what was delivered. If the owner accepts the result, the next review can carry a request ruling:
 
 ```json
 {"verdict": "approve", "summary": "The owner accepted this scope.",
- "request_check": {"owner": true, "status": "narrowed-accepted", "notes": "The owner accepts CSV only for this release."},
+ "request_check": {"owner": true, "status": "narrowed-accepted", "notes": "The owner accepts CSV only for this release.", "require": "", "accept": ""},
  "issues": []}
 ```
 

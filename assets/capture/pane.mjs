@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const DUET = path.join(ROOT, 'scripts', 'duet.mjs');
-const { boot, compile, lines } = await import(path.join(ROOT, 'tests', 'mod-engine.mjs'));
+const { boot, compile, lines, nodes } = await import(path.join(ROOT, 'tests', 'mod-engine.mjs'));
 
 const TEXT = {
   en: {
@@ -25,6 +25,7 @@ const TEXT = {
     steps: ['Codex reviews your diff', 'Claude fixes or disputes each issue', 'Deadlock? You decide in one click'],
     c1: ['parse_rows() crashes on an empty file', 'lines[0] raises IndexError when the upload is empty.', 'Return [] for an empty file and add a test.'],
     c2: ['dedupe() lowercases every column, not only the email', 'Names lose their case: "McDonald" is stored as "mcdonald".', 'Lowercase only the key used for matching.'],
+    choices: { codex: 'Keep names as entered', claude: 'Lowercase every column' },
     c3: ['No test covers a header that starts with a UTF-8 BOM', 'Excel exports start with a BOM, so the first column name never matches.', 'Add a BOM fixture.'],
     narration: 'The new parser handles the happy path. Next: the empty file, and what dedupe does to columns other than the email.',
     plan: ['Read the diff and the import spec', 'Run the test suite', 'Probe edge cases: empty file, BOM, mixed case', 'Write up issues with evidence'],
@@ -44,6 +45,7 @@ const TEXT = {
     steps: ['Codex ревьюит твой дифф', 'Claude исправляет или спорит', 'Тупик? Решаешь в один клик'],
     c1: ['parse_rows() падает на пустом файле', 'lines[0] бросает IndexError, если загрузили пустой файл.', 'Возвращать [] для пустого файла и добавить тест.'],
     c2: ['dedupe() переводит в нижний регистр все колонки, а не только email', 'Имена теряют регистр: «McDonald» сохраняется как «mcdonald».', 'Приводить к нижнему регистру только ключ сравнения.'],
+    choices: { codex: 'Сохранить регистр имён', claude: 'Записать всё строчными' },
     c3: ['Нет теста на заголовок с UTF-8 BOM в начале', 'Excel пишет BOM в начало файла, и имя первой колонки не совпадает.', 'Добавить фикстуру с BOM.'],
     narration: 'Новый парсер справляется с обычным файлом. Дальше проверю пустой файл и что dedupe делает с остальными колонками.',
     plan: ['Прочитать дифф и спецификацию импорта', 'Запустить тесты', 'Проверить края: пустой файл, BOM, разный регистр', 'Описать замечания с доказательствами'],
@@ -63,6 +65,7 @@ const TEXT = {
     steps: ['Codex 审查你的改动', 'Claude 逐条修复或提出异议', '僵局？由你一键裁决'],
     c1: ['parse_rows() 遇到空文件会崩溃', '上传空文件时 lines[0] 抛出 IndexError。', '空文件返回 []，并补充测试。'],
     c2: ['dedupe() 把所有列都转成小写，而不只是 email', '姓名丢失大小写：“McDonald”被存成“mcdonald”。', '只把用于匹配的键转成小写。'],
+    choices: { codex: '保留姓名原有大小写', claude: '将所有列转为小写' },
     c3: ['没有测试覆盖以 UTF-8 BOM 开头的表头', 'Excel 导出的文件以 BOM 开头，第一列的列名因此无法匹配。', '添加带 BOM 的测试数据。'],
     narration: '新的解析器能处理正常文件。接下来检查空文件，以及 dedupe 对 email 以外的列做了什么。',
     plan: ['阅读改动和导入规格', '运行测试', '检查边界情况：空文件、BOM、大小写混合', '附上证据写出问题'],
@@ -83,16 +86,16 @@ const TEXT = {
 const TEST = 'python -m pytest -q';
 function demoScript(t, hold) {
   const issue = (id, status, severity, [title, body, recommendation], location, more = {}) => ({
-    id, status, severity, title, body, recommendation, location, confidence: 0.9, reply: '',
+    id, status, severity, title, body, recommendation, location, confidence: 0.9, reply: '', choice: '',
     path: location.split(':')[0], line: Number(location.split(':')[1] ?? 0), quote: '', ...more,
   });
   const open = [
     issue('C1', 'open', 'high', t.c1, 'importer/parse_rows.py:2', { quote: '    header = lines[0].split(",")' }),
-    issue('C2', 'open', 'medium', t.c2, 'importer/dedupe.py:4', { quote: '        seen[row["email"].lower()] = {k: v.lower() for k, v in row.items()}' }),
+    issue('C2', 'open', 'medium', t.c2, 'importer/dedupe.py:4', { choice: t.choices.codex, quote: '        seen[row["email"].lower()] = {k: v.lower() for k, v in row.items()}' }),
     issue('C3', 'open', 'low', t.c3, 'tests/test_importer.py'),
   ];
   const reply = (summary, issues) => ({
-    verdict: 'revise', summary, issues, request_check: { status: 'no-brief', notes: 'No owner brief supplied.' },
+    verdict: 'revise', summary, issues, request_check: { status: 'no-brief', notes: 'No owner brief supplied.', require: '', accept: '' },
     checks: [{ command: TEST, outcome: 'passed', note: '' }], gaps: [],
   });
   return [
@@ -186,11 +189,11 @@ async function demoSession(t, tmp) {
       const reply = (changes, responses) => run(process.execPath, [DUET, 'reply', '--session', id, '--responses', '-'], JSON.stringify({ changes, responses }));
       reply(t.changes[0], [
         { id: 'C1', action: 'fixed', note: t.fixed1 },
-        { id: 'C2', action: 'disputed', note: t.dispute[0] },
+        { id: 'C2', action: 'disputed', note: t.dispute[0], choice: t.choices.claude },
         { id: 'C3', action: 'fixed', note: t.fixed3 },
       ]);
       // 3. The delegate rejected the second dispute too: the deadlock goes to the owner.
-      reply(t.changes[1], [{ id: 'C2', action: 'disputed', note: t.dispute[1] }]);
+      reply(t.changes[1], [{ id: 'C2', action: 'disputed', note: t.dispute[1], choice: t.choices.claude }]);
       keep('decision', (st) => lasting(st, [372, 220, 125]));
     },
   };
@@ -455,6 +458,7 @@ async function capture(language) {
       const band = await E.render('AbovePrompt', view);
       if (process.env.CAPTURE_DEBUG) console.log([...lines(pane), '', ...lines(band)].join('\n'));
       shots.push({ pane: layout(pane, BODY_WIDTH), band: layout(band, BODY_WIDTH) });
+      return pane;
     };
     try {
       await shoot(session.frames[0]);        // while the runner and its delegate are alive
@@ -463,7 +467,11 @@ async function capture(language) {
     }
     await session.rest();
     await shoot(session.frames[1]);
-    await shoot(session.frames[2]);
+    const decision = nodes(await shoot(session.frames[2]));
+    for (const [side, choice] of Object.entries(t.choices)) {
+      const button = decision.find((n) => n.type === 'Button' && n.props.key === `pick-${side}-C2`);
+      if (!button || !lines(button)[0].includes(choice)) throw new Error(`${t.file}: missing decision button for "${choice}"`);
+    }
     fs.writeFileSync(path.join(ROOT, 'assets', t.file), svg(t, shots));
     // CAPTURE_STILLS=<folder>: one motionless file per moment, for checking the drawing by eye.
     if (process.env.CAPTURE_STILLS) {

@@ -1383,10 +1383,23 @@ function validRequestCheck(value, allowNoBrief = true) {
     && typeof value.notes === 'string';
 }
 
+function choiceText(value) {
+  const text = typeof value === 'string' ? oneLine(value) : '';
+  return [...text].length <= 60 ? text : '';
+}
+
+const answerChoice = (r) => ['disputed', 'needs-user'].includes(r.action) ? choiceText(r.choice) : '';
+const sameChoice = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
+
 function normalizeRequestCheck(value, allowNoBrief = true) {
-  return validRequestCheck(value, allowNoBrief)
-    ? { status: value.status, notes: value.notes.trim() }
-    : { status: 'unclear', notes: '(not reported)' };
+  if (!validRequestCheck(value, allowNoBrief)) return { status: 'unclear', notes: '(not reported)' };
+  const check = { status: value.status, notes: value.notes.trim() };
+  // Keep old checks and the reply templates printed for them byte-for-byte intact.
+  if (!Object.hasOwn(value, 'require') && !Object.hasOwn(value, 'accept')) return check;
+  const require = choiceText(value.require);
+  const accept = choiceText(value.accept);
+  const pair = ['narrowed', 'unclear'].includes(check.status) && require && accept && !sameChoice(require, accept);
+  return { ...check, require: pair ? require : '', accept: pair ? accept : '' };
 }
 
 function validOwnerRequestCheck(value) {
@@ -1422,6 +1435,7 @@ function normalizeReply(raw) {
       body: String(it.body || '').trim(),
       location: String(it.location || '').trim(),
       recommendation: String(it.recommendation || '').trim(),
+      choice: it.status === 'open' ? choiceText(it.choice) : '',
       confidence: Number.isFinite(it.confidence) ? it.confidence : null,
       reply: String(it.reply || '').trim(),
       owner: it.owner === true, // build mode: the reviewer relays the owner's final ruling
@@ -1447,6 +1461,37 @@ function recordRequestRuling(st, { status, notes }) {
   if (last) last.request_ruling = st.requestRuling;
 }
 
+function recordPosition(issue, entry, choice) {
+  if (choice) entry.choice = choice;
+  issue.history.push(entry);
+  if (issue.status !== 'open') {
+    delete issue.choices;
+    return;
+  }
+  if (!choice) return;
+  // Recover the other side even if the previous pair was identical. Never
+  // carry an option across a closure when the reviewer reopens an issue.
+  const choices = { [entry.by]: { text: choice, round: entry.round } };
+  for (let n = issue.history.length - 2; n >= 0; n--) {
+    const h = issue.history[n];
+    if (h.status && h.status !== 'open') break;
+    if (h.by === entry.by || !h.choice) continue;
+    if (sameChoice(choice, h.choice)) {
+      delete issue.choices;
+      return;
+    }
+    choices[h.by] = { text: h.choice, round: h.round };
+    break;
+  }
+  issue.choices = choices;
+}
+
+function recordAnswer(issue, { action, note, choice }, round, by) {
+  issue.author = { action, note, round };
+  issue.parked = action === 'needs-user';
+  recordPosition(issue, { round, by, action, note }, choice);
+}
+
 function applyResponses(st, payload) {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.responses)) {
     throw new UsageError('responses must look like {"changes": "...", "responses": [{"id", "action", "note"}]}');
@@ -1467,6 +1512,7 @@ function applyResponses(st, payload) {
     seen.add(id);
     r.id = id;
     r.note = String(r.note).trim();
+    if (Object.hasOwn(r, 'choice')) r.choice = answerChoice(r);
   }
   const missing = Object.values(st.issues)
     .filter((i) => i.status === 'open' && !i.parked && !seen.has(i.id))
@@ -1476,10 +1522,7 @@ function applyResponses(st, payload) {
     recordRequestRuling(st, { notes: payload.request_ruling });
   }
   for (const r of payload.responses) {
-    const issue = st.issues[r.id];
-    issue.author = { action: r.action, note: r.note, round: st.round };
-    issue.parked = r.action === 'needs-user';
-    issue.history.push({ round: st.round, by: authorOf(st), action: r.action, note: r.note });
+    recordAnswer(st.issues[r.id], r, st.round, authorOf(st));
   }
 }
 
@@ -1515,10 +1558,11 @@ function mergeReply(st, reply, round) {
         line: it.line,
         quote: it.quote,
         quoteCheck: it.quoteCheck,
-        // The first entry keeps the wording the issue was raised with: a later reply may restate it.
-        history: [{ round, by: reviewerOf(st), status: 'open', reply: it.reply, ...(owner ? { owner: true } : {}), quoteCheck: it.quoteCheck,
-          body: it.body, recommendation: it.recommendation }],
+        history: [],
       };
+      // The first entry keeps the wording the issue was raised with: a later reply may restate it.
+      recordPosition(st.issues[it.id], { round, by: reviewerOf(st), status: 'open', reply: it.reply, ...(owner ? { owner: true } : {}),
+        quoteCheck: it.quoteCheck, body: it.body, recommendation: it.recommendation }, it.choice);
       added.push(it.id);
       continue;
     }
@@ -1571,14 +1615,15 @@ function mergeReply(st, reply, round) {
       ...(recitesQuote(it, issue) ? { path: it.path, line: it.line, quote: it.quote } : {}),
       quoteCheck: it.quoteCheck,
     });
-    issue.history.push({ round, by: reviewerOf(st), status, reply: it.reply, ...(owner ? { owner: true } : {}), quoteCheck: it.quoteCheck, ...restated });
+    recordPosition(issue, { round, by: reviewerOf(st), status, reply: it.reply, ...(owner ? { owner: true } : {}),
+      quoteCheck: it.quoteCheck, ...restated }, status === 'open' ? it.choice : '');
   }
   for (const issue of Object.values(st.issues)) {
     if (seen.has(issue.id) || issue.status !== 'open' || issue.openedRound >= round) continue;
     if (issue.author?.action === 'owner-decided') {
       Object.assign(issue, { status: 'withdrawn', closedRound: round, parked: false });
       closed.push(issue.id);
-      issue.history.push({ round, by: 'duet', status: 'withdrawn', note: 'owner decision is final' });
+      recordPosition(issue, { round, by: 'duet', status: 'withdrawn', note: 'owner decision is final' });
     } else if (!issue.parked) {
       issue.history.push({ round, by: 'duet', note: 'the reviewer did not mention this issue; kept open' });
     }
@@ -1941,7 +1986,7 @@ async function recordOwnerDecisions(st, payload) {
   for (const r of payload.responses) {
     const issue = st.issues[r.id];
     Object.assign(issue, { status: 'withdrawn', closedRound: st.round, parked: false });
-    issue.history.push({ round: st.round, by: 'duet', status: 'withdrawn', note: `owner decision recorded at the round limit, without another ${engineName(st)} round` });
+    recordPosition(issue, { round: st.round, by: 'duet', status: 'withdrawn', note: `owner decision recorded at the round limit, without another ${engineName(st)} round` });
   }
   await settle(st, { verdict: st.rounds.at(-1).verdict }, true);
 }
@@ -2089,7 +2134,7 @@ function normalizeAuthorReply(raw) {
     const id = `C${Number(m[1])}`;
     if (responses.has(id)) throw new Error(`issue ${id} is answered more than once`);
     if (!['fixed', 'disputed', 'needs-user'].includes(r.action)) throw new Error(`bad action for ${id}: ${r.action}`);
-    responses.set(id, { id, action: r.action, note: String(r.note || '').trim() });
+    responses.set(id, { id, action: r.action, note: String(r.note || '').trim(), choice: answerChoice(r) });
   }
   return {
     summary: String(raw.summary || '').trim() || '(no summary)',
@@ -2112,9 +2157,7 @@ function applyAuthorReply(st, reply, round, activeIssues) {
       }
       continue;
     }
-    issue.author = { action: r.action, note: r.note, round };
-    issue.parked = r.action === 'needs-user';
-    issue.history.push({ round, by: 'codex', action: r.action, note: r.note });
+    recordAnswer(issue, r, round, authorOf(st));
     unanswered.delete(r.id);
   }
   for (const issue of unanswered.values()) {
@@ -2259,6 +2302,7 @@ function renderBuildSummary(st, approvalCheck = null) {
     const diffArgs = ['diff', '--no-color', '--no-ext-diff', '-M'];
     const stat = git([...diffArgs, '--stat=200', base, last.snapshot.tree], { cwd: worktree }).stdout.trim();
     const diff = git([...diffArgs, prev, last.snapshot.tree], { cwd: worktree }).stdout;
+    const labels = lastCodexRound(st)?.author?.request_check?.require !== undefined;
     L.push(
       '',
       `### Branch vs base (git diff ${base.slice(0, 10)} ${last.snapshot.tree.slice(0, 10)})`,
@@ -2275,8 +2319,9 @@ function renderBuildSummary(st, approvalCheck = null) {
       '```bash',
       `node "${SELF}" review --session ${st.id} --issues - <<'DUET_JSON'`,
       '{"verdict": "approve|revise", "summary": "<one or two sentences>",',
-      ' "request_check": {"status": "matches|narrowed|unclear", "notes": "<your independent check>"}, "issues": [',
+      ` "request_check": {"status": "matches|narrowed|unclear", "notes": "<your independent check>"${labels ? ', "require": "", "accept": ""' : ''}}, "issues": [`,
       '  {"id": "C1", "status": "open|resolved|withdrawn", "severity": "critical|high|medium|low", "title": "…", "body": "…", '
+        + (labels ? '"choice": "", ' : '')
         + '"location": "path:line", "recommendation": "…", "confidence": 0.8, "reply": "", "owner": false, "path": "path", "line": 0, "quote": "…"}',
       ']}',
       'DUET_JSON',
@@ -2308,10 +2353,7 @@ function renderBuildSummary(st, approvalCheck = null) {
   }
   if (d?.action === 'escalate' && !requestDecision) {
     L.push('', "### Needs the owner's decision");
-    for (const id of d.issues) {
-      const i = st.issues[id];
-      if (i) L.push(`- **${i.id}** [${i.severity}] ${i.title}`, `  ${engineName(st)}: ${indent(i.author?.note || '(no answer)')}`, `  Claude: ${indent(i.codexReply || i.recommendation || i.body)}`);
-    }
+    for (const id of d.issues) if (st.issues[id]) L.push(...renderPositions(st.issues[id], st));
   }
   if (d?.action === 'done') {
     L.push('', `Base: ${base}`, `Approved tree: ${st.approval?.tree ?? 'none'}`);
@@ -2807,10 +2849,16 @@ function renderIssue(issue, round, st) {
 }
 
 function renderPositions(issue, st) {
+  const build = st.kind === 'build';
+  const delegate = build ? issue.author?.note || '(no answer)' : issue.codexReply || issue.body;
+  const claude = build ? issue.codexReply || issue.recommendation || issue.body : issue.author?.note || '(no answer yet)';
+  const choices = issue.choices;
   return [
-    `- **${issue.id}** [${issue.severity}] ${issue.title}${issue.location ? ` — ${issue.location}` : ''}`,
-    `  ${engineName(st)}: ${indent(issue.codexReply || issue.body)}`,
-    `  Claude: ${indent(issue.author?.note || '(no answer yet)')}`,
+    `- **${issue.id}** [${issue.severity}] ${issue.title}${!build && issue.location ? ` — ${issue.location}` : ''}`,
+    `  ${engineName(st)}: ${indent(delegate)}`,
+    ...(choices?.codex ? [`    Choice: ${choices.codex.text}`] : []),
+    `  Claude: ${indent(claude)}`,
+    ...(choices?.claude ? [`    Choice: ${choices.claude.text}`] : []),
   ];
 }
 
@@ -2845,14 +2893,19 @@ function requestQuestionLines(st, report = false) {
   const engine = engineName(st);
   const source = delegate ? ` (${report ? '' : engine + ', '}round ${delegate.n})` : '';
   const checks = [`${report ? engine : "Owner's request"}: ${requestCheckText(check)}${source}`];
+  let deciding = check;
   if (build) {
     const label = report ? 'Claude' : "Owner's request (Claude)";
-    const review = `${label}: ${requestCheckText(normalizeBuildReviewCheck(reviewer.request_check))} (round ${reviewer.n})`;
-    if (st.decision.requestCheckSource === 'reviewer') checks.unshift(review);
-    else checks.push(review);
+    const reviewerCheck = normalizeBuildReviewCheck(reviewer.request_check);
+    const review = `${label}: ${requestCheckText(reviewerCheck)} (round ${reviewer.n})`;
+    if (st.decision.requestCheckSource === 'reviewer') {
+      deciding = reviewerCheck;
+      checks.unshift(review);
+    } else checks.push(review);
   }
   const lines = ['### Owner decision on the request', ...checks,
     'Ask the owner first whether to require the full original request or accept the result as it stands.'];
+  if (deciding.require && deciding.accept) lines.push(`  Require: ${deciding.require}`, `  Accept: ${deciding.accept}`);
   if (st.requestRuling) lines.push(requestRulingLine(st));
   return lines;
 }
@@ -2913,13 +2966,14 @@ function renderSummary(st) {
   }
   if (d.askForSpecifics) return L.join('\n');
   if (d.action === 'continue') {
+    const labels = last.request_check?.require !== undefined || open.some((i) => i.choices);
     L.push(
       '',
       'Next: fix or dispute every open issue (see references/protocol.md), then run:',
       '```bash',
       `node "${SELF}" reply --session ${st.id} --responses - <<'DUET_JSON'`,
       '{"changes": "<what changed since the last round>", "responses": [',
-      '  {"id": "C1", "action": "fixed|disputed|needs-user|owner-decided", "note": "<evidence>"}',
+      `  {"id": "C1", "action": "fixed|disputed|needs-user|owner-decided", "note": "<evidence>"${labels ? ', "choice": ""' : ''}}`,
       ']}',
       'DUET_JSON',
       '```',
