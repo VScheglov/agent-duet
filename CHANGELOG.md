@@ -2,6 +2,22 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.17.0 (2026-12-12)
+
+The decision buttons say what each choice does.
+
+### Added
+
+- **Outcomes on the decision buttons.** Each side of a dispute now names, in a few words, what you get by taking its side. The `/duet` pane puts those words on the two buttons, with the side's name: “Codex · Keep names as entered”, “Claude · Lowercase every column”. Before, the buttons read “Codex is right” and “Claude is right”. The request card does the same when the deciding check names its two outcomes, such as “Add the JSON export” and “Ship with CSV only”.
+- The message the pane sends to Claude, and the receipt shown afterwards, name the outcome you picked. In chat, Claude offers the same two outcomes as the options.
+
+### Changed
+
+- When a side gave no outcome, the buttons stay as they were, and a line under them invites you to answer Claude in your own words.
+- Review and build replies carry new fields: `choice` on issues and answers, `require` and `accept` in `request_check`. Replies and sessions without them work as before.
+- The outcomes are written by the models. The prompts ask for a neutral action of at most 40 characters, and both positions stay above the buttons.
+- The decision frame of the README image shows the new buttons.
+
 ## 0.16.2 (2026-12-12)
 
 Three more fixes from the review of 0.16.0, and a correction to the language rule of 0.16.0.
