@@ -2,6 +2,22 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.16.1 (2026-12-12)
+
+Four fixes from an independent review of 0.16.0, and one for the session history.
+
+### Fixed
+
+- **`finish` keeps a staged version.** `finish` and `finish --unreviewed` refuse when a path's staged content differs from the working file. They name the paths and leave the branch, the index and the worktree as they were. Before, `finish` staged everything again and the staged version was lost.
+- **Options are checked.** Every command accepts only its own options. A misspelt option, or one that belongs to another command, ends the call before a session is locked or an engine is started. `--sandbox` on `reply`, `review` or `retry` used to be accepted and ignored; now the refusal names the mode the session runs in. Round summaries and `status` show the sandbox mode.
+- **A question left for you stays yours.** In a build, the implementer's answer to an issue parked for the owner no longer releases it. Only your decision does.
+- **The pane asks the question that stopped the loop.** When a narrowed request stops a session while unrelated issues are open, the pane shows the request check of the round that decided it, with two buttons: require the request, or accept the result as it is. Before, it showed the side-picking card of an unrelated issue. The band, the footer, the widget and the notification name the request too.
+- **An issue keeps the wording it was raised with.** A later reply of the reviewer used to replace an issue's text, and the first wording was lost. The session history now keeps each wording, and the report shows the first one when it differs.
+
+### Changed
+
+- `list` refuses `--session`, which it never read.
+
 ## 0.16.0 (2026-12-03)
 
 The delegate now writes in your interface language, and the pane's settings say what they do.
