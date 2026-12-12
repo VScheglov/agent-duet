@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { claimSessionDir } from '../scripts/config.mjs';
 import { confirmVerification } from '../scripts/verification.mjs';
 import { checkQuotes } from '../scripts/quotes.mjs';
 import { matchingTests, normalizationTests } from './verification.mjs';
@@ -3010,6 +3011,29 @@ if (process.platform !== 'win32') {
     fs.chmodSync(dir, 0o700);
   });
 }
+
+await test('a session id that is already taken is drawn again and the taken directory is left alone', () => {
+  const root = path.join(tmp, 'session-ids');
+  fs.mkdirSync(root);
+  const stamp = '20261212173511';
+  const first = claimSessionDir(root, stamp, () => '1fe5');
+  assert.equal(first.id, '20261212-173511-1fe5');
+  fs.writeFileSync(path.join(first.dir, 'state.json'), '{}');
+  const draws = ['1fe5', '1fe5', '0a3c'];
+  const second = claimSessionDir(root, stamp, () => draws.shift());
+  assert.equal(second.id, '20261212-173511-0a3c');
+  assert.equal(second.dir, path.join(root, second.id));
+  assert.equal(draws.length, 0);
+  assert.deepEqual(fs.readdirSync(root).sort(), [second.id, first.id]);
+  assert.equal(fs.readFileSync(path.join(first.dir, 'state.json'), 'utf8'), '{}');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(second.dir).mode & 0o777, 0o700);
+  // When every draw is taken the start is refused by name and nothing is created.
+  assert.throws(() => claimSessionDir(root, stamp, () => '1fe5'), /no free session id for 20261212173511/);
+  assert.equal(fs.readdirSync(root).length, 2);
+  // Any other failure is not mistaken for a taken name.
+  assert.throws(() => claimSessionDir(path.join(root, 'missing'), stamp), { code: 'ENOENT' });
+  assert.match(claimSessionDir(root, stamp).id, /^20261212-173511-[0-9a-f]{4}$/);
+});
 
 for (const [command, change] of [['review', 'switch'], ['retry', 'switch'], ['review', 'moved tip']]) {
   await test(`integrity/build ${command} refuses a ${change} before recording or launching the turn`, () => {

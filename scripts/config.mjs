@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -83,4 +84,21 @@ export function stateRoot({ readOnly = false } = {}) {
   // Old processes, saved paths and Git's worktree metadata still name the old directory.
   if (linkLegacy(current, legacy)) fs.rmSync(marker, { force: true });
   return current;
+}
+
+// A session id is the start second plus four random hex digits, so two sessions started
+// within one second can draw the same one. Creating the directory is the claim: a taken
+// name gets another draw, and no session ever shares or replaces another's directory.
+export function claimSessionDir(root, stamp, draw = () => crypto.randomBytes(2).toString('hex')) {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const id = `${stamp.slice(0, 8)}-${stamp.slice(8)}-${draw()}`;
+    const dir = path.join(root, id);
+    try {
+      fs.mkdirSync(dir, { mode: 0o700 });
+      return { id, dir };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  throw new Error(`no free session id for ${stamp} in ${root}; start again`);
 }

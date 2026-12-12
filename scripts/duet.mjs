@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { confirmVerification, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
 import { checkQuotes, quoteCheckLine, recitesQuote } from './quotes.mjs';
-import { duetEnv, stateRoot } from './config.mjs';
+import { claimSessionDir, duetEnv, stateRoot } from './config.mjs';
 import { AGY_BIN, AGY_READ_ONLY, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -3169,10 +3169,8 @@ async function cmdStart(o) {
   const timeoutMin = toCount(o['timeout-min'] ?? duetEnv('TIMEOUT_MIN') ?? 0, 'timeout-min');
   const choice = codexChoice(o, { model: duetEnv('MODEL'), effort: duetEnv('EFFORT') }, engine);
   const ts = now().replace(/\D/g, '').slice(0, 14);
-  const id = `${ts.slice(0, 8)}-${ts.slice(8)}-${crypto.randomBytes(2).toString('hex')}`;
-  const dir = sessionDir(id);
   fs.mkdirSync(STATE_HOME, { recursive: true });
-  fs.mkdirSync(dir, { mode: 0o700 });
+  const { id, dir } = claimSessionDir(STATE_HOME, ts);
   const st = {
     version: 1,
     engine,
