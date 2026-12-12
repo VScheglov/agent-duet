@@ -387,6 +387,22 @@ async function publishLanguage($: EngineInterface, code: string) {
   if (mySessionId && /^[a-zA-Z0-9_-]{1,128}$/.test(mySessionId)) await write(`${root}/.pane-languages`, mySessionId)
 }
 
+// The engine keeps one pane per id, and opening an id it already holds only retitles it: a pane the
+// surface keeps out of sight (a hidden side area, a tab behind another) would stay there. When the
+// person asks for the pane, one that is held open is closed first and opened anew.
+async function showPane($: EngineInterface) {
+  // An engine without panes() gets the plain open.
+  const held = await Promise.resolve().then(() => $.ui.panes()).catch(() => [])
+  if (held.some((pane) => pane.id === PANE)) await $.ui.close({ id: PANE }).catch(() => {})
+  return $.ui.open({ id: PANE, title: TITLE })
+}
+
+// A press has no reply to carry the answer: say why the pane is not on screen.
+async function pressPane($: EngineInterface) {
+  const opened = await showPane($)
+  if (opened?.isPlaced === false) $.ui.toast(locale.paneWaiting(opened.reason))
+}
+
 // A short name for a task in lists and toasts: a build's branch, a review's repository or files.
 function labelOf(st: any) {
   if (st.kind === 'build') return String(st.subject?.branch ?? st.id).replace(/^(?:agent-duet|codex-duet)\//, '')
@@ -1846,8 +1862,8 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'duet' }, async ($, e) => {
     const [what = '', value = ''] = e.args.trim().split(/\s+/)
     if (!what) {
-      await $.ui.open({ id: PANE, title: TITLE })
-      return { text: locale.paneOpened }
+      const opened = await showPane($)
+      return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
     if (what === 'stop') return { text: await stopRound($) }
     if (what === 'sound' && value === 'test') {
@@ -1962,7 +1978,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Box gap={1}>
           <Text color={color}>{isRequestDecision(view) && view.requestChecks?.[0]?.options ? clipLabel(line, width) : clip(line, width)}</Text>
-          <Button key="open-pane" label={locale.paneButton} plain onPress={() => { void $.ui.open({ id: PANE, title: TITLE }) }} />
+          <Button key="open-pane" label={locale.paneButton} plain onPress={() => pressPane($)} />
         </Box>
         {below}
       </Box>
@@ -1983,7 +1999,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="row" alignItems="center" gap={1}>
         {isPressable
-          ? <Button key="duet-footer" label={label} plain dimColor onPress={() => { void $.ui.open({ id: PANE, title: TITLE }) }} />
+          ? <Button key="duet-footer" label={label} plain dimColor onPress={() => pressPane($)} />
           : <Text dimColor>{label}</Text>}
         {below}
       </Box>

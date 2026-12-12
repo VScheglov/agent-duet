@@ -120,6 +120,7 @@ export const ru: Locale = {
   noteNext: (runner: string, id: string) => `Состояние и следующий шаг: node "${runner}" status --session ${id} (порядок работы описан в скилле agent-duet).`,
   commandDescription: 'Открыть панель ревью, остановить раунд или настроить строку над вводом, уведомления и звук.',
   paneOpened: 'Панель agent-duet открыта.',
+  paneWaiting: (reason: string) => `Панель agent-duet открыта, но не показана: ${reason}`,
   soundPreview: 'Звуки agent-duet по очереди: эскалация → конец ревью → сбой.',
   commandSetting: (name: string, enabled: boolean) => `agent-duet ${name}: ${enabled ? 'вкл' : 'выкл'}`,
   commandUsage: [

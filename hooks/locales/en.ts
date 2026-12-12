@@ -115,6 +115,7 @@ export const en = {
   noteNext: (runner: string, id: string) => `State and next step: node "${runner}" status --session ${id} (the workflow is described in the agent-duet skill).`,
   commandDescription: 'Open the review pane, stop a round, or change the line above the prompt, notifications, and sound.',
   paneOpened: 'The agent-duet pane is open.',
+  paneWaiting: (reason: string) => `The agent-duet pane is open but not on screen: ${reason}`,
   soundPreview: 'agent-duet sounds in order: escalation → review complete → failure.',
   commandSetting: (name: string, enabled: boolean) => `agent-duet ${name}: ${enabled ? 'on' : 'off'}`,
   commandUsage: [

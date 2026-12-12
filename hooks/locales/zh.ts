@@ -114,6 +114,7 @@ export const zh: Locale = {
   noteNext: (runner: string, id: string) => `查看状态和下一步：node "${runner}" status --session ${id}（工作流程见 agent-duet 技能）。`,
   commandDescription: '打开审查面板，停止当前轮次，或设置输入框上方状态行、通知和声音。',
   paneOpened: 'agent-duet 面板已打开。',
+  paneWaiting: (reason: string) => `agent-duet 面板已打开，但未显示：${reason}`,
   soundPreview: 'agent-duet 声音依次为：需要决定 → 审查完成 → 失败。',
   commandSetting: (name: string, enabled: boolean) => `agent-duet ${name}：${enabled ? '开启' : '关闭'}`,
   commandUsage: [

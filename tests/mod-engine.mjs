@@ -80,7 +80,7 @@ function entry(dir, d) {
 }
 
 // root: where the plugin is installed, as $.plugin.root tells the module; the test's checkout by default
-export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
+export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
   // Preference migration reads plugin-scoped JSON too; never consult the owner's store in a test.
   env = { CLAUDE_CONFIG_DIR: path.join(path.dirname(file), 'claude-config'), ...env };
   // a fresh module instance per boot, so its module-level state starts empty, as after a reload
@@ -96,7 +96,10 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
   const stored = store;
   const timers = [];
   // sounds: an afplay'd file by its name, an engine-played clip by its asset path
-  const seen = { toasts: [], sounds: [], statuses: [], opened: [], suggested: [], submitted: [], procs: [], reads: [] };
+  const seen = { toasts: [], sounds: [], statuses: [], opened: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [] };
+  // The engine's record of open panes: one per id, and opening an id it holds only retitles it.
+  const held = new Set();
+  let openResult = { isPlaced: true };
   // files the test decides exist or not, whatever the disk says (the Claude app's sounds)
   const fakeFiles = new Map();
   // resolve hands out callable constructors. An old host can lack Progress or throw at construction.
@@ -218,7 +221,18 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       resolve: () => elements,
       toast: (text) => void seen.toasts.push(text),
       status: (text) => void seen.statuses.push(text),
-      open: async (pane) => void seen.opened.push(pane.id),
+      open: async (pane) => {
+        seen.opened.push(pane.id);
+        seen.paneCalls.push(held.has(pane.id) ? 'retitle' : 'open');
+        held.add(pane.id);
+        return openResult;
+      },
+      close: async (pane) => {
+        seen.closed.push(pane.id);
+        seen.paneCalls.push('close');
+        held.delete(pane.id);
+      },
+      ...(hasPanes ? { panes: async () => [...held].map((id) => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })) } : {}),
     },
   };
 
@@ -254,6 +268,10 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     setCwd: (dir) => { sessionCwd = dir; },
     setFile: (file, isThere) => { fakeFiles.set(file, isThere); },
     setAfplayExit: (code) => { afplayExit = code; },
+    // what the next $.ui.open resolves to: a pane that waits undrawn answers { isPlaced: false, reason }
+    setOpenResult: (result) => { openResult = result; },
+    // the person closes the pane by hand
+    dropPane: (id) => { held.delete(id); },
     // one period of every live timer, awaited, then whatever it set off without waiting (a sound)
     tick: async () => {
       for (const t of [...timers]) if (t.isOn) await t.fn();

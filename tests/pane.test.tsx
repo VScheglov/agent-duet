@@ -112,8 +112,8 @@ const NOW = Date.parse('2026-10-18T17:30:00Z')
 const SURFACES = ['terminal', 'desktop', 'mobile'] as const
 
 async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], files: Record<string, string>,
-  { stored = {}, bodyColumns = 44, placement = 'dock', toasts }: {
-    stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'; toasts?: string[]
+  { stored = {}, bodyColumns = 44, placement = 'dock', toasts, paneCalls }: {
+    stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'; toasts?: string[]; paneCalls?: string[]
   } = {}) {
   mock.env(on, { AGENT_DUET_HOME: STATE_ROOT, HOME: '/nonexistent' })
   mock.store(on, stored)
@@ -134,7 +134,21 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   })
   on('fs.write', () => ({ value: undefined }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', () => {
+    paneCalls?.push('open')
+    return { value: { isPlaced: true as const } }
+  })
+  // With paneCalls the engine already holds the pane open, as after the round's own open.
+  if (paneCalls) {
+    on('ui.panes', () => {
+      paneCalls.push('panes')
+      return { value: [{ id: 'agent-duet', title: 'Agent Duet', isShown: true, isFocused: false, isPlaced: true }] }
+    })
+    on('ui.close', () => {
+      paneCalls.push('close')
+      return { value: undefined }
+    })
+  }
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', ($, e) => {
     toasts?.push(e.text)
@@ -156,6 +170,27 @@ function mountPane($: Engine, surface: typeof SURFACES[number], bodyColumns: num
 }
 
 const LANGUAGES = ['ru', 'en', 'zh'] as const
+
+for (const surface of SURFACES) {
+  test(`the Pane button on ${surface} closes and reopens a pane the engine already holds`, { options: { language: 'en' } }, async ($, on) => {
+    const paneCalls: string[] = []
+    const state = { ...JSON.parse(STATE), owner: 'claude-me' }
+    const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { paneCalls })
+    await ui.unmount()
+    const band = await $.ui.mount({
+      plugin: 'agent-duet', surface, component: 'AbovePrompt',
+      props: { bodyColumns: 44, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 2,
+        scroll: { offset: 0, bodyRows: 2 }, view: {} },
+      viewport: { columns: 44, rows: 60, isFullscreen: true },
+    })
+    paneCalls.length = 0
+    await band.press({ key: 'open-pane' })
+    // An open id is only retitled, so the pane is closed first. An engine that never asks
+    // for the panes has no panes(): there the plain open stays.
+    expect(paneCalls).toEqual(paneCalls.includes('panes') ? ['panes', 'close', 'open'] : ['open'])
+    await band.unmount()
+  })
+}
 for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убрать', 'Скрыть'], ['zh', '移除', '隐藏']] as const) {
   test(`a failed task with no live runner shows ${label}`, { options: { language } }, async ($, on) => {
     const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'codex-failed', pending: { round: 2, error: 'Stopped' } }

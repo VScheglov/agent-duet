@@ -338,6 +338,41 @@ await test("round 1 ends: toast and suggestion, no sound; band and footer show C
   assert.equal((await E.render('SessionMode')).children.at(-1), BELOW);
 });
 
+await test('the Pane button, the footer button and /duet show a pane the engine already holds open', async () => {
+  const calls = () => E.paneCalls.splice(0);
+  E.dropPane('agent-duet'); // the person closed it by hand
+  calls();
+  await E.press(await E.render('AbovePrompt'), 'open-pane');
+  assert.deepEqual(calls(), ['open'], 'a closed pane is simply opened');
+  // Held open but out of sight: another open would only retitle it, so it is closed and opened anew.
+  await E.press(await E.render('AbovePrompt'), 'open-pane');
+  assert.deepEqual(calls(), ['close', 'open']);
+  await E.press(await E.render('SessionMode'), 'duet-footer');
+  assert.deepEqual(calls(), ['close', 'open']);
+  assert.equal((await E.command('duet')).text, 'Панель agent-duet открыта.');
+  assert.deepEqual(calls(), ['close', 'open']);
+  assert.ok(E.closed.length && E.closed.every((id) => id === 'agent-duet'));
+  // A pane that waits undrawn says why: a toast after a press, the reply of the command.
+  const toasts = E.toasts.length;
+  E.setOpenResult({ isPlaced: false, reason: 'needs 144 columns, has 100' });
+  await E.press(await E.render('AbovePrompt'), 'open-pane');
+  assert.equal(E.toasts.length, toasts + 1);
+  assert.equal(E.toasts.at(-1), 'Панель agent-duet открыта, но не показана: needs 144 columns, has 100');
+  assert.equal((await E.command('duet')).text, 'Панель agent-duet открыта, но не показана: needs 144 columns, has 100');
+  assert.equal(E.toasts.length, toasts + 1, 'the command answers in its reply, without a toast');
+  E.setOpenResult({ isPlaced: true });
+
+  // An engine without $.ui.panes() keeps the plain open.
+  const old = await boot(compiled, {
+    options: { language: 'ru' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, root: installed, hasPanes: false,
+  });
+  old.paneCalls.splice(0);
+  await old.press(await old.render('AbovePrompt'), 'open-pane');
+  await old.press(await old.render('AbovePrompt'), 'open-pane');
+  assert.deepEqual(old.paneCalls, ['open', 'retitle']);
+  assert.deepEqual(old.closed, []);
+});
+
 await test('commit guard: no commit, push or stash in the reviewed repository; everything else passes', async () => {
   assert.match((await E.bash('git commit -m x')).deny ?? '', /идёт ревью/);
   assert.match((await E.bash('cd sub && git push')).deny ?? '', /идёт ревью/);
