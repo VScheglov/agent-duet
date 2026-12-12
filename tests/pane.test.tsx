@@ -396,6 +396,12 @@ for (const language of LANGUAGES) {
 const ESCALATED = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'escalated',
   decision: { action: 'escalate', reason: 'Two rounds without agreement', issues: ['C2'] } }
 
+const REQUEST_LABELS = {
+  en: { require: 'Require the request', accept: 'Accept as is' },
+  ru: { require: 'Выполнить требование', accept: 'Принять как есть' },
+  zh: { require: '落实需求', accept: '接受现状' },
+}
+
 test('a refused batch remains picked and can be sent again', { options: { language: 'en' } }, async ($, on) => {
   const attempts: string[] = []
   on('prompt.submit', ($, e) => {
@@ -418,6 +424,28 @@ test('a refused batch remains picked and can be sent again', { options: { langua
   expect(await ui.find({ type: 'Text', text: 'Sent to Claude: Codex is right' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Sent to Claude: Claude is right' })).toBeDefined()
   expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Отклонённое сообщение о запросе можно отправить ещё раз', { options: { language: 'ru' } }, async ($, on) => {
+  const attempts: string[] = []
+  on('prompt.submit', ($, event) => {
+    attempts.push(event.text)
+    return attempts.length === 1 ? { drop: 'Отказ при первой попытке' } : { text: event.text }
+  })
+  const state = { ...ESCALATED, round: 1, issues: {},
+    decision: { action: 'escalate', cause: 'request-check', issues: [], requestCheckRounds: { reviewer: 1 } },
+    rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'Экспорт отсутствует.' } }],
+  }
+  const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
+  await ui.press({ key: 'request-accept' })
+  expect((await ui.find({ key: 'request-check' }))?.text).not.toContain('Отправлено Claude')
+  expect(await ui.find({ key: 'request-require' })).toBeDefined()
+  await ui.press({ key: 'request-accept' })
+  expect(attempts).toHaveLength(2)
+  expect(attempts[1]).toBe(attempts[0])
+  expect((await ui.find({ key: 'request-check' }))?.text).toContain('Отправлено Claude')
+  expect(await ui.find({ key: 'request-accept' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -447,6 +475,66 @@ for (const language of LANGUAGES) {
       })
     }
 
+    for (const [kind, choice] of [['file', 'require'], ['file', 'accept'], ['build', 'require'], ['build', 'accept']] as const) {
+      const buttons = REQUEST_LABELS[language]
+      test(`Решение «${buttons[choice]}» касается запроса при открытом C1 (${kind}, ${surface}, ${language})`, { options: { language } }, async ($, on) => {
+        const submissions: string[] = []
+        on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+        const missing = { status: 'narrowed', notes: 'Вы просили JSON. Экспорт отсутствует.' }
+        const unclear = { status: 'unclear', notes: 'Нет новой оценки.' }
+        const matches = { status: 'matches', notes: 'Claude считает JSON необязательным.' }
+        const build = kind === 'build'
+        const title = 'Регистр имён в примере'
+        const state = { ...ESCALATED, kind, round: 2, issues: { C1: { ...ESCALATED.issues.C1, severity: 'low', title } },
+          subject: build ? { repo: '/work/csv-import', branch: 'export' } : ESCALATED.subject,
+          decision: { action: 'escalate', reason: 'Экспорт отсутствует', cause: 'request-check', issues: [],
+            requestCheckRounds: build ? { implementer: 1, reviewer: 2 } : { reviewer: 1 } },
+          rounds: build
+            ? [{ n: 1, verdict: 'revise', author: { request_check: missing }, request_check: unclear },
+              { n: 2, kind: 'post-approval', verdict: 'approve', request_check: matches }]
+            : [{ n: 1, verdict: 'revise', request_check: missing }, { n: 2, verdict: 'approve', request_check: unclear }],
+        }
+        const path = `${ID}/state.json`
+        const files = { [path]: JSON.stringify(state) }
+        const ui = await paneOver($, on, surface, files)
+        const card = await ui.find({ key: 'request-check' })
+        expect(card).toMatchObject({ props: { borderColor: 'warning' } })
+        expect(card?.text).toContain(missing.notes)
+        expect(await ui.find({ key: 'request-require' })).toMatchObject({ props: { label: buttons.require, hotkey: '1' } })
+        expect(await ui.find({ key: 'request-accept' })).toMatchObject({ props: { label: buttons.accept, hotkey: '2' } })
+        if (build) expect(card?.text).toContain(matches.notes)
+        expect(await ui.find({ type: 'Text', text: /Нет новой оценки/ })).toBeUndefined()
+        expect((await ui.find({ key: 'issue-C1' }))?.text).toContain(title)
+        const labels = (await ui.findAll({ type: 'Text' })).map(node => node.text)
+        const noteIndex = labels.findIndex(label => label.includes(missing.notes))
+        expect(noteIndex).toBeGreaterThanOrEqual(0)
+        expect(labels.indexOf(title)).toBeGreaterThan(noteIndex)
+        for (const key of ['esc-C1', 'pick-codex-C1', 'pick-claude-C1', 'send-decisions']) {
+          expect(await ui.find({ key })).toBeUndefined()
+        }
+        const key = `request-${choice}`
+        for (const change of [{ id: 'another-task' }, { owner: 'someone-else' }, { phase: 'done' }, { round: 3 },
+          { decision: { ...state.decision, cause: 'policy', issues: ['C1'] } }]) {
+          files[path] = JSON.stringify({ ...state, ...change })
+          await ui.press({ key })
+          expect(submissions).toHaveLength(0)
+        }
+        files[path] = JSON.stringify(state)
+        await ui.press({ key })
+        expect(submissions).toHaveLength(1)
+        const [message] = submissions
+        expect(message?.startsWith(`agent-duet ${ID}:`)).toBe(true)
+        expect(message).toContain(buttons[choice])
+        expect(message).toContain(missing.notes)
+        for (const omitted of [unclear.notes, 'C1', title]) expect(message).not.toContain(omitted)
+        expect(await ui.find({ key: 'request-require' })).toBeUndefined()
+        expect(await ui.find({ key: 'request-accept' })).toBeUndefined()
+        expect((await ui.find({ key: 'request-check' }))?.text).toContain(buttons[choice])
+        expect((await ui.find({ key: 'issue-C1' }))?.text).toContain(title)
+        await ui.unmount()
+      })
+    }
+
     test(`switching tasks on ${surface} in ${language} opens the selected request check`, { options: { language } }, async ($, on) => {
       const buildId = '20261018-171431-8f3b'
       const review = { ...JSON.parse(STATE), owner: 'claude-me' }
@@ -466,6 +554,8 @@ for (const language of LANGUAGES) {
       expect(card).toMatchObject({ props: { borderColor: 'warning' } })
       expect(card?.text).toContain('CSV export was optional')
       expect(card?.text).toContain('CSV export is missing')
+      expect(await ui.find({ key: 'request-require' })).toBeUndefined()
+      expect(await ui.find({ key: 'request-accept' })).toBeUndefined()
       expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
       await ui.unmount()
     })

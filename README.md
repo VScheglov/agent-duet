@@ -175,7 +175,7 @@ The setting applies to sessions opened after the change. It also raises the long
 /agent-duet build                     have the delegate implement a task in its own worktree
 /agent-duet audit                     one-off read-only audit with a report of findings
 /agent-duet code -- check migrations  text after `--` sets the review focus
-/agent-duet code --engine agy         use agy instead of Codex (works with any mode)
+/agent-duet code --engine agy         choose agy when starting a session
 /agent-duet status                    current progress, also after context compaction
 /duet                                 open the live pane
 ```
@@ -190,7 +190,7 @@ In `plan`, `code` and `file`, Claude passes the text after `--` as `--focus`. Fo
 
 **Engine.** It is chosen when a session starts, with `--engine codex|agy`. Without the option, `AGENT_DUET_ENGINE` applies, then `codex`. A session keeps its engine: `reply`, `review` and `retry` cannot change it, so start a new session to use the other one. Sessions from before 0.12.0 have no engine field and stay Codex sessions.
 
-**Options for both engines:** `--max-rounds N` (default 10), `--model`, `--effort`, `--timeout-min` (limit per turn; none by default) and `--sandbox` (default `inherit`). Model and effort can change on `reply`, `review` or `retry`. How each engine reads them is in [Engine differences](#engine-differences).
+**Start options for both engines:** `--max-rounds N` (default 10), `--model`, `--effort`, `--timeout-min` (limit per turn; none by default) and `--sandbox` (default `inherit`). To change the sandbox mode, start a new session. Model, effort and timeout can change on `reply`, `review` or `retry`. How each engine reads them is in [Engine differences](#engine-differences).
 
 ## How negotiation works
 

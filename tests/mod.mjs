@@ -2028,7 +2028,98 @@ await test('Stop selects the focused queued runner and revalidates the running p
   }
 });
 
-for (const language of ['en', 'ru', 'zh']) {
+const requestEscalation = {
+  phase: 'escalated', round: 2, issues: { C1: issue('C1', 'open', 'low', { title: 'Регистр имён' }) },
+  decision: { action: 'escalate', cause: 'request-check', issues: [], reason: 'Экспорт отсутствует',
+    requestCheckRounds: { reviewer: 1 } },
+  rounds: [
+    { n: 1, verdict: 'revise', request_check: { status: 'narrowed', notes: 'Требуется экспорт JSON' } },
+    { n: 2, verdict: 'approve', request_check: { status: 'unclear', notes: 'Нужны подробности' } },
+  ],
+};
+
+for (const [language, requireLabel, acceptLabel, sent] of [
+  ['en', 'Require the request', 'Accept as is', 'Sent to Claude'],
+  ['ru', 'Выполнить требование', 'Принять как есть', 'Отправлено Claude'],
+  ['zh', '落实需求', '接受现状', '已发送给 Claude'],
+]) {
+  await test(`Вопрос по запросу виден в полосе, футере, виджете и уведомлении (${language})`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    const request = { en: /request/i, ru: /запрос/i, zh: /需求|请求/ }[language];
+    write(requestEscalation);
+    await engine.tick();
+    assert.match(engine.toasts.at(-1), request);
+    assert.doesNotMatch(engine.toasts.at(-1), /C1/);
+    for (const surface of ['terminal', 'desktop', 'mobile']) {
+      for (const [component, placement] of [['AbovePrompt', 'dock'], ['SessionMode', 'dock'], ['Pane', 'widget']]) {
+        const label = paneText(await engine.render(component, { surface, placement }));
+        assert.match(label, request, `${surface} ${component}: ${label}`);
+        assert.doesNotMatch(label, /C1/);
+      }
+    }
+  });
+
+  for (const surface of ['terminal', 'desktop', 'mobile']) {
+    await test(`Клавиши и кнопки отправляют ровно одно решение по запросу, отдельно от C1 (${language}, ${surface})`, async () => {
+      for (const [digit, label, other] of [['1', requireLabel, 'request-accept'], ['2', acceptLabel, 'request-require']]) {
+        const { engine, write, sid } = await languageEngine({ language });
+        const current = { ...requestEscalation, updatedAt: new Date().toISOString() };
+        write(current);
+        await engine.tick();
+        const pane = await engine.render('Pane', { surface });
+        const card = byKey(pane, 'request-check');
+        assert.equal(byKey(card, 'request-require').props.label, requireLabel);
+        assert.equal(byKey(card, 'request-accept').props.label, acceptLabel);
+        assert.equal(byKey(card, 'request-require').props.hotkey, '1');
+        assert.equal(byKey(card, 'request-accept').props.hotkey, '2');
+        assert.equal(byKey(pane, 'pick-claude-C1'), undefined);
+        assert.equal(byKey(pane, 'pick-codex-C1'), undefined);
+        assert.match(paneText(byKey(pane, 'issue-C1')), /Регистр имён/);
+        write({ ...current, ...escalation('C1') });
+        await engine.hotkey(pane, digit);
+        assert.deepEqual(engine.submitted, []);
+        write(current);
+        await Promise.all([engine.hotkey(pane, digit), engine.press(pane, other)]);
+        await engine.press(pane, other);
+        assert.equal(engine.submitted.length, 1);
+        const [message] = engine.submitted;
+        assert.ok(message.startsWith(`agent-duet ${sid}:`), message);
+        assert.ok(message.includes(label), message);
+        assert.match(message, /Требуется экспорт JSON/);
+        assert.doesNotMatch(message, /Нужны подробности|C1|Регистр имён/);
+        const updated = await engine.render('Pane', { surface });
+        const receipt = byKey(updated, 'request-check');
+        assert.ok(paneText(receipt).includes(sent) && paneText(receipt).includes(label), paneText(receipt));
+        assert.ok(!nodes(receipt).some((node) => node.type === 'Button' || node.props.hotkey));
+        assert.match(paneText(byKey(updated, 'issue-C1')), /Регистр имён/);
+        assert.ok(engine.toasts.at(-1).includes(label));
+        for (const [component, placement] of [['AbovePrompt', 'dock'], ['SessionMode', 'dock'], ['Pane', 'widget']]) {
+          const text = paneText(await engine.render(component, { surface, placement }));
+          assert.ok(text.includes(sent) && !text.includes('C1'), text);
+        }
+      }
+    });
+  }
+
+  await test(`Запасной вид сохраняет обе кнопки решения по запросу (${language})`, async () => {
+    for (const [rejectRich, key, label] of [[true, 'request-require', requireLabel], ['validation', 'request-accept', acceptLabel]]) {
+      const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich });
+      write(requestEscalation);
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      assert.equal(byKey(pane, 'request-require').props.label, requireLabel);
+      assert.equal(byKey(pane, 'request-accept').props.label, acceptLabel);
+      assert.match(paneText(pane), /Требуется экспорт JSON[\s\S]*Регистр имён/);
+      await engine.press(pane, key);
+      assert.ok(engine.submitted[0].includes(label));
+      assert.doesNotMatch(engine.submitted[0], /C1|Регистр имён/);
+      const updated = await engine.render('Pane');
+      assert.ok(paneText(updated).includes(label));
+      assert.equal(byKey(updated, 'request-accept'), undefined);
+      assert.equal(byKey(updated, 'request-require'), undefined);
+    }
+  });
+
   await test(`${language}: an issue-free escalation gives its reason and both request checks`, async () => {
     const { engine, write, sid, stateHome } = await languageEngine({ language });
     const reason = 'The reviewers disagree on the requested scope';
@@ -2051,8 +2142,106 @@ for (const language of ['en', 'ru', 'zh']) {
     assert.ok(lines(await openDetails(engine)).some((line) => line.includes(reason)));
     for (const note of ['CSV export is missing', 'CSV export is optional']) assert.ok(lines(pane).join('\n').includes(note));
     assert.ok(!nodes(pane).some((n) => n.props.key === 'send-decisions'));
+    assert.equal(byKey(pane, 'request-accept'), undefined);
+    assert.equal(byKey(pane, 'request-require'), undefined);
   });
 }
+
+await test('Старая карточка запроса сверяет сессию и оценку перед отправкой', async () => {
+  const { engine, write } = await languageEngine({ language: 'ru' });
+  const current = { ...requestEscalation, updatedAt: new Date().toISOString() };
+  write(current);
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  for (const change of [
+    { id: '20991231-123457-abcd' }, { phase: 'done' }, { round: 3 }, { updatedAt: ago(1000) },
+    { decision: { ...current.decision, requestCheckRounds: { reviewer: 2 } } },
+    { rounds: [{ n: 1, request_check: { status: 'narrowed', notes: 'Отсутствует экспорт CSV.' } }] },
+    { owner: 'claude-other' },
+  ]) {
+    write({ ...current, ...change });
+    await engine.press(pane, 'request-accept');
+    assert.deepEqual(engine.submitted, [], JSON.stringify(change));
+  }
+  await engine.tick();
+  const foreign = await engine.render('Pane');
+  assert.match(paneText(foreign), /Требуется экспорт JSON/);
+  assert.equal(byKey(foreign, 'request-require'), undefined);
+  assert.equal(byKey(foreign, 'request-accept'), undefined);
+});
+
+await test('После переключения задачи старая клавиша не отправляет решение по запросу', async () => {
+  const { engine, write, sid } = await languageEngine({ language: 'ru' });
+  const other = '20991231-123457-abcd';
+  write(requestEscalation);
+  write(requestEscalation, other);
+  await engine.tick();
+  await engine.press(await engine.render('Pane'), `task-${sid}`);
+  const first = await engine.render('Pane');
+  await engine.press(first, `task-${other}`);
+  await engine.hotkey(first, '1');
+  assert.deepEqual(engine.submitted, []);
+  await engine.hotkey(await engine.render('Pane'), '2');
+  assert.equal(engine.submitted.length, 1);
+  assert.ok(engine.submitted[0].startsWith(`agent-duet ${other}:`));
+  assert.match(paneText(await engine.render('SessionMode')), /Нужно решение по запросу/);
+  await engine.press(await engine.render('Pane'), `task-${sid}`);
+  await engine.hotkey(await engine.render('Pane'), '1');
+  assert.ok(engine.submitted[1].startsWith(`agent-duet ${sid}:`));
+  assert.doesNotMatch(paneText(await engine.render('SessionMode')), /Нужно решение по запросу|🙋/);
+});
+
+await test('После перезагрузки панель помнит отправленный вариант до нового вопроса', async () => {
+  const { engine, write, stateHome } = await languageEngine({ language: 'ru' });
+  write(requestEscalation);
+  await engine.tick();
+  await engine.press(await engine.render('Pane'), 'request-accept');
+  const reloaded = await boot(compiled, { options: { language: 'ru' }, cwd: repo, initialState: engine.atoms,
+    env: { HOME: os.homedir(), AGENT_DUET_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME } });
+  const sent = await reloaded.render('Pane');
+  assert.match(paneText(sent), /Принять как есть/);
+  assert.equal(byKey(sent, 'request-accept'), undefined);
+  write({ ...escalation('C1'), round: 2 });
+  await reloaded.tick();
+  assert.ok(byKey(await reloaded.render('Pane'), 'pick-claude-C1'));
+  write(requestEscalation);
+  await reloaded.tick();
+  assert.ok(byKey(await reloaded.render('Pane'), 'request-require'));
+});
+
+await test('Устаревшая кнопка замечания не отправляет ответ на новый вопрос по запросу', async () => {
+  const { engine, write } = await languageEngine({ language: 'ru' });
+  const updatedAt = new Date().toISOString();
+  write({ ...escalation('C1'), updatedAt });
+  await engine.tick();
+  const oldPane = await engine.render('Pane');
+  assert.ok(byKey(oldPane, 'pick-claude-C1'));
+  write({ phase: 'escalated', updatedAt,
+    decision: { action: 'escalate', cause: 'request-check', issues: [], reason: 'Экспорт отсутствует',
+      requestCheckRounds: { reviewer: 1 } } });
+  await engine.press(oldPane, 'pick-claude-C1');
+  assert.deepEqual(engine.submitted, []);
+});
+
+await test('Сборка показывает новую оценку Claude перед сужением, которое уже принял владелец', async () => {
+  const { engine, write } = await languageEngine({ language: 'ru' });
+  const accepted = 'Ранее отсутствовал JSON.';
+  const pending = 'Не проверен обновлённый CSV.';
+  write({ kind: 'build', subject: { repo, branch: 'export' }, phase: 'escalated', round: 2,
+    decision: { action: 'escalate', cause: 'request-check', issues: [], requestCheckSource: 'reviewer',
+      requestCheckRounds: { implementer: 1, reviewer: 2 } },
+    requestRuling: { round: 1, status: 'narrowed-accepted', notes: 'JSON можно отложить.' },
+    rounds: [{ n: 1, author: { request_check: { status: 'narrowed', notes: accepted } } },
+      { n: 2, kind: 'post-approval', verdict: 'approve', request_check: { status: 'unclear', notes: pending } }] });
+  await engine.tick();
+  for (const surface of ['desktop', 'mobile', 'terminal']) {
+    const pane = paneText(await engine.render('Pane', { surface }));
+    assert.ok(pane.includes(pending) && pane.indexOf(pending) < pane.indexOf(accepted), pane);
+  }
+  await engine.press(await engine.render('Pane'), 'request-require');
+  assert.ok(engine.submitted[0].includes(pending));
+  assert.ok(!engine.submitted[0].includes(accepted));
+});
 
 await test('build scoreboard separates owner rulings from reviewer concessions', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });

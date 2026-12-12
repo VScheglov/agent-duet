@@ -136,6 +136,7 @@ export const zh: Locale = {
   chipQueued: (ahead: number | null) => ahead === null ? '排队中' : `排队中 · 第 ${ahead + 1} 位`,
   chipClaudeTurn: '轮到 Claude',
   chipDecision: '需要你决定',
+  requestDecision: '需求待你确认',
   chipFailed: '失败',
   chipDone: '已完成',
   chipDiscarded: '已放弃',
@@ -148,6 +149,9 @@ export const zh: Locale = {
   retryHint: '请让 Claude 重试本轮。',
   needsALook: '需要留意',
   requestGuidance: '请告诉 Claude 你是否接受这个结果，或还有哪些地方需要修改。',
+  requestOptions: { require: '落实需求', accept: '接受现状' },
+  requestDecisionMessage: (id: string, choice: string, check: string) =>
+    `agent-duet ${id}: 我对需求的决定是“${choice}”。\n${check}\n继续 agent-duet 循环。`,
   widgetDecision: (ids: string) => ids ? `请你决定：${ids}` : '查看需求核对结果',
   taskCounts: (running: number, queued: number, total: number) =>
     ['任务', running && `${running} 个运行中`, queued && `${queued} 个排队中`, `共 ${total} 个`].filter(Boolean).join(' · '),
@@ -183,7 +187,7 @@ export const zh: Locale = {
   nowHeading: '当前',
   now: (what: string) => `当前：${what}`,
   commandsCompleted: (n: number) => `已完成命令：${n}`,
-  requestCheck: (who: string, status: string, notes: string) => `请求核对 (${who}) · ${status}${notes ? ` — ${notes}` : ''}`,
+  requestCheck: (who: string, status: string, notes: string, round?: number) => `请求核对 (${who}${round === undefined ? '' : `，第 ${round} 轮`}) · ${status}${notes ? ` — ${notes}` : ''}`,
   yourDecision: '需要你决定',
   chooseCodex: (selected: boolean, engine = 'Codex') => `${selected ? '● ' : ''}${engine} 是对的`,
   chooseClaude: (selected: boolean) => `${selected ? '● ' : ''}Claude 是对的`,

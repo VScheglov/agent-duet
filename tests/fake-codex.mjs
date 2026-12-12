@@ -17,7 +17,7 @@
 //                      a "hang" entry with "started": true names its thread (and logs a "tier") first,
 //                      like a Codex cut off midway through its work
 //   FAKE_CODEX_STATE   JSON file where calls (args, prompt, cwd) are appended; descendants' pids go to <file>.pids
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -92,6 +92,7 @@ if (step.hang) {
   if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
   // build mode: the implementer edits files in its working directory, the worktree
   for (const [file, text] of Object.entries(step.write ?? {})) fs.writeFileSync(path.join(process.cwd(), file), text);
+  if (step.stage) execFileSync('git', ['add', '--', ...step.stage]);
   fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(step.reply));
   emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: JSON.stringify(step.reply) } });
   emit({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 10 } });

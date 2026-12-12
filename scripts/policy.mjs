@@ -35,17 +35,17 @@ const ids = (issues) => issues.map((issue) => issue.id);
  * @param {Issue[]} view.parked        Issues parked for the owner (Claude answered needs-user).
  * @param {Issue[]} view.closedThisRound  Issues closed this round (resolved or withdrawn).
  * @param {{round: number, open: number}[]} view.history  The number of open issues after each round.
- * @returns {{action: 'continue'|'done'|'escalate', reason: string, issues?: string[]}}
+ * @returns {{action: 'continue'|'done'|'escalate', reason: string, cause?: 'parked', issues?: string[]}}
  *          issues — Which issues to show the owner on escalation (all open and parked by default).
  */
 export function decideNextStep({ verdict, open, parked, history }) {
   // 1. Ask the owner for important decisions before Claude polishes the rest.
   const urgent = parked.filter(isBlocking);
-  if (urgent.length) return { action: 'escalate', reason: 'critical/high decision parked: owner input needed', issues: ids(urgent) };
+  if (urgent.length) return { action: 'escalate', cause: 'parked', reason: 'critical/high decision parked: owner input needed', issues: ids(urgent) };
 
   // 2. The reviewer approves and no blockers remain: report medium/low issues and escalate parked ones.
   if (verdict === 'approve' && !open.some(isBlocking)) {
-    if (parked.length) return { action: 'escalate', reason: 'reviewer approved; owner decisions remain', issues: ids(parked) };
+    if (parked.length) return { action: 'escalate', cause: 'parked', reason: 'reviewer approved; owner decisions remain', issues: ids(parked) };
     return { action: 'done', reason: `reviewer approved; no open critical/high issues${open.length ? `; report: ${ids(open).join(', ')}` : ''}` };
   }
 

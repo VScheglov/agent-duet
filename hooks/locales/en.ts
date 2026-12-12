@@ -137,6 +137,7 @@ export const en = {
   chipQueued: (ahead: number | null) => ahead === null ? 'Queued' : `Queued · #${ahead + 1}`,
   chipClaudeTurn: 'Claude’s turn',
   chipDecision: 'Decision needed',
+  requestDecision: 'Request needs your decision',
   chipFailed: 'Failed',
   chipDone: 'Done',
   chipDiscarded: 'Discarded',
@@ -149,6 +150,9 @@ export const en = {
   retryHint: 'Ask Claude to retry this round.',
   needsALook: 'Needs a look',
   requestGuidance: 'Tell Claude whether you accept this result or what still needs to change.',
+  requestOptions: { require: 'Require the request', accept: 'Accept as is' },
+  requestDecisionMessage: (id: string, choice: string, check: string) =>
+    `agent-duet ${id}: my decision on the request is “${choice}”.\n${check}\nContinue the agent-duet loop.`,
   widgetDecision: (ids: string) => ids ? `Needs your decision: ${ids}` : 'Review the request checks',
   taskCounts: (running: number, queued: number, total: number) =>
     ['Tasks', running && `${running} running`, queued && `${queued} queued`, `${total} total`].filter(Boolean).join(' · '),
@@ -184,7 +188,7 @@ export const en = {
   nowHeading: 'Now',
   now: (what: string) => `Now: ${what}`,
   commandsCompleted: (n: number) => `commands completed: ${n}`,
-  requestCheck: (who: string, status: string, notes: string) => `Request check (${who}) · ${status}${notes ? ` — ${notes}` : ''}`,
+  requestCheck: (who: string, status: string, notes: string, round?: number) => `Request check (${who}${round === undefined ? '' : `, round ${round}`}) · ${status}${notes ? ` — ${notes}` : ''}`,
   yourDecision: 'Your decision needed',
   chooseCodex: (selected: boolean, engine = 'Codex') => `${selected ? '● ' : ''}${engine} is right`,
   chooseClaude: (selected: boolean) => `${selected ? '● ' : ''}Claude is right`,

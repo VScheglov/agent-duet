@@ -45,6 +45,7 @@ const REVISE_REASON = 'the reviewer requested changes; an approving verdict or o
 const SPECIFICS_PROMPT = 'Your last verdict was revise with no open issue. Raise each required change as an open issue with its path, line and quote, or return approve if no change is required.';
 const engineOf = (st) => st.engine ?? 'codex';
 const engineName = (st) => engineOf(st) === 'agy' ? 'agy' : 'Codex';
+const sessionSandbox = (st) => st.codex?.sandbox ?? 'read-only';
 
 function checkEngine(value) {
   if (!['codex', 'agy'].includes(value)) throw new UsageError('--engine must be one of: codex, agy');
@@ -76,7 +77,7 @@ function startLanguage(option) {
 
 const USAGE = `Usage: duet.mjs <command> [options]
 
-  start   --engine codex|agy (default: AGENT_DUET_ENGINE, else codex)
+  start   [--engine codex|agy] (default: AGENT_DUET_ENGINE, else codex)
           [--language en|ru|zh] (all kinds: AGENT_DUET_LANGUAGE, then the pane language)
           --kind plan|code|file [--subject <path>|-]... [--base <ref>] [--focus <text>]
           [--brief <file>|-]  owner's request, accepted amendments and claimed result
@@ -120,23 +121,56 @@ class BusySessionError extends UsageError {}
 const BOOLEAN_FLAGS = new Set(['all', 'fresh', 'unreviewed']);
 const cliError = (message) => Object.assign(new UsageError(message), { showUsage: true });
 
+function unsupportedOption(cmd, key, sessionId) {
+  const allowed = COMMANDS[cmd].options;
+  let session;
+  if (allowed.includes('session')) {
+    try {
+      STATE_HOME = stateRoot({ readOnly: true });
+      session = resolveSession(sessionId, { readOnly: true });
+    } catch {}
+  }
+  const list = allowed.map((name) => `--${name}`).join(', ') || '—';
+  const message = `${cmd} does not accept --${key}. Allowed options: ${list}.`;
+  const misplacedSandbox = key === 'sandbox' && ['reply', 'review', 'retry'].includes(cmd);
+  if (!session && !misplacedSandbox) return new UsageError(message);
+  const startOnly = misplacedSandbox ? 'Choose --sandbox at start. ' : '';
+  const current = session ? `This session uses ${sessionSandbox(session)}. ` : '';
+  return new UsageError(`${message} ${startOnly}${current}For a different mode, start a new session with start --sandbox <mode>.`);
+}
+
 function parseArgs(argv) {
   const [cmd = 'help', ...rest] = argv;
+  if (!Object.hasOwn(COMMANDS, cmd)) throw cliError(`unknown command: ${cmd}`);
   const o = { subject: [] };
+  let unsupported;
+  let syntaxError;
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
-    if (!arg.startsWith('--')) throw cliError(`unexpected argument: ${arg}`);
+    if (!arg.startsWith('--')) {
+      syntaxError ??= cliError(`unexpected argument: ${arg}`);
+      continue;
+    }
     const key = arg.slice(2);
+    if (!COMMANDS[cmd].options.includes(key)) {
+      unsupported ??= key;
+      continue;
+    }
     if (BOOLEAN_FLAGS.has(key)) {
       o[key] = true;
       continue;
     }
     i += 1;
     const value = rest[i];
-    if (value === undefined) throw cliError(`missing value for --${key}`);
+    if (value === undefined) {
+      syntaxError ??= cliError(`missing value for --${key}`);
+      continue;
+    }
     if (key === 'subject') o.subject.push(value);
     else o[key] = value;
   }
+  if (unsupported !== undefined) throw unsupportedOption(cmd, unsupported, o.session);
+  if (syntaxError) throw syntaxError;
   return { cmd, o };
 }
 
@@ -246,17 +280,18 @@ function switchCodex(st, o) {
 // What a Codex turn runs on: the session's choice, else config.toml's default at this moment. A turn
 // records it when it starts, so the pane and the round history show the truth after config.toml changes.
 function turnModel(st) {
+  const codex = st.codex ?? {};
   if (engineOf(st) === 'agy') {
-    if (st.codex.modelInfo) return structuredClone(st.codex.modelInfo);
+    if (codex.modelInfo) return structuredClone(codex.modelInfo);
     const defaults = agyDefaults();
-    return { model: st.codex.model ?? defaults.model, effort: st.codex.effort ?? null, fromConfig: st.codex.model ? [] : ['model'] };
+    return { model: codex.model ?? defaults.model, effort: codex.effort ?? null, fromConfig: codex.model ? [] : ['model'] };
   }
   const { models, defaults } = codexCatalog();
-  const model = st.codex.model ?? defaults.model ?? null;
+  const model = codex.model ?? defaults.model ?? null;
   const m = {
     model,
-    effort: st.codex.effort ?? defaults.effort ?? null,
-    fromConfig: [...(st.codex.model ? [] : ['model']), ...(st.codex.effort ? [] : ['effort'])],
+    effort: codex.effort ?? defaults.effort ?? null,
+    fromConfig: [...(codex.model ? [] : ['model']), ...(codex.effort ? [] : ['effort'])],
   };
   // A tier (Fast is "priority") comes from config.toml alone and counts only when the model's catalog entry
   // offers it. While the turn runs, Codex's own log may confirm or correct it (watchTier in runCodex).
@@ -274,7 +309,7 @@ function modelLine(st) {
   const show = (value, key, fallback) => (value ? `${value}${m.fromConfig.includes(key) ? ' (config)' : ''}` : fallback);
   const fast = engineOf(st) === 'codex' && isFastTier(m.tier) ? ` · ⚡ ${show('Fast', 'tier')}` : '';
   const family = engineOf(st) === 'agy' && m.family && m.fromConfig.includes('family') ? ` · family ${m.family} (config)` : '';
-  return `Model: ${show(m.model, 'model', `${engineName(st)} default`)}${family} · ${show(m.effort, 'effort', 'default effort')}${fast}`;
+  return `Model: ${show(m.model, 'model', `${engineName(st)} default`)}${family} · ${show(m.effort, 'effort', 'default effort')}${fast} · ${engineName(st)} (sandbox: ${sessionSandbox(st)})`;
 }
 
 function engineWarnings(st) {
@@ -374,13 +409,13 @@ function saveState(st) {
   writeJSON(statePath(st.id), st);
 }
 
-function loadState(id) {
+function loadState(id, { readOnly = false } = {}) {
   if (!/^[\w-]+$/.test(id)) throw new UsageError(`bad session id: ${id}`);
   if (!fs.existsSync(statePath(id))) throw new UsageError(`session not found: ${id}`);
   try {
     const dir = sessionDir(id);
     const stat = fs.lstatSync(dir);
-    if (stat.isDirectory() && (stat.mode & 0o077)) fs.chmodSync(dir, stat.mode & 0o700);
+    if (!readOnly && stat.isDirectory() && (stat.mode & 0o077)) fs.chmodSync(dir, stat.mode & 0o700);
   } catch {
     // Older session folders may be read-only. Their state can still be read.
   }
@@ -403,13 +438,13 @@ function loadState(id) {
   return st;
 }
 
-function allSessions() {
+function allSessions(options) {
   if (!fs.existsSync(STATE_HOME)) return [];
   return fs.readdirSync(STATE_HOME)
     .filter((d) => fs.existsSync(statePath(d)))
     .map((d) => {
       try {
-        return loadState(d);
+        return loadState(d, options);
       } catch {
         return null;
       }
@@ -430,10 +465,10 @@ function covers(st, dir) {
   });
 }
 
-function resolveSession(id) {
-  if (id) return loadState(id);
+function resolveSession(id, options) {
+  if (id) return loadState(id, options);
   const here = fs.realpathSync(process.cwd());
-  const matches = allSessions().filter((s) => covers(s, here));
+  const matches = allSessions(options).filter((s) => covers(s, here));
   if (!matches.length) throw new UsageError('no agent-duet session for this directory; pass --session <id> (see: duet.mjs list --all)');
   if (matches.length > 1) throw new UsageError(`multiple sessions match this directory: ${matches.map((s) => s.id).join(', ')}. Pass --session <id>`);
   return matches[0];
@@ -944,7 +979,7 @@ const idNum = (id) => Number(String(id).replace(/\D/g, '')) || 0;
 const nextId = (st) => `C${Math.max(0, ...Object.keys(st.issues).map(idNum)) + 1}`;
 const indent = (text, pad = '    ') => String(text).trim().replace(/\n/g, `\n${pad}`);
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
-const readOnlyReview = (st) => (st.codex.sandbox ?? 'read-only') === 'read-only';
+const readOnlyReview = (st) => sessionSandbox(st) === 'read-only';
 
 function snapshotCopyNote(repo, tree) {
   const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -1022,7 +1057,7 @@ function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false
 // ---------------------------------------------------------------- codex
 
 function codexArgs(st, outFile, threadId, schema) {
-  const sandbox = st.codex.sandbox ?? 'read-only'; // sessions from before --sandbox ran read-only
+  const sandbox = sessionSandbox(st);
   const common = [
     '--skip-git-repo-check',
     '-c', 'approval_policy="never"', // unattended: nobody is there to answer an approval request
@@ -1584,23 +1619,36 @@ async function decide(st, reply, ownerOverride = false) {
   if (!d || !(d.action in PHASE_BY_ACTION)) {
     d = { action: 'escalate', reason: `policy returned an invalid result: ${JSON.stringify(d)}` };
   }
-  d = { action: d.action, reason: String(d.reason || '').trim() || '(no reason given)', issues: Array.isArray(d.issues) ? d.issues : [] };
+  d = {
+    action: d.action,
+    cause: d.action === 'escalate' && d.cause === 'parked' ? 'parked' : 'policy',
+    reason: String(d.reason || '').trim() || '(no reason given)',
+    issues: Array.isArray(d.issues) ? d.issues : [],
+  };
+  if (st.kind === 'build' && reply.issues.some((issue) => issue.owner && issue.status === 'open')) {
+    const reason = `the owner ruled; ${engineName(st)} acts on it`;
+    d = { action: 'continue', cause: 'owner', reason, issues: [], enforced: true };
+  }
   if (d.action === 'continue' && view.open.length === 0) {
     d = view.parked.length
-      ? { action: 'escalate', reason: 'only issues parked for the owner remain', issues: view.parked.map((i) => i.id), enforced: true }
-      : { action: 'done', reason: 'no open issues left', issues: [], enforced: true };
+      ? { action: 'escalate', cause: 'parked', reason: 'only issues parked for the owner remain', issues: view.parked.map((i) => i.id), enforced: true }
+      : { action: 'done', cause: 'complete', reason: 'no open issues left', issues: [], enforced: true };
   }
   if (d.action === 'continue' && view.round >= view.maxRounds) {
-    d = { action: 'escalate', reason: `round limit ${view.maxRounds} reached`, issues: view.open.map((i) => i.id), enforced: true };
+    d = { action: 'escalate', cause: 'round-limit', reason: `round limit ${view.maxRounds} reached`, issues: view.open.map((i) => i.id), enforced: true };
   }
   if (d.action === 'escalate' && !view.open.length && !view.parked.length) {
-    d = { action: 'done', reason: `nothing is left for the owner to decide (policy: ${d.reason})`, issues: [], enforced: true };
+    d = { action: 'done', cause: 'complete', reason: `nothing is left for the owner to decide (policy: ${d.reason})`, issues: [], enforced: true };
+  }
+  if (st.kind === 'build' && d.action === 'done' && view.parked.length) {
+    const reason = "parked issues still await the owner's decision";
+    return { action: 'escalate', cause: 'parked', reason, issues: view.parked.map((issue) => issue.id), enforced: true };
   }
   if (d.action === 'done' && reply.verdict === 'revise' && !ownerOverride) {
-    d = { action: 'escalate', reason: REVISE_REASON, issues: [], enforced: true };
+    d = { action: 'escalate', cause: 'revise', reason: REVISE_REASON, issues: [], enforced: true };
     if (['plan', 'file'].includes(st.kind) && !view.open.length && !view.parked.length && st.rounds.at(-1)?.kind !== 'clarification') {
       if (view.round < view.maxRounds) {
-        return { action: 'continue', reason: 'asking the reviewer for specifics', issues: [], enforced: true, askForSpecifics: true };
+        return { action: 'continue', cause: 'revise', reason: 'asking the reviewer for specifics', issues: [], enforced: true, askForSpecifics: true };
       }
       d.reason += '. The round limit leaves no round to ask for specifics.';
     }
@@ -1616,15 +1664,18 @@ async function decide(st, reply, ownerOverride = false) {
       if (decisive?.request_check.status === 'narrowed') {
         const after = Number.isFinite(rulingRound) ? `, after the owner's decision in round ${rulingRound}` : '';
         const reason = `the reviewer reports in round ${decisive.n} that the subject narrows the owner's request${after}`;
-        d = { action: 'escalate', reason, issues: [], enforced: true };
+        return { action: 'escalate', cause: 'request-check', requestCheckRounds: { reviewer: decisive.n }, reason, issues: [], enforced: true };
       }
     } else if (reply.verdict === 'approve') {
+      const implementerRound = lastCodexRound(st)?.n;
       const delegate = codexRequestCheck(st).status;
       const review = reply.request_check;
-      if ((delegate !== 'matches' && !covered(lastCodexRound(st)?.n))
-        || (review.status !== 'matches' && !review.owner && !covered(st.round))) {
+      const needsImplementerCheck = delegate !== 'matches' && !covered(implementerRound);
+      if (needsImplementerCheck || (review.status !== 'matches' && !review.owner && !covered(st.round))) {
         const reason = `the implementer reports ${delegate}, Claude reports ${review.status} on the owner's request`;
-        d = { action: 'escalate', reason, issues: [], enforced: true };
+        const requestCheckRounds = { implementer: implementerRound, reviewer: st.round };
+        const requestCheckSource = needsImplementerCheck ? 'implementer' : 'reviewer';
+        return { action: 'escalate', cause: 'request-check', requestCheckRounds, requestCheckSource, reason, issues: [], enforced: true };
       }
     }
   }
@@ -2045,19 +2096,24 @@ function normalizeAuthorReply(raw) {
   };
 }
 
-// Codex answers the review: answers to closed or unknown issues are dropped, unanswered ones stay open.
-function applyAuthorReply(st, reply, round) {
-  const answered = [];
+function applyAuthorReply(st, reply, round, activeIssues) {
+  const unanswered = new Map(activeIssues.map((issue) => [issue.id, issue]));
   for (const r of reply.responses) {
-    const issue = st.issues[r.id];
-    if (!issue || issue.status !== 'open') continue;
+    const issue = unanswered.get(r.id);
+    if (!issue) {
+      const parked = st.issues[r.id];
+      if (parked?.status === 'open' && parked.parked) {
+        parked.history.push({ round, by: 'duet', note: "The implementer answered a parked issue. It still awaits the owner's decision." });
+      }
+      continue;
+    }
     issue.author = { action: r.action, note: r.note, round };
     issue.parked = r.action === 'needs-user';
     issue.history.push({ round, by: 'codex', action: r.action, note: r.note });
-    answered.push(r.id);
+    unanswered.delete(r.id);
   }
-  for (const issue of openIssues(st)) {
-    if (!answered.includes(issue.id)) issue.history.push({ round, by: 'duet', note: 'the implementer did not answer this issue' });
+  for (const issue of unanswered.values()) {
+    issue.history.push({ round, by: 'duet', note: 'the implementer did not answer this issue' });
   }
 }
 
@@ -2066,9 +2122,9 @@ function workspaceText(st) {
   return `Worktree (work only here): ${worktree}\nBranch: ${branch}, started from ${base.slice(0, 10)} of the repository ${repo}`;
 }
 
-function issuesForAuthor(st) {
+function issuesForAuthor(activeIssues) {
   const lines = [];
-  for (const i of openIssues(st)) {
+  for (const i of activeIssues) {
     lines.push(`- ${i.id} [${i.severity}] ${i.title}${i.location ? ` — ${i.location}` : ''}`);
     if (i.body) lines.push(`  problem: ${indent(i.body, '  ')}`);
     if (i.recommendation) lines.push(`  suggested fix: ${indent(i.recommendation, '  ')}`);
@@ -2092,6 +2148,7 @@ function issuesForAuthor(st) {
 async function runBuildTurn(st, round, review) {
   clearApproval(st);
   const conversation = await roundConversation(st, round);
+  const activeIssues = openIssues(st);
   const initial = () => fill(template('build-round1.md'), {
     DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write in the natural language of the specification (English if unclear).',
     WORKSPACE: workspaceText(st),
@@ -2105,7 +2162,7 @@ async function runBuildTurn(st, round, review) {
         ROUND: round,
         VERDICT: review.verdict,
         SUMMARY: review.summary || '(no summary)',
-        ISSUES: issuesForAuthor(st),
+        ISSUES: issuesForAuthor(activeIssues),
         REQUEST_RULING: requestRulingLine(st),
       });
   if (round > 1 && !conversation.threadId) prompt = restoreContext(st, round, initial(), prompt);
@@ -2130,7 +2187,7 @@ async function runBuildTurn(st, round, review) {
   if (problem) failTurn(st, round, problem, res);
 
   st.codex.threadId = res.threadId;
-  applyAuthorReply(st, reply, round);
+  applyAuthorReply(st, reply, round, activeIssues);
   st.round = round;
   const snapshot = takeSnapshot(st, round);
   retainSnapshot(st, round, snapshot.tree);
@@ -2157,13 +2214,15 @@ async function runBuildTurn(st, round, review) {
 
 function renderBuildSummary(st, approvalCheck = null) {
   const last = st.rounds.at(-1);
+  const requestDecision = st.decision?.cause === 'request-check';
   const { worktree, branch, base } = st.subject;
   const L = [
     `## agent-duet ${st.id} · build · round ${st.round}/${st.maxRounds} (${duration(last.startedAt, last.finishedAt)})`,
+    ...(requestDecision ? requestQuestionLines(st) : []),
     `Worktree: ${worktree} (branch ${branch})`,
     modelLine(st),
     ...engineWarnings(st),
-    ...requestCheckLines(st),
+    ...(requestDecision ? [] : requestCheckLines(st)),
   ];
   if (st.phase === 'awaiting-review') {
     L.push(`${isWorktreeRound(last) ? 'Changes' : engineName(st)}: ${indent(last.author.summary)}`);
@@ -2242,7 +2301,7 @@ function renderBuildSummary(st, approvalCheck = null) {
       if (quote) L.push(`  ${quote}`);
     }
   }
-  if (d?.action === 'escalate') {
+  if (d?.action === 'escalate' && !requestDecision) {
     L.push('', "### Needs the owner's decision");
     for (const id of d.issues) {
       const i = st.issues[id];
@@ -2325,11 +2384,6 @@ async function cmdReview(o) {
       quoteChecks,
     });
     st.decision = await decide(st, review);
-    // The owner has ruled: Codex gets a turn to act on it, whatever the stall rule thinks of the history.
-    const ruled = review.issues.some((i) => i.owner) && openIssues(st).length > 0;
-    if (ruled && st.decision.action === 'escalate' && st.round < st.maxRounds) {
-      st.decision = { action: 'continue', reason: `the owner ruled; ${engineName(st)} acts on it`, issues: [], enforced: true };
-    }
     recordApproval(st);
     if (st.decision.action === 'continue') {
       saveState(st);
@@ -2409,6 +2463,15 @@ async function cmdFinish(o) {
     }
     requireSnapshot(st, (st.approval ?? st.lastApproval)?.tree);
     const current = snapshotTree(st, `finish-${process.pid}`);
+    const staged = divergentStagedPaths(worktree, current);
+    if (staged.length) {
+      const paths = quotedPaths(staged.slice(0, 10));
+      const more = staged.length - 10;
+      const rest = more > 0 ? ` (and ${more} more)` : '';
+      throw new UsageError(`The staged version differs from the working files for ${paths}${rest}. `
+        + 'To drop the staged version, unstage with git restore --staged -- <path> or restage with git add -- <path>. '
+        + 'To keep it, restore it with git restore --worktree -- <path> and submit the working files for review.');
+    }
     if (!o.unreviewed && current !== st.approval.tree) {
       postApprovalRound(st, current, 'The worktree changed after the approval.');
       return;
@@ -2645,7 +2708,7 @@ async function runAuditTurn(st) {
   });
   delete st.pending;
   st.phase = 'done';
-  st.decision = { action: 'done', reason: `audit finished, findings: ${countBySeverity(reply.findings) || 'none'}`, issues: [] };
+  st.decision = { action: 'done', cause: 'audit', reason: `audit finished, findings: ${countBySeverity(reply.findings) || 'none'}`, issues: [] };
   saveState(st);
   fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderAuditReport(st));
   process.stdout.write(`${renderAuditSummary(st)}\n`);
@@ -2764,6 +2827,27 @@ const isWorktreeRound = (r) => r.kind === 'post-approval' || r.kind === 'snapsho
 const lastCodexRound = (st) => st.rounds.findLast((r) => !isWorktreeRound(r));
 const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVerification();
 
+function requestQuestionLines(st, report = false) {
+  const rounds = st.decision.requestCheckRounds;
+  const reviewer = st.rounds.find((round) => round.n === rounds.reviewer);
+  const build = st.kind === 'build';
+  const delegate = build ? st.rounds.find((round) => round.n === rounds.implementer) : reviewer;
+  const check = normalizeRequestCheck(build ? delegate?.author?.request_check : delegate?.request_check, !build);
+  const engine = engineName(st);
+  const source = delegate ? ` (${report ? '' : engine + ', '}round ${delegate.n})` : '';
+  const checks = [`${report ? engine : "Owner's request"}: ${requestCheckText(check)}${source}`];
+  if (build) {
+    const label = report ? 'Claude' : "Owner's request (Claude)";
+    const review = `${label}: ${requestCheckText(normalizeBuildReviewCheck(reviewer.request_check))} (round ${reviewer.n})`;
+    if (st.decision.requestCheckSource === 'reviewer') checks.unshift(review);
+    else checks.push(review);
+  }
+  const lines = ['### Owner decision on the request', ...checks,
+    'Ask the owner first whether to require the full original request or accept the result as it stands.'];
+  if (st.requestRuling) lines.push(requestRulingLine(st));
+  return lines;
+}
+
 function requestCheckLines(st) {
   const L = st.kind !== 'build' && !st.brief ? ['Owner brief: none'] : [];
   L.push(`Owner's request: ${requestCheckText(codexRequestCheck(st))}`);
@@ -2781,18 +2865,20 @@ function requestCheckLines(st) {
 function renderSummary(st) {
   const last = st.rounds.at(-1);
   const d = st.decision;
+  const requestDecision = d.cause === 'request-check';
   const open = openIssues(st);
   const parked = parkedIssues(st);
   const closedNow = Object.values(st.issues).filter((i) => i.closedRound === st.round).sort(byPriority);
   const L = [
     `## agent-duet ${st.id} · ${st.kind} · round ${st.round}/${st.maxRounds} (${duration(last.startedAt, last.finishedAt)})`,
+    ...(requestDecision ? requestQuestionLines(st) : []),
     `Subject: ${subjectLine(st)}`,
     ...(last.snapshot?.stagedDifferences ? [`Note: this review covers the working files. The staged version differs for ${quotedPaths(last.snapshot.stagedDifferences)}.`] : []),
     modelLine(st),
     ...engineWarnings(st),
     `${engineName(st)} verdict: ${last.verdict} — ${last.summary}`,
     ...(last.kind === 'clarification' ? [`The runner asked for specifics once after round ${last.n - 1} returned revise with no open issue.`] : []),
-    ...requestCheckLines(st),
+    ...(requestDecision ? [] : requestCheckLines(st)),
     `Decision: ${d.action.toUpperCase()} — ${d.reason}${d.enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${codexVerification(st).label}`,
     ...verificationLines(codexVerification(st)),
   ];
@@ -2831,7 +2917,7 @@ function renderSummary(st) {
     );
     return L.join('\n');
   }
-  if (d.action === 'escalate') {
+  if (d.action === 'escalate' && !requestDecision) {
     L.push('', "### Needs the owner's decision");
     for (const id of d.issues) if (st.issues[id]) L.push(...renderPositions(st.issues[id], st));
   }
@@ -2867,9 +2953,11 @@ function renderReport(st) {
     "## Owner's request",
     '',
     `Owner brief: ${st.brief || 'none'}`,
-    `${engineName(st)}: ${requestCheckText(codexRequestCheck(st))}`,
-    ...(st.kind === 'build' ? [`Claude: ${requestCheckText(normalizeBuildReviewCheck(st.rounds.findLast((r) => r.verdict)?.request_check))}`] : []),
-    ...(st.requestRuling ? [requestRulingLine(st)] : []),
+    ...(st.decision?.cause === 'request-check' ? requestQuestionLines(st, true) : [
+      `${engineName(st)}: ${requestCheckText(codexRequestCheck(st))}`,
+      ...(st.kind === 'build' ? [`Claude: ${requestCheckText(normalizeBuildReviewCheck(st.rounds.findLast((r) => r.verdict)?.request_check))}`] : []),
+      ...(st.requestRuling ? [requestRulingLine(st)] : []),
+    ]),
     '',
     '## Verification',
     '',
@@ -3136,10 +3224,11 @@ function cmdStatus(o) {
   const st = resolveSession(o.session);
   if (st.kind === 'build' && ['finished', 'discarded'].includes(st.phase)) {
     console.log(`agent-duet ${st.id}: build ${st.phase} (${st.subject.branch}${st.subject.commit ? ` at ${st.subject.commit}` : ''})`);
+    console.log(modelLine(st));
     return;
   }
   if (st.phase === 'discarded') {
-    console.log(`agent-duet ${st.id}: ${st.kind} ${discardOutcome(st)}.\nReport: ${path.join(sessionDir(st.id), 'report.md')}`);
+    console.log(`agent-duet ${st.id}: ${st.kind} ${discardOutcome(st)}.\n${modelLine(st)}\nReport: ${path.join(sessionDir(st.id), 'report.md')}`);
     return;
   }
   if (st.pending) {
@@ -3150,9 +3239,10 @@ function cmdStatus(o) {
     console.log(busy
       ? `agent-duet ${st.id}: round ${st.pending.round} ${waiting} (pid ${busy})`
       : `agent-duet ${st.id}: round ${st.pending.round} did not complete${st.pending.error ? `: ${st.pending.error}` : ''}. Run: node "${SELF}" retry --session ${st.id}`);
-    if (!st.rounds.length && engineOf(st) === 'agy') console.log([modelLine(st), ...engineWarnings(st)].join('\n'));
   }
-  if (st.rounds.length) {
+  if (!st.rounds.length) {
+    console.log([modelLine(st), ...engineWarnings(st)].join('\n'));
+  } else {
     console.log(st.kind === 'build' ? renderBuildSummary(st) : st.kind === 'audit' ? renderAuditSummary(st) : renderSummary(st));
   }
   if (st.phase === 'done' && ['code', 'build'].includes(st.kind)) console.log(approvalVerdict(currentApprovalCheck(st)));
@@ -3242,18 +3332,19 @@ function cmdList(o) {
   }
 }
 
+const ENGINE_OPTIONS = ['engine', 'model', 'effort', 'timeout-min'];
 const COMMANDS = {
-  start: cmdStart,
-  reply: cmdReply,
-  retry: cmdRetry,
-  status: cmdStatus,
-  report: cmdReport,
-  list: cmdList,
-  review: cmdReview,
-  finish: cmdFinish,
-  verify: cmdVerify,
-  discard: cmdDiscard,
-  help: () => console.log(USAGE),
+  start: { run: cmdStart, options: ['kind', 'subject', 'base', 'branch', 'focus', 'brief', 'language', 'max-rounds', 'sandbox', ...ENGINE_OPTIONS] },
+  reply: { run: cmdReply, options: ['responses', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
+  review: { run: cmdReview, options: ['issues', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
+  retry: { run: cmdRetry, options: ['session', 'fresh', ...ENGINE_OPTIONS] },
+  status: { run: cmdStatus, options: ['session'] },
+  report: { run: cmdReport, options: ['session'] },
+  list: { run: cmdList, options: ['all'] },
+  finish: { run: cmdFinish, options: ['session', 'unreviewed'] },
+  verify: { run: cmdVerify, options: ['session'] },
+  discard: { run: cmdDiscard, options: ['session'] },
+  help: { run: () => console.log(USAGE), options: [] },
 };
 
 async function main() {
@@ -3267,12 +3358,10 @@ async function main() {
     'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
     ...Object.keys(process.env).filter((k) => /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(k)),
   ]) delete process.env[key];
-  STATE_HOME = stateRoot();
   const { cmd, o } = parseArgs(process.argv.slice(2));
-  const command = COMMANDS[cmd];
-  if (!command) throw cliError(`unknown command: ${cmd}`);
+  STATE_HOME = stateRoot();
   try {
-    await command(o);
+    await COMMANDS[cmd].run(o);
   } finally {
     for (const warning of snapshotWarnings) console.log(warning);
   }

@@ -175,7 +175,7 @@ flowchart LR
 /agent-duet build                     让引擎在独立 worktree 中实现任务
 /agent-duet audit                     一次性只读审计，输出发现报告
 /agent-duet code -- 检查迁移          `--` 后面的文字指定审查重点
-/agent-duet code --engine agy         用 agy 代替 Codex（适用于任何模式）
+/agent-duet code --engine agy         开始会话时选择 agy
 /agent-duet status                    当前进度（压缩上下文后也适用）
 /duet                                 打开实时面板
 ```
@@ -190,7 +190,7 @@ flowchart LR
 
 **引擎**在会话开始时用 `--engine codex|agy` 选择。省略时先取 `AGENT_DUET_ENGINE`，再默认为 `codex`。会话会固定使用所选引擎：`reply`、`review` 和 `retry` 都不能更换，要换引擎请新建会话。0.12.0 之前的会话没有引擎字段，仍按 Codex 会话处理。
 
-**两个引擎通用的选项：** `--max-rounds N`（默认 10）、`--model`、`--effort`、`--timeout-min`（每轮时限，默认不限制）和 `--sandbox`（默认 `inherit`）。`reply`、`review` 和 `retry` 可以更换模型或推理级别。各引擎如何理解这些选项，见[引擎差异](#引擎差异)。
+**两个引擎通用的启动选项：** `--max-rounds N`（默认 10）、`--model`、`--effort`、`--timeout-min`（每轮时限，默认不限制）和 `--sandbox`（默认 `inherit`）。要更改沙箱模式，请启动新会话。`reply`、`review` 和 `retry` 可以更换模型、推理级别和时限。各引擎如何理解这些选项，见[引擎差异](#引擎差异)。
 
 ## 协商过程
 

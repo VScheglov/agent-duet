@@ -367,7 +367,10 @@ export async function agyTests(test, parent) {
       assert.match(r.out, /Model: gemini-3\.8-flash-low · family gemini-3\.8-flash \(config\) · low/);
       assert.equal(x.modelCalls(), 1);
       assert.equal(Object.hasOwn(eventsOf(x, 'agy')[0].init, 'model'), false);
-      for (const cmd of ['status', 'report', 'list']) assert.equal(x.run([cmd, '--session', x.state().id]).code, 0);
+      for (const args of [['status', '--session', x.state().id], ['report', '--session', x.state().id], ['list']]) {
+        const displayed = x.run(args);
+        assert.equal(displayed.code, 0, displayed.err);
+      }
       assert.equal(x.modelCalls(), 1, 'read-only session commands must not fetch the catalog');
     }
     const x = setup([{ reply: review(), model: 'gemini-4-hydrogen-medium' }, { reply: review(), noFullTranscript: true, noTranscript: true }]);

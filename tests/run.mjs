@@ -603,6 +603,7 @@ await test('plan on stdin; the round limit overrides the policy', () => {
   });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Decision: ESCALATE — round limit 1 reached \(enforced by duet\.mjs\)/);
+  assert.equal(state(sessionId(r.out)).decision.cause, 'round-limit');
   assert.match(r.out, /plan\.md \(edit this file between rounds\)/);
   assert.match(calls()[0].prompt, /1\. Do it/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
@@ -617,6 +618,7 @@ await test('a throwing policy escalates instead of crashing', () => {
   });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Decision: ESCALATE — policy error: boom/);
+  assert.equal(state(sessionId(r.out)).decision.cause, 'policy');
 });
 
 await test('missing stdin fails fast instead of hanging', () => {
@@ -722,6 +724,89 @@ await test('--sandbox rejects an unknown mode before creating a session', () => 
   assert.equal(r.code, 2);
   assert.match(r.err, /--sandbox must be one of/);
   assert.equal(fs.readdirSync(home).length, before);
+});
+
+await test('Опечатка и чужой параметр каждой команды отклоняются до создания состояния', () => {
+  const { dir, run } = snapshotFixture('option-scope');
+  scriptCodex([]);
+  const cases = [
+    [['start', '--kind', 'code', '--sandox', 'read-only', '--max-round', '1'], '--sandox', '--sandbox'],
+    [['start', '--fresh'], '--fresh', '--kind'],
+    [['reply', '--issues', '-'], '--issues', '--responses'],
+    [['review', '--responses', '-'], '--responses', '--issues'],
+    [['retry', '--max-rounds', '10'], '--max-rounds', '--fresh'],
+    [['finish', '--all'], '--all', '--unreviewed'],
+    [['verify', '--unreviewed'], '--unreviewed', '--session'],
+    [['discard', '--fresh'], '--fresh', '--session'],
+    [['status', '--engine', 'codex'], '--engine', '--session'],
+    [['report', '--all'], '--all', '--session'],
+    [['list', '--session', 'id'], '--session', '--all'],
+    [['help', '--all'], '--all', '—'],
+  ];
+  for (const [args, rejected, supported] of cases) {
+    const result = run(args);
+    assert.equal(result.code, 2, result.err);
+    assert.ok(result.err.includes(`${args[0]} does not accept ${rejected}.`), result.err);
+    const options = result.err.match(/Allowed options: ([^.]+)/)?.[1].split(', ');
+    assert.ok(options?.includes(supported), result.err);
+    assert.ok(!options.includes(rejected), result.err);
+  }
+  assert.ok(!fs.existsSync(dir));
+  assert.ok(!fs.existsSync(fakeState));
+});
+
+await test('После прерывания режим доступа сохраняется, отказ предшествует блокировке', () => {
+  const { dir, file: subjectFile, run, ok } = snapshotFixture('retry-mode');
+  fs.writeFileSync(subjectFile, 'Изменение для ревью.\n');
+  scriptCodex([{ interrupt: true }, turn('approve', [])]);
+  const start = run(['start', '--kind', 'code', '--sandbox', 'read-only', '--sandbox', 'workspace-write']);
+  assert.equal(start.code, 1, start.err);
+  const sid = /retry --session (\S+)/.exec(start.err)[1];
+  assert.match(ok(['status', '--session', sid]), /^Model: .*Codex \(sandbox: workspace-write\)$/m);
+  const session = path.join(dir, sid);
+  const file = path.join(session, 'state.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const lock = path.join(session, 'lock');
+  fs.writeFileSync(lock, String(process.pid));
+  fs.chmodSync(session, 0o755);
+  for (const cmd of ['retry', 'review', 'reply']) {
+    const result = run([cmd, '--sandbox', 'read-only', '--session', sid]);
+    assert.equal(result.code, 2, result.err);
+    assert.match(result.err, /Choose --sandbox at start.*session uses workspace-write.*new session/);
+    assert.ok(result.err.includes('Allowed options:'));
+  }
+  const other = run(['status', '--session', sid, '--fresh']);
+  assert.equal(other.code, 2, other.err);
+  assert.match(other.err, /--fresh.*session uses workspace-write.*new session/);
+  assert.equal(fs.readFileSync(lock, 'utf8'), String(process.pid));
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.equal(fs.statSync(session).mode & 0o777, 0o755);
+  assert.equal(calls().length, 1);
+  fs.rmSync(lock);
+  const resumed = ok(['retry', '--session', sid, '--fresh', '--engine', 'codex', '--model', 'test-model', '--effort', 'high', '--timeout-min', '0']);
+  assert.match(resumed, /^Model: test-model · high · Codex \(sandbox: workspace-write\)$/m);
+  assert.ok(calls()[1].args.includes('sandbox_mode="workspace-write"'));
+});
+
+await test('Диагностика старой сессии остаётся английской и сохраняет старое хранилище', () => {
+  const { cwd, env } = snapshotFixture('legacy-options');
+  const xdg = path.join(tmp, 'xdg-for-options');
+  const legacy = path.join(xdg, 'codex-duet');
+  const dir = path.join(legacy, 'old');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const language of ['ru', 'zh']) {
+    const file = path.join(dir, 'state.json');
+    const content = JSON.stringify({ id: 'old', kind: 'code', cwd, language, codex: {}, rounds: [] });
+    fs.writeFileSync(file, content);
+    const result = duet(['retry', '--sandbox', 'workspace-write'], {
+      cwd, env: { ...env, AGENT_DUET_HOME: '', XDG_STATE_HOME: xdg },
+    });
+    assert.equal(result.code, 2, result.err);
+    assert.match(result.err, /retry does not accept --sandbox.*Choose --sandbox at start.*session uses read-only.*new session/);
+    assert.equal(fs.readFileSync(file, 'utf8'), content);
+    assert.deepEqual(fs.readdirSync(legacy), ['old']);
+    assert.deepEqual(fs.readdirSync(xdg), ['codex-duet']);
+  }
 });
 
 // ---- review findings C1–C6 of the first dogfooding round
@@ -855,6 +940,7 @@ await test('C3: the reviewer cannot close an issue parked for the owner', () => 
   const c1 = state(sid).issues.C1;
   assert.deepEqual([c1.status, c1.parked], ['open', true]);
   assert.match(r.out, /Decision: ESCALATE — only issues parked for the owner remain/);
+  assert.equal(state(sid).decision.cause, 'parked');
 });
 
 await test('C4: a reply that repeats an issue id fails the round and leaves the ledger alone', () => {
@@ -967,8 +1053,9 @@ await test('build: the review reaches Codex, its fixes come back as the round di
   scriptCodex([{
     ...author('greet falls back for empty names', [{ id: 'C1', action: 'fixed', note: 'greet.js:1' }]),
     write: { 'greet.js': 'export const greet = (n) => `hi ${n || "there"}`;\n' },
+    stage: ['greet.js'],
   }]);
-  const r = duet(['review', '--session', buildId, '--issues', '-'], { input: reviewJSON('revise', [reviewIssue('C1', 'open')]) });
+  const r = duet(['review', '--session', buildId, '--issues', '-', '--max-rounds', '9', '--engine', 'codex', '--model', 'test-model', '--effort', 'medium', '--timeout-min', '0'], { input: reviewJSON('revise', [reviewIssue('C1', 'open')]) });
   assert.equal(r.code, 0, r.err);
   const [call] = calls();
   assert.deepEqual(call.args.slice(0, 3), ['exec', 'resume', state(buildId).codex.threadId]);
@@ -986,6 +1073,7 @@ await test('build: approval ends the loop; finish commits on the branch and remo
   assert.match(r.out, /finish --session/);
   assert.ok(!fs.existsSync(fakeState), 'no Codex turn after an approval');
   const { subject, approval, rounds } = state(buildId);
+  assert.equal(git(['show', ':greet.js'], subject.worktree), git(['show', `${approval.tree}:greet.js`], subject.worktree));
   assert.equal(approval.tree, rounds.at(-1).snapshot.tree);
   assert.equal(approval.round, 2);
   assert.ok(!Number.isNaN(Date.parse(approval.at)));
@@ -1594,6 +1682,68 @@ await test('review: an unclear re-check of a purported fix leaves the earlier na
   }
 });
 
+function assertRequestDecision(ledger, rounds) {
+  assert.equal(ledger.phase, 'escalated');
+  assert.equal(ledger.approval, undefined);
+  assert.equal(ledger.decision.cause, 'request-check');
+  assert.deepEqual(ledger.decision.requestCheckRounds, rounds);
+  assert.deepEqual(ledger.decision.issues, []);
+  assert.equal(ledger.issues.C1.status, 'open');
+}
+
+function assertRequestFirst(result, checks, unrelated) {
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /Decision: ESCALATE/);
+  const issuesAt = result.out.indexOf('### Open (1)');
+  assert.ok(issuesAt > 0 && result.out.slice(issuesAt).includes(unrelated.title), result.out);
+  const beforeIssues = result.out.slice(0, issuesAt);
+  for (const [speaker, round, check] of checks) {
+    const line = beforeIssues.split('\n').find((entry) => entry.includes(speaker) && entry.includes(check.notes));
+    assert.ok(line && line.includes(`round ${round}`) && line.includes(check.status), beforeIssues);
+  }
+  assert.match(beforeIssues, /ask the owner first/i);
+  assert.doesNotMatch(result.out, /### Needs the owner's decision/);
+}
+
+await test('При открытом C1 ревью выводит вопрос о JSON из решающего раунда', () => {
+  const unrelated = issue('C1', 'open', 'low', { title: 'Регистр имён' });
+  const narrowed = { status: 'narrowed', notes: 'Вы просили JSON. Экспорт отсутствует.' };
+  const unclear = { status: 'unclear', notes: 'Не удалось повторно проверить экспорт.' };
+  scriptCodex([turn('approve', [unrelated], narrowed), turn('approve', [unrelated], unclear)]);
+  const start = duet(['start', '--kind', 'code', '--brief', '-'], { input: ownerBrief, env: realPolicy });
+  const checks = [['Codex', 1, narrowed]];
+  assertRequestFirst(start, checks, unrelated);
+  const sid = sessionId(start.out);
+  const second = duet(['reply', '--session', sid, '--responses', '-'], {
+    input: responses('Проверить экспорт ещё раз.', [{ id: 'C1', action: 'fixed', note: 'Регистр исправлен.' }]), env: realPolicy,
+  });
+  const ledger = state(sid);
+  assertRequestDecision(ledger, { reviewer: 1 });
+  assert.equal(ledger.rounds[1].request_check.status, 'unclear');
+  for (const result of [second, duet(['status', '--session', sid])]) {
+    assertRequestFirst(result, checks, unrelated);
+    const latestAt = result.out.indexOf(unclear.notes);
+    assert.ok(latestAt === -1 || result.out.indexOf(narrowed.notes) < latestAt, result.out);
+  }
+  const statePath = path.join(home, sid, 'state.json');
+  for (const language of ['ru', 'zh']) {
+    fs.writeFileSync(statePath, JSON.stringify({ ...ledger, language }));
+    const status = duet(['status', '--session', sid]);
+    assertRequestFirst(status, checks, unrelated);
+    assert.match(status.out, /^Model: .*Codex \(sandbox: inherit\)$/m);
+    assert.match(status.out, /Decision: ESCALATE — the reviewer reports in round 1/);
+    assert.match(status.out, /### Owner decision on the request/);
+  }
+  delete ledger.decision.cause;
+  delete ledger.decision.requestCheckRounds;
+  ledger.decision.issues = ['C1'];
+  fs.writeFileSync(statePath, JSON.stringify(ledger));
+  const legacy = duet(['status', '--session', sid]);
+  assert.equal(legacy.code, 0, legacy.err);
+  assert.match(legacy.out, /Owner's request: unclear/);
+  assert.match(legacy.out, /### Needs the owner's decision\n- \*\*C1\*\*/);
+});
+
 await test('older and malformed Codex checks normalize to unclear without crashing', () => {
   for (const request_check of [undefined, null, [], 'matches', { status: 'wrong', notes: 'x' }, { status: 'matches' }, { status: 'matches', notes: 1 }]) {
     scriptCodex([turn('approve', [], request_check)]);
@@ -1759,10 +1909,15 @@ await test('an owner ruling still gives Codex a turn after a request-check disag
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
   const gap = reviewIssue('C1', 'open', { severity: 'medium', title: 'Request: retain JSON export', body: narrowed.notes });
-  const approve = (extra) => duet(['review', '--session', sid, '--issues', '-'], {
-    input: reviewJSON('approve', [{ ...gap, ...extra }]), env: realPolicy,
+  const approve = (extra, others = []) => duet(['review', '--session', sid, '--issues', '-'], {
+    input: reviewJSON('approve', [{ ...gap, ...extra }, ...others]), env: realPolicy,
   });
-  assert.match(approve({}).out, /Decision: ESCALATE.*enforced by duet.mjs/);
+  const unrelated = reviewIssue('C2', 'open', { severity: 'low', title: 'Регистр имён' });
+  assert.match(approve({}, [unrelated]).out, /Decision: ESCALATE.*enforced by duet.mjs/);
+  const withdrawal = approve({}, [{ ...unrelated, status: 'withdrawn', owner: true, reply: 'Оставить регистр имён.' }]);
+  assert.equal(withdrawal.code, 0, withdrawal.err);
+  assertRequestDecision(state(sid), { implementer: 1, reviewer: 1 });
+  assert.equal(calls().length, 1);
   const ruled = approve({ owner: true, reply: 'Owner decision: retain JSON export.' });
   assert.equal(ruled.code, 0, ruled.err);
   assert.equal(calls().length, 2);
@@ -1897,8 +2052,8 @@ await test('build: a post-approval review dates its own check separately from th
   const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
-  const review = (check) => duet(['review', '--session', sid, '--issues', '-'], {
-    input: reviewJSON('approve', [], check), env: realPolicy,
+  const review = (check, issues = []) => duet(['review', '--session', sid, '--issues', '-'], {
+    input: reviewJSON('approve', issues, check), env: realPolicy,
   });
   const ruling = review({ status: 'narrowed-accepted', notes: 'The owner accepts CSV only.', owner: true });
   assert.equal(ruling.code, 0, ruling.err);
@@ -1909,10 +2064,13 @@ await test('build: a post-approval review dates its own check separately from th
   assert.equal(state(sid).rounds[1].kind, 'post-approval');
 
   const unclear = { status: 'unclear', notes: 'The new CSV has not been verified.' };
-  const pending = review(unclear);
-  assert.equal(pending.code, 0, pending.err);
-  assert.match(pending.out, /Decision: ESCALATE/);
-  assert.equal(state(sid).approval, undefined);
+  const unrelated = reviewIssue('C1', 'open', { severity: 'low', title: 'Регистр имён' });
+  const pending = review(unclear, [unrelated]);
+  for (const result of [pending, duet(['status', '--session', sid])]) {
+    assertRequestFirst(result, [['Codex', 1, narrowed], ['Claude', 2, unclear]], unrelated);
+    assert.ok(result.out.indexOf(unclear.notes) < result.out.indexOf(narrowed.notes), result.out);
+  }
+  assertRequestDecision(state(sid), { implementer: 1, reviewer: 2 });
   const verified = review(matchingRequest);
   assert.equal(verified.code, 0, verified.err);
   assert.match(verified.out, /Decision: DONE/, 'the latest implementer check is still covered in round 2');
@@ -1933,6 +2091,70 @@ await test('build: a post-approval review dates its own check separately from th
   assert.equal(calls().length, 1);
   assert.equal(duet(['discard', '--session', sid]).code, 0);
 });
+
+for (const ruling of ['withdrawn', 'open']) {
+  await test(`Сборка сохраняет C1 за владельцем до решения ${ruling}`, () => {
+    const first = (status, extra) => reviewIssue('C1', status, { severity: 'medium', ...extra });
+    const second = (status) => reviewIssue('C2', status);
+    const wait = { id: 'C1', action: 'needs-user', note: 'Формат должен выбрать владелец.' };
+    const fix = { id: 'C2', action: 'fixed', note: 'Исправлено.' };
+    scriptCodex([
+      author('Готово к проверке.'),
+      author('Первый ответ.', [wait, fix]),
+      author('Повторная правка.', [fix, { id: 'C1', action: 'fixed', note: 'Лишний ответ из истории.' }]),
+      author('Решение владельца выполнено.', [{ id: 'C1', action: 'fixed', note: 'Формат изменён.' }]),
+    ]);
+    const start = duet(['start', '--kind', 'build', '--subject', '-', '--language', 'ru'], { input: requestSpec, env: realPolicy });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    const review = (verdict, issues, env = realPolicy) => {
+      const result = duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON(verdict, issues), env });
+      assert.equal(result.code, 0, result.err);
+      return state(sid);
+    };
+    const issues = [first('open'), second('open')];
+    const afterSecond = review('revise', issues);
+    assert.equal(afterSecond.issues.C1.parked, true);
+    const afterThird = review('revise', issues);
+    const sentIssues = /<review_issues>([\s\S]*?)<\/review_issues>/.exec(calls()[2].prompt)?.[1];
+    assert.match(sentIssues, /C2 \[high\]/);
+    assert.doesNotMatch(sentIssues, /\bC1\b/);
+    const parked = afterThird.issues.C1;
+    assert.equal(parked.parked, true);
+    assert.deepEqual(parked.author, afterSecond.issues.C1.author);
+    assert.equal(parked.history.at(-1).by, 'duet');
+    assert.equal(parked.history.at(-1).round, 3);
+    assert.match(parked.history.at(-1).note, /still awaits the owner's decision/);
+    for (const status of ['resolved', 'withdrawn', 'open', null]) {
+      const result = review('approve', [second('resolved'), ...(status ? [first(status)] : [])]);
+      assert.equal(result.phase, 'escalated');
+      assert.deepEqual(result.decision.issues, ['C1']);
+      assert.equal(result.approval, undefined);
+      assert.equal(result.issues.C1.status, 'open');
+      assert.equal(result.issues.C1.parked, true);
+      assert.equal(calls().length, 3);
+    }
+    const premature = review('approve', [], { FIXTURE_DECISIONS: '{"3":"done"}' });
+    assert.equal(premature.decision.cause, 'parked');
+    assert.match(premature.decision.reason, /parked issues still await the owner's decision/);
+    assert.equal(premature.phase, 'escalated');
+    assert.equal(premature.approval, undefined);
+    let result;
+    if (ruling === 'open') {
+      const resumed = review('approve', [first('open', { owner: true, reply: 'Изменить формат.' })]);
+      assert.equal(resumed.issues.C1.parked, false);
+      assert.equal(resumed.issues.C1.author.round, 4);
+      assert.match(calls()[3].prompt, /Owner decision \(final\): Изменить формат\./);
+      result = review('approve', [first('resolved')]);
+    } else {
+      result = review('approve', [first('withdrawn', { owner: true, reply: 'Сохранить текущий формат.' })]);
+      assert.equal(calls().length, 3);
+    }
+    assert.equal(result.phase, 'done');
+    assert.equal(result.approval.tree, result.rounds.at(-1).snapshot.tree);
+    assert.equal(duet(['discard', '--session', sid]).code, 0);
+  });
+}
 
 await test('a request ruling does not override an unrelated parked build issue', () => {
   const first = reviewIssue('C1', 'open');
@@ -2114,7 +2336,7 @@ await test('model check: a display name resolves to its id; reply --effort switc
   const r = duet(['start', '--kind', 'file', '--subject', 'a.js', '--model', 'GPT-6-Astra', '--effort', 'MAX'], { env: withCatalog });
   assert.equal(r.code, 0, r.err);
   const sid = sessionId(r.out);
-  assert.match(r.out, /^Model: gpt-6-astra · max$/m);
+  assert.match(r.out, /^Model: gpt-6-astra · max · Codex \(sandbox: inherit\)$/m);
   const [first] = calls();
   assert.deepEqual(first.args.slice(first.args.indexOf('-m'), first.args.indexOf('-m') + 2), ['-m', 'gpt-6-astra']);
   assert.ok(first.args.includes('model_reasoning_effort="max"'));
@@ -2123,7 +2345,7 @@ await test('model check: a display name resolves to its id; reply --effort switc
   });
   assert.equal(bad.code, 2);
   assert.equal(state(sid).codex.effort, 'max', 'a refused switch changes nothing');
-  const r2 = duet(['reply', '--session', sid, '--responses', '-', '--effort', 'high'], {
+  const r2 = duet(['reply', '--session', sid, '--responses', '-', '--effort', 'high', '--engine', 'codex', '--model', 'gpt-6-astra', '--timeout-min', '0', '--max-rounds', '12'], {
     env: withCatalog, input: responses('x', [{ id: 'C1', action: 'fixed', note: 'done' }]),
   });
   assert.equal(r2.code, 0, r2.err);
@@ -2152,7 +2374,7 @@ await test('model check: without a catalog nothing is checked; retry --model men
   assert.equal(fixed.code, 0, fixed.err);
   assert.ok(calls()[1].args.includes('gpt-6-astra'));
   assert.equal(state(sid).codex.model, 'gpt-6-astra');
-  assert.match(fixed.out, /^Model: gpt-6-astra · ultra \(config\)$/m);
+  assert.match(fixed.out, /^Model: gpt-6-astra · ultra \(config\) · Codex \(sandbox: inherit\)$/m);
   assert.deepEqual(state(sid).rounds.at(-1).codexModel, { model: 'gpt-6-astra', effort: 'ultra', fromConfig: ['effort'] });
 });
 
@@ -2176,7 +2398,7 @@ await test("fast: config.toml's tier marks a turn until Codex's log tells otherw
   const r = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: withFast });
   assert.equal(r.code, 0, r.err);
   const sid = sessionId(r.out);
-  assert.match(r.out, /^Model: gpt-6\.1-sol \(config\) · max \(config\) · ⚡ Fast \(config\)$/m);
+  assert.match(r.out, /^Model: gpt-6\.1-sol \(config\) · max \(config\) · ⚡ Fast \(config\) · Codex \(sandbox: inherit\)$/m);
   assert.deepEqual(state(sid).rounds[0].codexModel,
     { model: 'gpt-6.1-sol', effort: 'max', fromConfig: ['model', 'effort', 'tier'], tier: 'priority' });
   // round 2 resumes the thread: Codex logs the standard tier as the turn begins, although config.toml asks
@@ -2199,7 +2421,7 @@ await test('fast: a model whose catalog entry lacks the tier is not marked', () 
   scriptCodex([turn('approve', [])]);
   const r = duet(['start', '--kind', 'file', '--subject', 'a.js', '--model', 'gpt-6-luna'], { env: withFast });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /^Model: gpt-6-luna · max \(config\)$/m);
+  assert.match(r.out, /^Model: gpt-6-luna · max \(config\) · Codex \(sandbox: inherit\)$/m);
   assert.equal(state(sessionId(r.out)).rounds[0].codexModel.tier, undefined);
 });
 
@@ -2414,6 +2636,7 @@ await test('integrity/code revise cannot approve through the policy', () => {
     assert.equal(r.code, 0, r.err);
     const st = state(sessionId(r.out));
     assert.equal(st.phase, 'escalated');
+    assert.equal(st.decision.cause, 'revise');
     assert.equal(st.approval, undefined);
     assert.equal(calls().length, 1);
   }
@@ -2720,6 +2943,10 @@ await test('integrity/finish preserves unstaged and untracked post-commit edits 
   assert.match(f.out, /never-reviewed.*hook\.txt/);
   fs.unlinkSync(hook);
   approveBuild(sid);
+  const conflict = duet(['finish', '--session', sid], { env: gitIdentity });
+  assert.notEqual(conflict.code, 0, conflict.out);
+  assert.match(conflict.err, /"reviewed\.txt"/);
+  git(['add', '--', 'reviewed.txt'], worktree);
   assert.equal(duet(['finish', '--session', sid], { env: gitIdentity }).code, 0);
   assert.equal(git(['show', branch + ':hook.txt'], dir), 'generated\n');
 });
@@ -2990,6 +3217,58 @@ await test('integrity/a build reports an untouched index and fails on divergent 
   assert.match(partial.out, /Staged tree differs[\s\S]*reviewed\.txt/);
   git(['add', 'reviewed.txt'], worktree);
   assert.equal(duet(['verify', '--session', sid]).code, 0);
+});
+
+for (const options of [[], ['--unreviewed']]) {
+  await test(`finish ${options.join(' ')} сохраняет расходящуюся версию в индексе до решения владельца`, () => {
+    const dir = approvalRepo();
+    scriptCodex([{ ...author('Добавлен a.txt'), write: { 'a.txt': 'A\n' } }]);
+    const start = duet(['start', '--kind', 'build', '--subject', '-', '--language', 'zh'], { cwd: dir, input: requestSpec });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    approveBuild(sid);
+    const saved = state(sid);
+    const { branch, worktree, base } = saved.subject;
+    const file = path.join(worktree, 'a.txt');
+    fs.writeFileSync(file, 'B\n');
+    git(['add', '--', 'a.txt'], worktree);
+    fs.writeFileSync(file, 'A\n');
+    const verify = duet(['verify', '--session', sid]);
+    assert.equal(verify.code, 1, verify.out);
+    assert.match(verify.out, /unapproved staged content: "a\.txt"/);
+    const index = path.resolve(worktree, git(['rev-parse', '--git-path', 'index'], worktree).trim());
+    const indexBefore = fs.readFileSync(index);
+    const finish = () => duet(['finish', '--session', sid, ...options], { env: gitIdentity });
+    const refused = finish();
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.err, /The staged version differs from the working files/);
+    for (const snippet of ['"a.txt"', 'git restore --staged', 'git add', 'git restore --worktree', 'review']) {
+      assert.ok(refused.err.includes(snippet), refused.err);
+    }
+    assert.deepEqual(fs.readFileSync(index), indexBefore);
+    assert.equal(git(['show', ':a.txt'], worktree), 'B\n');
+    assert.equal(git(['rev-parse', branch], dir).trim(), base);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'A\n');
+    assert.deepEqual(state(sid), saved);
+    git(['restore', '--staged', 'a.txt'], worktree);
+    const finished = finish();
+    assert.equal(finished.code, 0, finished.err);
+    assert.equal(git(['show', `${branch}:a.txt`], dir), 'A\n');
+    assert.equal(fs.existsSync(worktree), false);
+  });
+}
+
+await test('finish называет до десяти путей и указывает, сколько осталось', () => {
+  const { sid, worktree } = approvalBuild();
+  approveBuild(sid);
+  const files = Array.from({ length: 12 }, (_, index) => `stage-${String(index).padStart(2, '0')}.txt`);
+  for (const file of files) fs.writeFileSync(path.join(worktree, file), 'B\n');
+  git(['add', '--', ...files], worktree);
+  for (const file of files) fs.unlinkSync(path.join(worktree, file));
+  const refused = duet(['finish', '--session', sid]);
+  assert.notEqual(refused.code, 0, refused.out);
+  for (const [index, file] of files.entries()) assert.equal(refused.err.includes(file), index < 10, refused.err);
+  assert.match(refused.err, /2 more/);
 });
 
 await test('integrity/legacy pending review replays its full feedback before approving new content', () => {

@@ -142,6 +142,7 @@ export const ru: Locale = {
   chipQueued: (ahead: number | null) => ahead === null ? 'В очереди' : `В очереди · №${ahead + 1}`,
   chipClaudeTurn: 'Ход Claude',
   chipDecision: 'Нужно решение',
+  requestDecision: 'Нужно решение по запросу',
   chipFailed: 'Сбой',
   chipDone: 'Готово',
   chipDiscarded: 'Отменено',
@@ -154,6 +155,9 @@ export const ru: Locale = {
   retryHint: 'Попроси Claude повторить этот раунд.',
   needsALook: 'Требует внимания',
   requestGuidance: 'Скажи Claude, принимаешь ли ты результат или что ещё нужно изменить.',
+  requestOptions: { require: 'Выполнить требование', accept: 'Принять как есть' },
+  requestDecisionMessage: (id: string, choice: string, check: string) =>
+    `agent-duet ${id}: моё решение по запросу — «${choice}».\n${check}\nПродолжай цикл agent-duet.`,
   widgetDecision: (ids: string) => ids ? `Нужно твоё решение: ${ids}` : 'Посмотри результаты сверки с запросом',
   taskCounts: (running: number, queued: number, total: number) =>
     ['Задачи', running && `идут ${running}`, queued && `в очереди ${queued}`, `всего ${total}`].filter(Boolean).join(' · '),
@@ -189,7 +193,7 @@ export const ru: Locale = {
   nowHeading: 'Сейчас',
   now: (what: string) => `Сейчас: ${what}`,
   commandsCompleted: (n: number) => `команд выполнено: ${n}`,
-  requestCheck: (who: string, status: string, notes: string) => `Проверка запроса (${who}) · ${status}${notes ? ` — ${notes}` : ''}`,
+  requestCheck: (who: string, status: string, notes: string, round?: number) => `Проверка запроса (${who}${round === undefined ? '' : `, раунд ${round}`}) · ${status}${notes ? ` — ${notes}` : ''}`,
   yourDecision: 'Нужно твоё решение',
   chooseCodex: (selected: boolean, engine = 'Codex') => `${selected ? '● ' : ''}Прав ${engine}`,
   chooseClaude: (selected: boolean) => `${selected ? '● ' : ''}Прав Claude`,

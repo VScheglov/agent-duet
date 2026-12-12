@@ -44,7 +44,7 @@ function linkLegacy(current, legacy) {
   }
 }
 
-export function stateRoot() {
+export function stateRoot({ readOnly = false } = {}) {
   const explicit = duetEnv('HOME');
   if (explicit) return explicit;
   const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
@@ -52,6 +52,7 @@ export function stateRoot() {
   const legacy = path.join(base, 'codex-duet');
   const marker = path.join(current, MIGRATING);
   const destination = entry(current);
+  if (readOnly) return !destination && entry(legacy)?.isDirectory() ? legacy : current;
   if (destination) {
     // An independent old root (including a dangling link) wins its own name and is never replaced.
     if (!destination.isDirectory() || entry(legacy)) return current;
