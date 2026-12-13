@@ -15,6 +15,8 @@
 | Журналы | `round-N.events.jsonl` | Сырой `round-N.agy.jsonl` и нормализованный `round-N.events.jsonl` |
 | Fast | См. [Fast (только Codex)](#fast-только-codex) | Нет |
 
+Codex принимает имена из каталога, например `--model "GPT-6.1 Terra"`. Если на верхнем уровне `config.toml` задан `default_permissions` или `permission_profile`, используй `--sandbox inherit` или убери этот ключ перед явным выбором режима. `doctor` показывает имя ключа. Для аудита в Codex всегда нужен режим только для чтения.
+
 ### Как выбрать модель agy
 
 Обычно указывают семейство и уровень: `--model gemini-4-carbon --effort high`. Пару «модель и уровень» agy называет *slug*, например `gemini-3.8-flash-low`; список даёт `agy models`. Slug, отображаемое имя и имя семейства принимаются в любом регистре.

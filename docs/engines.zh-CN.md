@@ -15,6 +15,8 @@
 | 日志 | `round-N.events.jsonl` | 原始 `round-N.agy.jsonl`，规范化的 `round-N.events.jsonl` |
 | Fast | 见 [Fast（仅 Codex）](#fast仅-codex) | 无 |
 
+Codex 接受目录中的显示名称，例如 `--model "GPT-6.1 Terra"`。若 `config.toml` 顶层设置了 `default_permissions` 或 `permission_profile`，请使用 `--sandbox inherit`，或先移除该键再显式选择模式。`doctor` 会显示键名。Codex 审计始终需要只读模式。
+
 ### 选择 agy 模型
 
 通常指定系列和级别：`--model gemini-4-carbon --effort high`。agy 把每个“模型加级别”的组合称为 *slug*，例如 `gemini-3.8-flash-low`；`agy models` 会列出全部 slug。slug、显示名称和系列名称都不区分大小写。

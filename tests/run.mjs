@@ -12,6 +12,7 @@ import { confirmVerification } from '../scripts/verification.mjs';
 import { checkQuotes } from '../scripts/quotes.mjs';
 import { matchingTests, normalizationTests } from './verification.mjs';
 import { agyTests } from './agy.mjs';
+import { recoveryTests } from './recovery.mjs';
 import { documentation } from './documentation.mjs';
 import { compatibilityTests } from './compatibility.mjs';
 
@@ -89,7 +90,7 @@ function assertCheckDirectoryRule(prompt) {
 }
 
 // Fingerprints of the default prompts. Callers replace only fixture paths and Git identifiers.
-const promptHash = (prompt) => createHash('sha256').update(prompt).digest('hex');
+const promptHash = (prompt) => createHash('sha256').update(prompt.replace(/((?:DATA|INPUT) )[a-f0-9]{32}/g, '$1<token>')).digest('hex');
 
 function isAlive(pid) {
   try {
@@ -140,6 +141,7 @@ async function test(name, fn) {
   console.log(`ok - ${name}`);
 }
 
+await recoveryTests(test);
 await test('documentation: links, anchors, landing pages and reference inventory', documentation);
 
 function snapshotFixture(name) {
@@ -666,6 +668,7 @@ await test('round 1: diff includes untracked files, the sandbox is inherited, fo
   assert.match(call.prompt, /You may run whatever helps to verify the subject/);
   assert.match(call.prompt, /\+export const b = 1;/);
   assert.match(call.prompt, /null safety/);
+  assert.match(call.prompt, /<\/output_contract>[\s\S]*BEGIN DATA ([a-f0-9]{32})\n<diff>\n[\s\S]*\+export const b = 1;[\s\S]*<\/diff>\nEND DATA \1/);
   assert.doesNotMatch(call.prompt, /\{\{/);
   assert.equal(state(id).round, 1);
 });
@@ -695,6 +698,11 @@ await test('round 2: resume inherits the sandbox too, interdiff is sent, dispute
   assert.ok(!call.args.some((a) => a.startsWith('sandbox_mode')), 'inherit on resume too');
   assert.match(call.prompt, /-export const a = 2;\n\+export const a = 3;/);
   assert.match(call.prompt, /not reachable/);
+  const token = /BEGIN INPUT ([a-f0-9]{32})/.exec(call.prompt)[1];
+  for (const tag of ['author_summary', 'author_responses', 'request_ruling']) {
+    assert.ok(call.prompt.includes(`BEGIN INPUT ${token}\n<${tag}>`));
+  }
+  assert.match(call.prompt, /<\/rules_for_this_round>[\s\S]*<\/output_contract>[\s\S]*BEGIN DATA ([a-f0-9]{32})\n<changes_since_previous_round>[\s\S]*<\/changes_since_previous_round>\nEND DATA \1/);
   assert.match(call.prompt, /next free id is C3/);
   const s = state(id);
   assert.equal(s.issues.C1.status, 'resolved');
@@ -763,7 +771,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
   assertCheckDirectoryRule(calls()[0].prompt);
-  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), 'ad22ae1fd30fd00742ef7b6356345a702cf0cea25b53b3b8d7602d98a5de88fd',
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '0e49464449756f00720be7019dd9abb3797d04d796c322bbb1025d274392cbb6',
     'a review without a language keeps the default prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
@@ -891,8 +899,12 @@ await test('--sandbox read-only is forced on start and on resume', () => {
   assert.doesNotMatch(first.prompt, /git worktree add|throwaway copy/);
 });
 
+function outsideMaterial(prompt) {
+  return prompt.replace(/^BEGIN DATA ([a-f0-9]{32})\n[\s\S]*?^END DATA \1$/gm, '');
+}
+
 function snapshotCopyCommand(prompt, tree) {
-  const commands = [...prompt.matchAll(/^```sh\n([^\n]+)\n```$/gm)];
+  const commands = [...outsideMaterial(prompt).matchAll(/^```sh\n([^\n]+)\n```$/gm)];
   assert.equal(commands.length, 1, 'one copyable shell command per prompt');
   const command = commands[0][1];
   assert.ok(command.includes(tree), 'the command identifies the reviewed tree');
@@ -1133,12 +1145,6 @@ await test('C1: a lock left by a crashed run goes to exactly one of two racers',
   fs.writeFileSync(path.join(home, sid, 'lock'), dead); // as if that run had crashed holding the lock
   const payload = responses('fixed', [{ id: 'C1', action: 'fixed', note: 'done' }]);
   const racers = await Promise.all([1, 2].map(() => duetAsync(['reply', '--session', sid, '--responses', '-'], { cwd: tmp, env, input: payload })));
-  if (process.platform !== 'darwin') {
-    // without O_EXLOCK a stale lock is never broken automatically; a person deletes it, as the error says
-    for (const r of racers) assert.match(r.err, /stale lock/);
-    fs.rmSync(path.join(home, sid, 'lock'));
-    return;
-  }
   assert.deepEqual(racers.map((r) => r.code).sort(), [0, 2]);
   assert.match(racers.find((r) => r.code === 2).err, /busy/);
   assert.equal(calls().length, 2);
@@ -1291,13 +1297,14 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
   const legacyPrompt = call.prompt.replaceAll(s.subject.worktree, '<tree>').replaceAll(s.subject.branch, '<branch>')
     .replaceAll(s.subject.base.slice(0, 10), '<base>').replaceAll(s.subject.repo, '<repo>');
   assertCheckDirectoryRule(call.prompt);
-  assert.equal(promptHash(legacyPrompt), '6910b17137a29cab0432bae401d2f969ba4b347f44a58c92ee0a4a9b1efa9def',
+  assert.equal(promptHash(legacyPrompt), '551f0e1134204cc9caa2687a4a72b3b7a46d65a3fbe879b5392228ea24fe3a9b',
     'a build without a language keeps the default prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);
   assert.match(r.out, /"require": "", "accept": ""/);
   assert.match(r.out, /"choice": ""/);
   assert.match(r.out, /^\+export const greet/m);
+  assert.match(r.out, /review --session[\s\S]*BEGIN DATA ([a-f0-9]{32})\n\n### Branch vs base[\s\S]*\+export const greet[\s\S]*END DATA \1/);
   assert.match(r.out, /review --session/);
 });
 
@@ -1312,6 +1319,7 @@ await test('build: the review reaches Codex, its fixes come back as the round di
   const [call] = calls();
   assert.deepEqual(call.args.slice(0, 3), ['exec', 'resume', state(buildId).codex.threadId]);
   assert.match(call.prompt, /C1 \[high\] Issue C1/);
+  assert.match(call.prompt, /BEGIN INPUT ([a-f0-9]{32})\n<review_issues>[\s\S]*<\/review_issues>\nEND INPUT \1/);
   assertCheckDirectoryRule(call.prompt);
   assert.match(r.out, /C1 \[high\] Issue C1 → fixed: greet\.js:1/);
   assert.match(r.out, /^\+.*"there"/m);
@@ -4358,6 +4366,7 @@ await test('language: a start option overrides the variable, and the variable ov
     const saved = JSON.parse(fs.readFileSync(path.join(root, sessionId(r.out), 'state.json'), 'utf8'));
     assert.equal(saved.language, code);
     const prompt = calls()[0].prompt;
+    assert.match(prompt, /BEGIN INPUT [a-f0-9]{32}\n<task>/);
     assert.ok(prompt.includes(`<task>\n${input}\n</task>`), 'the owner’s text is preserved exactly');
     assertPromptLanguage(prompt.replace(input, ''), name);
     assert.ok(!fs.existsSync(stale));
@@ -4384,7 +4393,7 @@ await test('language: a missing, unknown or unreadable pane setting preserves th
     const r = duet(['start', '--kind', 'audit', '--subject', '-'], { cwd, input: 'Check the example.', env });
     assert.equal(r.code, 0, r.err);
     const legacyPrompt = calls()[0].prompt.replaceAll(cwd, '<repo>').replace(`branch ${branch} at ${head}`, 'branch <branch> at <head>');
-    assert.equal(promptHash(legacyPrompt), '90306b7d0be747493bee66ae6ed43a07cbadba62988863d50ff0da5460bfb71b', source);
+    assert.equal(promptHash(legacyPrompt), '0106aa2e9ef9edfe3e36497471a43fa6bb1176a1303632ecfc8899fe3b618975', source);
   }
 });
 
@@ -5380,7 +5389,7 @@ await test('large documents: each round names the saved copies to read and accep
   const sid = sessionId(r1.out);
   const checkPrompt = (docs) => {
     const prompt = calls()[0].prompt;
-    assert.match(prompt, /Read this round's saved copies/);
+    assert.match(outsideMaterial(prompt), /Read this round's saved copies/);
     for (const d of docs) assert.ok(prompt.includes(`Cite ${JSON.stringify(d.listed)}. Read ${JSON.stringify(d.snap)}`), prompt);
     assert.doesNotMatch(prompt, /<subject_file/);
   };

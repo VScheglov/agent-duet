@@ -33,6 +33,14 @@ const statePath = process.env.FAKE_CODEX_STATE;
 const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { calls: [] };
 const step = script[state.calls.length];
 const call = { args, prompt, cwd: process.cwd() };
+if (step?.exclusive) {
+  fs.writeFileSync(step.exclusive, String(process.pid), { flag: 'wx' });
+  process.once('exit', () => fs.rmSync(step.exclusive, { force: true }));
+}
+if (step?.probePid) call.pid = process.pid;
+if (step?.mustBeGone) {
+  try { process.kill(step.mustBeGone, 0); process.exit(9); } catch {}
+}
 if (step?.probeEnv) call.gitSelectors = step.probeEnv.filter((key) => key in process.env);
 state.calls.push(call);
 fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
@@ -58,6 +66,7 @@ function logRecord(threadId, type, payload) {
   fs.appendFileSync(path.join(dir, `rollout-2026-10-04T00-00-00-${threadId}.jsonl`), `${JSON.stringify(record)}\n`);
 }
 
+if (step?.selfKill) process.kill(process.pid, 'SIGKILL');
 if (!step || step.fail) {
   console.error(step?.fail || 'fake codex: no scripted reply left');
   process.exit(1);

@@ -15,6 +15,8 @@
 | Logs | `round-N.events.jsonl` | Raw `round-N.agy.jsonl`, normalized `round-N.events.jsonl` |
 | Fast | See [Fast (Codex only)](#fast-codex-only) | None |
 
+Codex accepts catalog display names such as `--model "GPT-6.1 Terra"`. With top-level `default_permissions` or `permission_profile` in `config.toml`, use `--sandbox inherit` or remove that key before choosing an explicit mode. `doctor` names the key. Codex audits always require read-only mode.
+
 ### Choosing an agy model
 
 Usually pass a family and a level: `--model gemini-4-carbon --effort high`. agy names each model-and-level pair with a *slug*, such as `gemini-3.8-flash-low`; `agy models` lists them. Slugs, display names and family names are accepted in any letter case.

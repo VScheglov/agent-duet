@@ -59,7 +59,7 @@ Your messages in the reviewed project get a session summary attached, so Claude 
 
 `/duet demo` restarts the local example at the decision. Click a choice or press `1` or `2` to see the result immediately. Nothing is sent. `/duet doctor` runs the setup checks in the current directory and shows the results in your interface language.
 
-`/duet` opens the pane. The Stop button and `/duet stop` stop the selected running or queued round. Before sending TERM, the module checks the Claude session and the selected attempt. It uses `ps` to verify the runner command and start time for the PID in the session lock. A PID can still be reused between that check and the signal. If the host cannot verify the process identity, Stop explains why it refused. Resume a stopped round with `retry`.
+`/duet` opens the pane. The Stop button and `/duet stop` check the selected task, Claude session and runner identity with `ps`. They call `stop --session <id>` for the selected running or queued attempt. The command waits up to 15 seconds. Exit 0 confirms the stop, 3 means nothing to stop and 4 means no acknowledgement. Check `status` after a timeout. Only older runners receive TERM directly after verification, with a small risk of PID reuse. Resume with `retry`.
 
 In **Settings**, use the switch next to the line above the prompt (`/duet band on|off`), notifications (`/duet toasts on|off`) or sound (`/duet sound on|off`). Select **▶ Preview** or run `/duet sound test` to hear the three cues, even with sound turned off. The module leaves a one-line `.ui-trace.json` trace for debugging. The runner handles session file updates.
 

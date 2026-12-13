@@ -169,7 +169,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
           return { exitCode: 0, stdout: '', stderr: '' };
         }
         if (argv[0] === 'node') {
-          if (argv[1] !== `${root}/scripts/duet.mjs` || argv[2] !== 'discard' || argv[3] !== '--session'
+          if (argv[1] !== `${root}/scripts/duet.mjs` || !['discard', 'stop'].includes(argv[2]) || argv[3] !== '--session'
             || argv.length !== 5 || !env.AGENT_DUET_HOME || options?.env?.AGENT_DUET_HOME !== env.AGENT_DUET_HOME) {
             throw new Error('unexpected runner call from the mod');
           }
@@ -178,6 +178,9 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
           return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
         }
         if (argv[0] === 'ps') {
+          if (argv.at(-1) === '42424242') return {
+            exitCode: 0, stdout: `Mon Jan  1 00:00:00 2024 node ${root}/scripts/duet.mjs start`, stderr: '',
+          };
           const r = spawnSync('ps', argv.slice(1), { encoding: 'utf8', env: { ...process.env, ...options?.env } });
           return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
         }

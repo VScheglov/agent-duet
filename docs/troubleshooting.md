@@ -4,6 +4,8 @@
 
 ## Troubleshooting
 
+After a crash, use `status`. For an interrupted start without a round, use `discard`. Otherwise `retry` checks the previous delegate’s process group, start time and command and stops a matching group before resuming. Answers already recorded with the round need no resubmission.
+
 ### agy (tested with 1.5.10)
 
 - **No output while starting.** agy waits for all configured MCP servers to connect before working. Check VPN and network access, and run `agy mcp list` with the same agy configuration: one unreachable server can hold up the turn. The queue and the background timeout still apply.

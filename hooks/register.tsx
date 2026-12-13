@@ -435,7 +435,8 @@ async function aliveOf($: EngineInterface, root: string, s: { id: string; mtimeM
   if (!failed && known && known.mtimeMs === s.mtimeMs && now - known.checkedAt <= 5000) return known
   const raw = Number(await $.fs.read(`${root}/${s.id}/lock`).catch(() => ''))
   const pid = Number.isSafeInteger(raw) && raw > 1 ? raw : 0
-  const gone = !pid || (await $.process.run(['kill', '-0', String(pid)])).exitCode !== 0
+  const attempt = s.st.pending?.startedAt ?? s.st.pending?.queuedAt ?? s.st.updatedAt
+  const gone = !pid || !await matchesRunner($, String(pid), s.id, Date.parse(attempt)).catch(() => false)
   const next = { pid, gone, checkedAt: now, mtimeMs: s.mtimeMs }
   if (!failed) liveness.set(s.id, next)
   return next
@@ -1023,6 +1024,14 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
     if (state.id !== view.id || (state.owner ?? null) !== view.owner || state.phase !== view.phase
       || state.pending?.round !== round || (view.isQueued ? state.pending.queuedAt : state.pending.startedAt) !== view.attemptAt
       || String(holder).trim() !== pid) return locale.stopUnverified
+    if (state.pending.stopRequests) {
+      const expected = JSON.stringify([view.owner, round, view.isQueued ? 'queuedAt' : 'startedAt', view.attemptAt])
+      const result = await $.process.run(['node', `${$.plugin.root}/scripts/duet.mjs`, 'stop', '--session', view.id], {
+        timeoutMs: 20000,
+        env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId, AGENT_DUET_STOP_ATTEMPT: expected },
+      })
+      return result.exitCode === 0 ? locale.stoppedRound(round) : result.exitCode === 3 ? locale.noRoundToStop(engineName(view)) : locale.stopTimeout
+    }
     const signal = await $.process.run(['kill', '-TERM', pid]).catch(() => null)
     return signal?.exitCode === 0 ? locale.stoppingRound(round, view.isQueued) : locale.stopFailed(view.pid)
   } catch {} // gone, stale, or the host cannot prove ownership
@@ -2064,7 +2073,7 @@ async function doctor($: EngineInterface) {
       const model = `${d.model} ${v.model ?? d.fallback}`
       const values: Record<string, string> = {
         node: `Node ${v.version}`, git: `Git ${v.version ?? d.missing}`,
-        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${d.effort} ${v.effort ?? d.fallback} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}`,
+        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${d.effort} ${v.effort ?? d.fallback} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
         agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model}`,
         engine: `${d.engine} · ${v.engine} (${v.source === 'default' ? d.fallback : v.source})`,
         state: `${d.state} · ${v.path} · ${d[v.access as 'writable' | 'creatable' | 'blocked']}`,

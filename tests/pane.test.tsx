@@ -123,6 +123,9 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   const dirs = [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
   on('fs.list', ($, e) => ({ value: e.path === STATE_ROOT ? dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) : [] }))
   on('fs.stat', ($, e) => {
+    if (e.path.endsWith('/scripts/duet.mjs')) {
+      return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: '/plugin/scripts/duet.mjs' } }
+    }
     if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages`) {
       return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
     }
@@ -597,8 +600,8 @@ const EVENTS = [
 ].map((e) => JSON.stringify(e)).join('\n')
 
 function runningPane($: Engine, on: On, surface: typeof SURFACES[number], events: string) {
-  on('process.run', ($, e) => e.argv.join(' ') === 'kill -0 4242' ? { value: {
-    exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+  on('process.run', ($, e) => e.argv[0] === 'ps' && e.argv.at(-1) === '4242' ? { value: {
+    exitCode: 0, stdout: `Mon Jan  1 00:00:00 2024 node /plugin/scripts/duet.mjs start`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
   } } : { deny: 'unexpected process' })
   return paneOver($, on, surface, {
     [`${ID}/state.json`]: RUNNING, [`${ID}/round-2.events.jsonl`]: events, [`${ID}/lock`]: '4242',

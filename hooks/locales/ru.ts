@@ -138,6 +138,8 @@ export const ru: Locale = {
   noRoundToStop: (engine = 'Codex') => `Сейчас нет раунда ${engine}, который можно остановить.`,
   stopUnverified: 'Не удалось подтвердить, что процесс относится к выбранному раунду.',
   stopForeign: 'Этот раунд ведёт другая сессия Claude.',
+  stoppedRound: (round: number) => `Раунд ${round} остановлен. Продолжить можно через retry.`,
+  stopTimeout: 'Раннер не подтвердил остановку за отведённое время.',
   stopFailed: (pid: number) => `Не удалось отправить сигнал раннеру (PID ${pid}). Возможно, он уже завершился.`,
   stoppingRound: (round: number, queued: boolean) => `Останавливаю раунд ${round}${queued ? ' в очереди' : ''}. Продолжить потом можно через retry.`,
   buildChooseCodex: (id: string, engine = 'Codex') => `- ${id}: прав ${engine} — сними замечание в ревью: status withdrawn, owner: true`,

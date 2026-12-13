@@ -864,7 +864,7 @@ await test('a running turn: the band names its model, the pane shows it and wrap
   fs.writeFileSync(path.join(home, failed, 'round-1.events.jsonl'), `${JSON.stringify(said)}\n`);
   const codexModel = { model: 'gpt-6.1-sol', effort: 'max', fromConfig: ['model', 'effort'] };
   rewrite(failed, () => ({ phase: 'awaiting-codex', pending: { round: 1, startedAt: new Date().toISOString(), codexModel } }));
-  fs.writeFileSync(path.join(home, failed, 'lock'), String(process.pid)); // a runner that lives
+  fs.writeFileSync(path.join(home, failed, 'lock'), '42424242'); // a runner that lives
   await E.tick();
   assert.match(lines(await E.render('AbovePrompt'))[0], /^⏳ Codex gpt-6\.1-sol\/max · r1\/10 · /);
   const pane = await openDetails(E);
@@ -1127,7 +1127,7 @@ await test('several tasks: the pane lists them, a row opens its details, footer 
   craft(T.one, { ...buildOf('task-one'), phase: 'awaiting-codex', round: 0, pending: { round: 1, startedAt: ago(65_000), codexModel } });
   craft(T.two, { ...buildOf('task-two', 'codex-duet'), phase: 'queued', round: 0, pending: { round: 1, queuedAt: ago(30_000) } });
   craft(T.three, { ...buildOf('task-three'), phase: 'escalated', round: 2, decision: { action: 'escalate', reason: 'r', issues: ['C1'] } });
-  for (const sid of [T.one, T.two]) fs.writeFileSync(path.join(home, sid, 'lock'), String(process.pid));
+  for (const sid of [T.one, T.two]) fs.writeFileSync(path.join(home, sid, 'lock'), '42424242');
   await E.tick();
   const rows = lines(await E.render('Pane'));
   assert.ok(rows.some((l) => /^Задачи · идут 1 · в очереди 1 · всего \d+$/.test(l)), rows.join('\n'));
@@ -1174,7 +1174,7 @@ await test('an audit: the list names it by its task; done, the pane shows its re
   const sid = '20991231-000004-dddd';
   const auditOf = { kind: 'audit', cwd: repo, maxRounds: 1, subject: { task: path.join(home, sid, 'task.md'), title: 'Audit the ledger rechecks' } };
   craft(sid, { ...auditOf, phase: 'awaiting-codex', round: 0, pending: { round: 1, startedAt: ago(20_000) } });
-  fs.writeFileSync(path.join(home, sid, 'lock'), String(process.pid));
+  fs.writeFileSync(path.join(home, sid, 'lock'), '42424242');
   await E.tick();
   assert.ok(lines(await E.render('Pane')).some((l) => l.includes('⏳ Audit the ledger rechecks · раунд 1/1 · 0:2')));
   await E.press(await E.render('Pane'), `task-${sid}`);
@@ -1558,7 +1558,7 @@ await test('the status chip names every phase, with the timer or queue place whe
   const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
   const pending = { round: 1, startedAt: ago(65_000), queuedAt: ago(65_000) };
   write();
-  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
   for (const [phase, tones, words] of [
     ['starting', ['suggestion', 'subtle', 'inactive'], /start/i],
     ['awaiting-codex', ['suggestion'], /running.*1:0\d/i],
@@ -1750,7 +1750,7 @@ for (const hasProgress of [true, false]) {
   await test(`a surface ${hasProgress ? 'with' : 'without'} Progress shows live work and closure without empty blocks`, async () => {
     const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' }, {}, undefined, { hasProgress });
     write({ phase: 'awaiting-codex', round: 0, rounds: [], issues: {}, decision: null, pending: { round: 1, startedAt: ago(5000) } });
-    fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
     await engine.tick();
     let pane = await engine.render('Pane');
     const now = byKey(pane, 'now');
@@ -1860,7 +1860,7 @@ for (const rejectRich of [true, 'validation']) {
 await test('the minimized desktop pane gives the task and one next step', async () => {
   const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
   write();
-  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
   for (const [state, color, next] of [
     [{ phase: 'awaiting-codex', pending: { round: 1, startedAt: ago(5000) } }, 'suggestion', /think/i],
     [escalation('C2'), 'warning', /decision.*C2/i],
@@ -1952,7 +1952,7 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
   } });
   const dismiss = async () => nodes(await engine.render('Pane')).find((n) => n.props.key === 'dismiss');
   assert.equal((await dismiss())?.props.label, 'Dismiss');
-  fs.writeFileSync(lock, String(process.pid));
+  fs.writeFileSync(lock, '42424242');
   await engine.tick();
   assert.equal(await dismiss(), undefined, 'the runner is still alive with a recorded failure');
   fs.rmSync(lock);
@@ -2189,8 +2189,10 @@ await test('Stop selects the focused queued runner and revalidates the running p
     const newest = new Date(Date.now() + 1000);
     fs.utimesSync(ledger, newest, newest);
     let duringStop;
+    let alreadyEnded = true;
     const engine = await boot(compiled, { env, cwd: repo, options: { language: 'en' }, stopChildren: children,
-      onProcess: ([program]) => {
+      onProcess: ([program, , command]) => {
+        if (program === 'node' && command === 'stop' && alreadyEnded) return { exitCode: 3, stdout: '', stderr: 'already ended' };
         if (program === 'ps' && duringStop) {
           duringStop();
           duringStop = undefined;
@@ -2216,12 +2218,15 @@ await test('Stop selects the focused queued runner and revalidates the running p
     assert.match((await mixed.command('duet', 'stop')).text, /verify/);
     fs.writeFileSync(queuedLock, String(children[1].pid));
     await select(queued);
+    assert.match((await engine.command('duet', 'stop')).text, /There is no Codex round to stop/);
+    alreadyEnded = false;
     const stopped = await engine.command('duet', 'stop');
-    assert.match(stopped.text, /Stopping queued round 1/);
+    assert.match(stopped.text, /Stopped round 1/);
+    assert.ok(engine.procs.some(cmd => cmd.endsWith(`stop --session ${queued}`)));
     await waitFor(() => records().some((s) => s.id === queued && s.phase === 'codex-failed'));
     assert.ok(records().some((s) => s.id === running && s.phase === 'awaiting-codex'));
     const signals = () => engine.procs.filter((cmd) => cmd.startsWith('kill -TERM'));
-    assert.deepEqual(signals(), [`kill -TERM ${children[1].pid}`]);
+    assert.deepEqual(signals(), []);
     await waitFor(() => children[1].exitCode !== null);
     fs.rmSync(path.join(stateHome, queued), { recursive: true });
 
@@ -2265,13 +2270,14 @@ await test('Stop selects the focused queued runner and revalidates the running p
     duringStop = () => {
       // A running turn observes a model and rewrites its ledger while Stop checks its process.
       const state = JSON.parse(fs.readFileSync(ledger, 'utf8'));
+      delete state.pending.stopRequests; // simulate an older runner
       state.pending.codexModel = { model: 'observed-during-the-turn' };
       fs.writeFileSync(ledger, JSON.stringify(state));
     };
     await engine.press(runningPane, 'stop');
     assert.match(engine.toasts.at(-1), /Stopping round 1/);
     assert.equal(duringStop, undefined, 'the model update ran during the process check');
-    assert.deepEqual(signals(), [`kill -TERM ${children[1].pid}`, `kill -TERM ${pid}`]);
+    assert.deepEqual(signals(), [`kill -TERM ${pid}`]);
     await waitFor(() => records().some((s) => s.id === running && s.phase === 'codex-failed'));
   } finally {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -2903,7 +2909,7 @@ await test('a 0.17.2 receipt keeps unlinked failures in the warnings during the 
       { command: 'make lint', outcome: 'failed', confirmation: 'confirmed', note: '' },
     ] },
   }] });
-  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
   await engine.tick();
   const pane = await engine.render('Pane');
   assert.equal(byKey(pane, 'fold-probes'), undefined);
@@ -2964,7 +2970,7 @@ for (const language of ['en', 'ru', 'zh']) {
     const build = { kind: 'build', subject: { repo, worktree: repo, branch: 'agent-duet/agy' } };
     const save = (fields = {}) => write({ engine: 'agy', ...fields });
     save({ phase: 'awaiting-codex', pending });
-    fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
     fs.writeFileSync(path.join(stateHome, sid, 'round-2.events.jsonl'), [
       ...ran('cmd', 'python3 -m unittest tests.smoke'),
       { type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'Checked `parser`.\n\n- ready' } },
@@ -3057,7 +3063,7 @@ for (const [language, modelLine] of [
     const { engine, sid, write, stateHome } = await languageEngine({ language });
     const codexModel = { model: 'gemini-stand-in', effort: 'high', fromConfig: ['model', 'tier'], tier: 'priority' };
     write({ engine: 'agy', phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000), codexModel } });
-    fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
     await engine.tick();
     let pane = lines(await openDetails(engine)).join('\n');
     let band = lines(await engine.render('AbovePrompt')).join('\n');
@@ -3090,7 +3096,7 @@ for (const [language, modelLine] of [
     const { engine, sid, write, stateHome } = await languageEngine({ language });
     const codexModel = { model: 'gemini-3.8-flash-low', family: 'gemini-3.8-flash', effort: 'low', fromConfig: ['family'] };
     write({ engine: 'agy', phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000), codexModel } });
-    fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
     await engine.tick();
     let pane = lines(await openDetails(engine)).join('\n');
     assert.ok(pane.includes(modelLine), pane);
@@ -3121,7 +3127,7 @@ for (const [language, freshLog] of [
     fs.writeFileSync(db, '\0sqlite stand-in');
     fs.writeFileSync(wal, '\0wal stand-in');
     write({ engine: 'agy', phase: 'awaiting-codex', codex: { threadId }, pending: { round: 2, startedAt: ago(20 * MIN) } });
-    fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
     const events = path.join(stateHome, sid, 'round-2.events.jsonl');
     fs.writeFileSync(events, JSON.stringify({ type: 'item.completed', _at: ago(16 * MIN), item: { id: 'm', type: 'agent_message', text: 'Earlier words' } }));
     fs.utimesSync(events, past(15 * MIN), past(15 * MIN));
@@ -3161,7 +3167,7 @@ await test('agy freshness defaults to HOME/.gemini/antigravity-cli and can use t
   // Only the engine's stat response is faked; no file is created in the actual home directory.
   engine.setFile(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations', `${threadId}.db`), true);
   write({ engine: 'agy', phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000) } });
-  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
   fs.writeFileSync(path.join(stateHome, sid, 'round-2.events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: threadId }));
   await engine.tick();
   assert.match(lines(await engine.render('Pane')).join('\n'), /agy log updated/);
@@ -3177,7 +3183,7 @@ await test('agy freshness uses the pending conversation before normalized events
   fs.utimesSync(wal, past(20_000), past(20_000));
   write({ engine: 'agy', phase: 'awaiting-codex', codex: { threadId: 'old-conversation' },
     pending: { round: 2, threadId, startedAt: ago(1000) } });
-  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
   await engine.tick();
   assert.match(lines(await engine.render('Pane')).join('\n'), /agy log updated 2\d+s ago/);
 });

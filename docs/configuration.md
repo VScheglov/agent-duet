@@ -28,7 +28,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 | Platform | Support |
 |---|---|
 | macOS | Everything |
-| Linux | Everything except sound: Claude Code has no audio player on Linux, but notifications and the status band work. If a runner was killed with `kill -9` or the machine crashed, delete its leftover session lock yourself: the `stale lock` error names the file. (On macOS the kernel releases that lock automatically, `O_EXLOCK`.) |
+| Linux | Everything except sound. Notifications and the status band work. The runner automatically reclaims locks left by dead processes. |
 | Windows | Not supported: the runner and the module call `kill`, `tail`, `head`, `grep` and `diff`. WSL should behave like Linux but has not been tested |
 
 If your organization manages Claude Code through managed settings, the `Stop` hook does not run for plugins you installed yourself, so the module cannot bring Claude back to the loop after its turn ends (see [Keeping the loop going](pane.md#keeping-the-loop-going)). Everything else works.

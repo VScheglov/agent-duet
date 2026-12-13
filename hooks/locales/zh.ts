@@ -132,6 +132,8 @@ export const zh: Locale = {
   noRoundToStop: (engine = 'Codex') => `当前没有可停止的 ${engine} 轮次。`,
   stopUnverified: '无法确认该进程属于所选轮次。',
   stopForeign: '本轮由另一个 Claude 会话负责。',
+  stoppedRound: (round: number) => `第 ${round} 轮已停止。可使用 retry 继续。`,
+  stopTimeout: '运行器未及时确认停止请求。',
   stopFailed: (pid: number) => `无法向运行器（PID ${pid}）发送信号。进程可能已退出。`,
   stoppingRound: (round: number, queued: boolean) => `正在停止${queued ? '排队中的' : ''}第 ${round} 轮。稍后可使用 retry 继续。`,
   buildChooseCodex: (id: string, engine = 'Codex') => `- ${id}: ${engine} 是对的 — 撤回审查问题：status withdrawn, owner: true`,

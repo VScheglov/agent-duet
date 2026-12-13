@@ -133,6 +133,8 @@ export const en = {
   noRoundToStop: (engine = 'Codex') => `There is no ${engine} round to stop right now.`,
   stopUnverified: 'Could not verify that this process belongs to the selected round.',
   stopForeign: 'This round belongs to another Claude session.',
+  stoppedRound: (round: number) => `Stopped round ${round}. Resume with retry.`,
+  stopTimeout: 'The runner did not acknowledge the stop request in time.',
   stopFailed: (pid: number) => `Could not signal the runner (PID ${pid}). It may have exited.`,
   stoppingRound: (round: number, queued: boolean) => `Stopping ${queued ? 'queued ' : ''}round ${round}. You can resume later with retry.`,
   buildChooseCodex: (id: string, engine = 'Codex') => `- ${id}: ${engine} is right — withdraw the review issue: status withdrawn, owner: true`,

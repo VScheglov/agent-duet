@@ -28,7 +28,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 | 平台 | 支持情况 |
 |---|---|
 | macOS | 全部功能 |
-| Linux | 除声音外的全部功能：Linux 上的 Claude Code 没有音频播放器，但通知和状态条仍可用。如果运行器被 `kill -9` 终止或机器崩溃，请手动删除遗留的会话锁；`stale lock` 错误会给出文件路径。（在 macOS 上，内核会自动释放这类锁，即 `O_EXLOCK`。） |
+| Linux | 除声音外的全部功能。通知和状态条仍可用。运行器会自动回收已退出进程留下的锁。 |
 | Windows | 不支持：运行器和模块会调用 `kill`、`tail`、`head`、`grep` 和 `diff`。WSL 应与 Linux 表现相同，但尚未测试 |
 
 如果你的组织通过 managed settings 管理 Claude Code，你自行安装的插件不会运行 `Stop` 钩子，因此 Claude 结束一轮后，模块无法把它带回循环（见[循环不会自行停下](pane.zh-CN.md#循环不会自行停下)）。其他功能均可使用。
