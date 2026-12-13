@@ -2,6 +2,25 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.17.4 (2026-12-13)
+
+The rest of the re-audit of 0.17.2: six fixes around failed checks, the last round and the command line.
+
+### Fixed
+
+- **A failed check is called a reproduction only when the reviewer says what it shows.** Since 0.17.2 every confirmed failed check of a running review appeared under “Codex reproduced bugs”, a test runner that is not installed included. A reviewer's check now carries an `issue` field. The calm block holds only failed checks that the reviewer linked to an open issue and explained, and each row starts with the issue id. Every other failure is back in “Needs a look”; a command that exited 126 or 127 is described as one that could not run.
+- **Any decision made with no round left asks about the round.** The card collected every pick and named the extra round only when the round limit was the reason for the stop. An issue parked for you on the last round, or a deadlock reached there, still told Claude to fix it without permission for another round, and the runner refused the reply. The card now goes by the rounds that are left, and issues parked for you are part of the same card.
+- **“Accept as is” at the round limit can be recorded.** With an open issue that a finished review may keep, the runner refused the ruling for want of an answer on that issue. A reply that carries only the ruling is now recorded without a new round, and the stop policy decides again.
+- **A decision is sent only for the task on screen.** After a switch to another task, a key or a click that reached a drawing of the first one still sent a decision on it.
+- **`start` refuses options its kind does not use.** `start --kind code --branch x` was accepted and the branch ignored. Each option is now checked against the kind before the session is created. The refusal for `--branch` names `--base` for comparing with another ref.
+- **`verify` of a closed session no longer offers `reply`.** It says that the session is closed and how to start a new review or build.
+
+### Changed
+
+- `--max-rounds` with `--kind audit` is a usage error; it used to be ignored.
+- Review replies carry `issue` on every check. Replies and sessions without it work as before: their failed checks are plain failures.
+- The usage text of `start` lists the options kind by kind.
+
 ## 0.17.3 (2026-12-13)
 
 Three fixes from a re-audit of 0.17.2.
