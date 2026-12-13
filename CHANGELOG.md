@@ -2,6 +2,30 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.18.2 (2026-12-14)
+
+The last group of findings from the first audit of 0.13.0 (package 6): queue slots on Linux, a delegate left behind by a killed runner, a polite Stop, data boundaries in the prompts, and Codex settings.
+
+### Fixed
+
+- **Queue slots hold under contention on Linux.** Without `O_EXLOCK`, a slot is a pid file. Two runners that both saw a dead holder could both remove the file, and the slower one could delete a reservation made just before. More turns than `AGENT_DUET_MAX_PARALLEL` then ran. A reclaimer now first publishes a claim marker, so two overlapping claims always see each other. A reservation appears in one atomic step with its pid already inside. A live reservation is never removed by another process. Waiting turns no longer count free slots by taking them, so a turn far back in the queue cannot take the slot of the turn at the head. Only the head of the queue takes a slot, and the queue keeps its order. The session lock on Linux is also reclaimed automatically once its holder is gone, so you no longer delete a stale lock by hand after `kill -9`.
+- **A killed runner leaves no second writer.** The delegate now starts under a small leader process, `scripts/delegate.mjs`. The runner saves that process group's identity (group, start time and command) before Codex or agy starts. If the runner is killed with `kill -9`, the delegate can live on. `retry`, `reply`, `review`, `finish`, `discard` and a new `start` in the same build worktree then find it and stop it before going on, and they say so. Nothing is signalled unless the identity still matches. `status` and the pane no longer report a running round from a stale or reused pid. A start killed before its first round shows as an interrupted start; `discard` removes it, including a build's worktree and branch.
+- **A repeated `reply` or `review` after a crash cannot record the same answers twice.** The answers and the start of the next round are now saved in one write.
+- **Reviewed material cannot pose as instructions.** Every block in a prompt is delimited with a random token chosen per prompt. Inputs from the architect, the author and the owner (the spec, the audit task, the review, the owner's rulings) sit in `INPUT` blocks. Reviewed files, diffs and changes between rounds sit in `DATA` blocks, which the delegate is told to treat as untrusted evidence. A reviewed file can no longer close its block and forge an owner ruling. A quote in a file name no longer breaks its attribute. In later rounds the changes come after the rules, not before them.
+- **Codex display names with spaces work**, for example `--model "GPT-6.1 Terra"`.
+- **`config.toml` is read correctly.** Only keys before the first real table count. Multi-line arrays, single-quoted strings and trailing comments are handled.
+
+### Added
+
+- **`duet.mjs stop --session <id>`.** Asks the runner to stop the current attempt, running or queued, and waits up to 15 seconds for its answer. Exit 0 means stopped, 3 means nothing to stop (the turn had already ended), 4 means no answer in time. A turn that had already finished keeps its reply. The pane's Stop and `/duet stop` now use it, and send TERM only to runners older than this release.
+- **A clear refusal for Codex permission profiles.** With `default_permissions` or `permission_profile` at the top of `config.toml`, Codex refuses an explicit `--sandbox` mode. This is true of 0.177.3 too. `start` now refuses that combination at once and names the key. A failed turn with that error names it too, and `doctor` shows the key.
+
+### Not verified
+
+- The native Linux path runs only in CI on Ubuntu.
+- A 0.18.1 runner and this one sharing the same state directory were not tested together. The 0.18.1 runner keeps its own reclaim race until it is upgraded.
+- The new prompt blocks were checked on generated prompts and test delegates, not with live models.
+
 ## 0.18.1 (2026-12-13)
 
 A short README that leads with the decision you make; the reference moves to `docs/`.
