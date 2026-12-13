@@ -407,7 +407,7 @@ export function agyAnswer(result, schemaFile) {
   for (const part of [request_check, issues?.items, responses?.items]) {
     if (part) part.required = part.required.filter((key) => !['choice', 'require', 'accept'].includes(key));
   }
-  // The common verificationClaims path handles absent/invalid receipt fields.
+  // verificationClaims handles absent/invalid receipt fields, including older checks without issue.
   // Validate every other field against the same schema supplied to the CLI.
   const valid = (v) => accepts(schema.properties.checks ? { ...v, checks: [], gaps: [] } : v, schema);
   if (result?.structured_output != null) return valid(result.structured_output) ? result.structured_output : null;

@@ -21,11 +21,12 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["command", "outcome", "note"],
+        "required": ["command", "outcome", "note", "issue"],
         "properties": {
           "command": { "type": "string", "description": "The exact shell command as run, or the intended command when skipped." },
           "outcome": { "type": "string", "enum": ["passed", "failed", "skipped"] },
-          "note": { "type": "string", "description": "Short reason for a failure or skipped check; empty when no explanation is needed." }
+          "note": { "type": "string", "description": "Reason for a failure or skip. A reproduction requires a non-empty note describing the hypothesis, expected result and actual result. Empty when no explanation is needed." },
+          "issue": { "type": "string", "description": "If a failed check demonstrates a defect reported in this reply, its issue id (e.g. C1). Otherwise empty, including when the command could not run." }
         }
       }
     },

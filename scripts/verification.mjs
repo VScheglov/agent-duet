@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
 
-export function verificationClaims(raw) {
+export function verificationClaims(raw, issues) {
   // Older replies have only a free-text tests claim, or no verification fields at all.
   if (!Object.hasOwn(raw, 'checks')) return {};
   const checks = [];
@@ -11,7 +11,9 @@ export function verificationClaims(raw) {
     for (const check of raw.checks) {
       if (check && typeof check.command === 'string' && check.command.trim()
         && ['passed', 'failed', 'skipped'].includes(check.outcome) && typeof check.note === 'string') {
-        checks.push({ command: check.command, outcome: check.outcome, note: check.note.trim() });
+        const claimed = { command: check.command, outcome: check.outcome, note: check.note.trim() };
+        if (check.outcome === 'failed' && claimed.note && issues?.has(check.issue)) claimed.issue = check.issue;
+        checks.push(claimed);
       }
     }
     const dropped = raw.checks.length - checks.length;
@@ -334,7 +336,8 @@ export function verificationLines(receipt, heading = 'Verification', legacyTests
     const evidence = (check.event ? [check.event] : check.events ?? []).map((event) =>
       `; ${check.events ? `${showCommand(event.command)}: ` : ''}exit ${event.exit_code ?? 'unknown'}${event.status ? `; ${event.status}` : ''}`).join('');
     const confirmation = check.outcome === 'skipped' ? '' : ` [${check.confirmation}${evidence}]`;
-    lines.push(`- ${check.outcome}${confirmation}: ${showCommand(check.command)}${check.note ? ` — ${oneLine(check.note)}` : ''}`);
+    const link = check.issue ? ` (${check.issue})` : '';
+    lines.push(`- ${check.outcome}${confirmation}${link}: ${showCommand(check.command)}${check.note ? ` — ${oneLine(check.note)}` : ''}`);
     if (check.event?.command) lines.push(`  Matched command: ${showCommand(check.event.command)}`);
   }
   lines.push(...gaps.map((gap) => `- Gap: ${oneLine(gap)}`));

@@ -13,6 +13,7 @@ export const en = {
   verificationStatus: (label: string) => `verification: ${label}`,
   doneWithFailures: (build: boolean, n: number) => `${build ? 'Build' : 'Review'} complete · ${n} ${plural(n, 'check', 'checks')} failed`,
   verificationChecks: { skipped: 'skipped', failed: 'failed', unconfirmed: 'unconfirmed', contradicted: 'contradicted' },
+  couldNotRun: 'command could not run',
   checkCounts: {
     unconfirmed: (n: number) => `The command log does not confirm ${n} ${plural(n, 'check', 'checks')}`,
     contradicted: (n: number) => `The command log contradicts ${n} reported ${plural(n, 'result', 'results')}`,
@@ -83,6 +84,8 @@ export const en = {
     `agent-duet ${id}: my decisions on disputed issues:\n${lines}\n${next}`,
   roundLimit: (round: string) => `Round limit reached (${round}). Decide every issue before sending.`,
   picksLeft: (n: number) => `Decisions left: ${n}`,
+  otherOpenIssues: (ids: string) => `Other issues remain open (${ids}). Sending these decisions allows one more round.`,
+  recordRequestOnly: 'My decision on the request is final. Record only request_ruling with "responses": [] without another round. Leave open issues for the stop policy.',
   roundHint: (author: string) =>
     `Changing the work needs one more round. To finish without it, side with ${author} on every issue or reply in your own words.`,
   sendAtLimit: (next: number | null) => next ? `Send and allow round ${next}` : 'Send final decisions',

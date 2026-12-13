@@ -12,6 +12,7 @@ export const zh: Locale = {
   verificationStatus: (label: string) => `验证：${label}`,
   doneWithFailures: (build: boolean, n: number) => `${build ? '开发' : '审查'}完成 · ${n} 项检查失败`,
   verificationChecks: { skipped: '已跳过', failed: '失败', unconfirmed: '未确认', contradicted: '与事件矛盾' },
+  couldNotRun: '无法运行命令',
   checkCounts: {
     unconfirmed: (n: number) => `命令日志未能确认 ${n} 项检查`,
     contradicted: (n: number) => `${n} 项检查的报告结果与命令日志矛盾`,
@@ -82,6 +83,8 @@ export const zh: Locale = {
     `agent-duet ${id}: 我对争议问题的决定：\n${lines}\n${next}`,
   roundLimit: (round: string) => `已达到轮次上限（${round}）。请对每个问题作出决定后再发送。`,
   picksLeft: (n: number) => `还需决定 ${n} 项`,
+  otherOpenIssues: (ids: string) => `还有其他未解决的问题（${ids}）。发送这些决定将允许再进行一轮。`,
+  recordRequestOnly: '这是我对需求的最终决定。请仅记录 request_ruling，并传入 "responses": []，无需新一轮。未解决的问题由停止策略处理。',
   roundHint: (author: string) =>
     `修改成果需要再进行一轮。若要直接结束，请在每个问题上选择支持 ${author}，或用自己的话回复。`,
   sendAtLimit: (next: number | null) => next ? `发送并允许第 ${next} 轮` : '发送最终决定',

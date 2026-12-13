@@ -43,6 +43,7 @@ Also:
 - In Codex, start checks from the session's working directory. To check another directory, include `cd` in the command you run and report, e.g. `cd backend && npm test`. Do not switch directories via the tool's working directory parameter because Codex omits it from the command log.
 - A check's outcome describes the command's own exit status: passed = exited 0; failed = exited non-zero; skipped = not run. A bug reproduction should exit non-zero when it shows the bug (for example, use an assertion or process.exit(1)); describe what it showed in note. Printing an unexpected value and exiting 0 is still passed.
 - Include gaps for parts not examined, or examined only partly. Both checks and gaps are required; use [] when none.
+- If a failed check demonstrates a defect reported in this reply, set issue to its id (e.g. "C1") and state the hypothesis, expected result and actual result in note. Otherwise use issue "", including when the command could not run.
 - verdict and summary as in the first round. Return only JSON that matches the provided schema.
 </rules_for_this_round>
 

@@ -101,22 +101,24 @@ function startLanguage(option) {
 
 const USAGE = `Usage: duet.mjs <command> [options]
 
-  start   [--engine codex|agy] (default: AGENT_DUET_ENGINE, else codex)
-          [--language en|ru|zh] (all kinds: AGENT_DUET_LANGUAGE, then the pane language)
-          --kind plan|code|file [--subject <path>|-]... [--base <ref>] [--focus <text>]
-          [--brief <file>|-]  owner's request, accepted amendments and claimed result
-          [--max-rounds 10] [--model <name>] [--effort <level>] [--timeout-min 0]
-          (--timeout-min: minutes per engine turn; 0, the default, is no limit)
-          [--sandbox inherit|read-only|workspace-write|danger-full-access]
-          (inherit, the default: whatever the selected engine's config allows)
+  start   --kind plan --subject <path>|- ...
+  start   --kind file --subject <path> ...
+  start   --kind code [--base <ref>]
+          Review the current branch's working changes. --base includes commits since the merge-base with <ref>.
+          Plan, file and code reviews also take [--focus <text>] [--brief <file>|-]
+          The brief gives the owner's request, accepted amendments and claimed result.
   start   --kind build --subject <spec>|- [--base <ref>] [--branch <name>] [--max-rounds <n>]
-          [--engine codex|agy] [--model <name>] [--effort <level>] [--timeout-min <n>] [--sandbox <mode>]
           The engine implements the spec in a worktree on a new branch; Claude reviews
           Put the focus and a non-empty ## Owner's request section in the specification
-  start   --kind audit --subject <task>|- [--model <name>] [--effort <level>] [--timeout-min 0]
+  start   --kind audit --subject <task>|- [--sandbox read-only]
           The engine examines what the task asks about in the current directory, always read-only, and
           reports findings with evidence: one turn, nothing to answer, the report is the result
           Put the focus in the audit task. --focus and --brief are for plan, code and file reviews only.
+  All starts take [--engine codex|agy] [--model <name>] [--effort <level>] [--timeout-min 0]
+          (engine: AGENT_DUET_ENGINE, else codex; timeout: minutes per turn, 0 means no limit)
+          [--language en|ru|zh] (default: AGENT_DUET_LANGUAGE, then the pane language)
+  Except for audits: [--max-rounds 10] [--sandbox inherit|read-only|workspace-write|danger-full-access]
+          (inherit, the default: whatever the selected engine's config allows)
   reply   --responses <file>|- [--session <id>] [--max-rounds <n>]     (review sessions)
   review  --issues <file>|- [--session <id>] [--max-rounds <n>]        (build sessions)
   finish  [--session <id>] [--unreviewed]   build: commit only approved content and remove the worktree
@@ -451,6 +453,8 @@ function loadState(id, { readOnly = false } = {}) {
     // Older session folders may be read-only. Their state can still be read.
   }
   const st = readJSON(statePath(id));
+  // Older decisions at the round limit could omit issues waiting for the owner.
+  if (st.phase === 'escalated') includeParkedAtLimit(st, st.decision);
   // 0.17.2 could keep a choice after its side had changed position.
   for (const issue of Object.values(st.issues ?? {})) {
     if (issue.choices && issue.history?.length) refreshChoices(issue);
@@ -862,7 +866,12 @@ function snapshotExists(st, tree) {
   return git(['cat-file', '-e', `${tree}^{tree}`], { cwd: snapshotRepo(st), allowFail: true }).status === 0;
 }
 
+const closedSessionHint = (st) => st.kind === 'build'
+  ? 'This session is closed. Start a new build with start --kind build --subject <spec>.'
+  : 'This session is closed. Start a new review with start --kind code.';
+
 function missingSnapshot(st, tree) {
+  if (st.phase === 'discarded') return `Snapshot ${tree} is no longer in the repository. ${closedSessionHint(st)}`;
   const more = st.kind === 'code' && st.round >= st.maxRounds ? ` --max-rounds ${st.round + 1}` : '';
   return `Snapshot ${tree} is no longer in the repository. Review the current content again with ${st.kind === 'build' ? 'review' : 'reply'} --session ${st.id}${more}.`;
 }
@@ -953,7 +962,7 @@ function compareApproval(st, tree, approval = st.approval) {
 function currentApprovalCheck(st) {
   if (st.kind === 'build') {
     const { branch, repo } = st.subject;
-    if (st.phase === 'discarded') throw new UsageError(`build ${st.id} was discarded; there is no build branch to verify`);
+    if (st.phase === 'discarded') throw new UsageError(`build ${st.id} was discarded; there is no build branch to verify. ${closedSessionHint(st)}`);
     if (st.phase === 'finished') {
       const tip = git(['rev-parse', '--verify', '-q', `refs/heads/${branch}^{tree}`], { cwd: repo, allowFail: true });
       if (tip.status === 1) throw new UsageError(`build branch ${branch} is missing. The recorded finish commit is ${st.subject.commit}`);
@@ -1546,7 +1555,7 @@ function normalizeReply(raw) {
     summary: String(raw.summary || '').trim(),
     issues: [...issues.values()],
     request_check: normalizeRequestCheck(raw.request_check),
-    ...verificationClaims(raw),
+    ...verificationClaims(raw, issues),
   };
 }
 
@@ -1606,10 +1615,15 @@ function applyResponses(st, payload) {
     r.note = String(r.note).trim();
     if (Object.hasOwn(r, 'choice')) r.choice = answerChoice(r);
   }
-  const missing = Object.values(st.issues)
-    .filter((i) => i.status === 'open' && !i.parked && !seen.has(i.id))
-    .map((i) => i.id);
-  if (missing.length) throw new UsageError(`answer every open issue; missing: ${missing.join(', ')}`);
+  // A scope ruling alone at the limit goes straight back to the stop policy.
+  // It gives neither an answer on an issue nor permission for another turn.
+  const scopeOnly = st.round >= st.maxRounds && payload.request_ruling && !payload.responses.length;
+  if (!scopeOnly) {
+    const missing = Object.values(st.issues)
+      .filter((i) => i.status === 'open' && !i.parked && !seen.has(i.id))
+      .map((i) => i.id);
+    if (missing.length) throw new UsageError(`answer every open issue; missing: ${missing.join(', ')}`);
+  }
   if (Object.hasOwn(payload, 'request_ruling')) {
     recordRequestRuling(st, { notes: payload.request_ruling });
   }
@@ -1728,6 +1742,14 @@ const byPriority = (a, b) => rank(b) - rank(a) || idNum(a.id) - idNum(b.id);
 const openIssues = (st) => Object.values(st.issues).filter((i) => i.status === 'open' && !i.parked).sort(byPriority);
 const parkedIssues = (st) => Object.values(st.issues).filter((i) => i.status === 'open' && i.parked).sort(byPriority);
 
+function includeParkedAtLimit(st, decision) {
+  if (decision?.action !== 'escalate' || decision.cause === 'request-check' || st.round < st.maxRounds) return;
+  if (!Array.isArray(decision.issues)) return;
+  for (const { id } of parkedIssues(st)) {
+    if (!decision.issues.includes(id)) decision.issues.push(id);
+  }
+}
+
 function buildView(st, reply) {
   const pick = (i) => ({
     id: i.id,
@@ -1822,6 +1844,7 @@ async function decide(st, reply, ownerOverride = false) {
     }
   }
   if (d.action === 'escalate' && !d.issues.length) d.issues = [...view.open, ...view.parked].map((i) => i.id);
+  includeParkedAtLimit(st, d);
   return d;
 }
 
@@ -2090,7 +2113,6 @@ const authorOf = (st) => (st.kind === 'build' ? 'codex' : 'claude');
 const REVIEW_DIFF_LIMIT = 40_000; // chars of a round's diff printed for the reviewer; the rest is one command away
 
 async function initBuildSubject(st, o, dir) {
-  if (o.subject.length !== 1) throw new UsageError('--kind build needs one --subject: the specification file, or - for stdin');
   const top = git(['rev-parse', '--show-toplevel'], { cwd: st.cwd, allowFail: true });
   if (top.status !== 0) throw new UsageError('--kind build runs inside a git repository');
   const repo = fs.realpathSync(top.stdout.trim());
@@ -2748,7 +2770,6 @@ const AUDIT_HAS_NO_ROUNDS = 'an audit has nothing to answer: it ends with its re
 
 // The subject is the task: what Codex examines in the current directory and reports on.
 async function initAuditSubject(st, o, dir) {
-  if (o.subject.length !== 1) throw new UsageError('--kind audit needs one --subject: the task file, or - for stdin');
   const task = o.subject[0] === '-' ? await readStdin() : fs.readFileSync(path.resolve(st.cwd, o.subject[0]), 'utf8');
   if (!task.trim()) throw new UsageError('the audit task is empty');
   fs.writeFileSync(path.join(dir, 'task.md'), task);
@@ -2987,22 +3008,29 @@ function ownerDecisionLines(st) {
   const lines = ['', "### Needs the owner's decision"];
   const ids = st.decision.issues;
   for (const id of ids) if (st.issues[id]) lines.push(...renderPositions(st.issues[id], st));
-  if (st.decision.cause !== 'round-limit') return lines;
+  if (st.round < st.maxRounds || !ids.length) return lines;
   const build = st.kind === 'build';
+  const outside = openIssues(st).filter((i) => !ids.includes(i.id));
+  const all = [...ids, ...outside.map((i) => i.id)];
   const command = (more) => {
     const option = more ? ` --max-rounds ${st.round + 1}` : '';
     const verb = build ? 'review' : 'reply';
     const input = build ? '--issues' : '--responses';
+    // Closing without a turn requires the owner's explicit word on every issue.
+    // With permission, Claude answers unparked issues outside the card as usual.
+    const ordinary = more ? outside : [];
+    const decisions = more ? ids : all;
     const payload = build ? {
       verdict: more ? 'revise' : 'approve',
       summary: '<owner decisions>',
       request_check: { status: more ? 'matches|narrowed|unclear' : 'matches|unclear', notes: '<your independent check>' },
-      issues: ids.map((id) => ({
+      issues: decisions.map((id) => ({
         id, status: more ? 'open|withdrawn' : 'withdrawn', severity: st.issues[id].severity, owner: true, reply: '<owner decision>',
-      })),
+      })).concat(ordinary.map(({ id, severity }) => ({ id, status: 'open|resolved|withdrawn', severity, owner: false, reply: '<your review>' }))),
     } : {
       changes: more ? '<what changed>' : '<owner decisions>',
-      responses: ids.map((id) => ({ id, action: more ? 'fixed|owner-decided' : 'owner-decided', note: '<owner decision>' })),
+      responses: decisions.map((id) => ({ id, action: more ? 'fixed|owner-decided' : 'owner-decided', note: '<owner decision>' }))
+        .concat(ordinary.map(({ id }) => ({ id, action: 'fixed|disputed|needs-user', note: '<your answer>' }))),
     };
     return ['```bash', `node "${SELF}" ${verb} --session ${st.id}${option} ${input} - <<'DUET_JSON'`,
       JSON.stringify(payload, null, 2), 'DUET_JSON', '```'];
@@ -3012,7 +3040,8 @@ function ownerDecisionLines(st) {
     '', 'The owner may allow more rounds without deciding individual issues.',
     `In that case send an ordinary ${build ? 'review' : 'reply'} with --max-rounds <N>, where N is the total limit authorized by the owner.`,
     `Use ${build ? 'owner: true' : 'owner-decided'} only for actual owner decisions.`,
-    '', `If the owner chooses to settle the issues, get the owner's decision on every listed issue (${ids.join(', ')}) before sending one command.`,
+    '', `If the owner chooses to settle the issues, get the owner's decision on every listed issue (${all.join(', ')}) before sending one command.`,
+    ...(outside.length ? [`The pane asks about ${ids.join(', ')} only. For a final decision, ask separately about ${outside.map((i) => i.id).join(', ')}. Otherwise get permission for another round and answer unparked issues outside the card as usual.`] : []),
     build
       ? `If the owner sides with ${engineName(st)} on all issues, withdraw them with owner: true. Record these final decisions without another round:`
       : 'If the owner sides with Claude on all issues, record the final owner-decided answers without another round:',
@@ -3049,6 +3078,7 @@ function requestQuestionLines(st, report = false) {
   if (deciding.require && deciding.accept) lines.push(`  Require: ${deciding.require}`, `  Accept: ${deciding.accept}`);
   if (!report && st.round >= st.maxRounds) {
     lines.push(`At the round limit, record acceptance without another round. Requiring changes needs the owner's explicit permission for one more round (--max-rounds ${st.round + 1}).`);
+    if (!build) lines.push('For acceptance alone, send request_ruling with "responses": []. Open issues stay open and the stop policy runs again.');
   }
   if (st.requestRuling) lines.push(requestRulingLine(st));
   return lines;
@@ -3232,14 +3262,9 @@ function approvalReportLines(st) {
 // ---------------------------------------------------------------- commands
 
 async function initDocSubject(st, o, dir) {
-  if (o.base) throw new UsageError('--base is only for --kind code');
-  if (!o.subject.length) {
-    throw new UsageError(`--kind ${st.kind} needs --subject <path>${st.kind === 'plan' ? ' (or --subject - to pass the plan on stdin)' : ''}`);
-  }
   const paths = [];
   for (const s of o.subject) {
     if (s === '-') {
-      if (st.kind !== 'plan') throw new UsageError('--subject - (stdin) is only for --kind plan');
       const text = await readStdin();
       if (!text.trim()) throw new UsageError('the plan on stdin is empty');
       const file = path.join(dir, 'plan.md');
@@ -3255,7 +3280,6 @@ async function initDocSubject(st, o, dir) {
 }
 
 function initCodeSubject(st, o) {
-  if (o.subject.length) throw new UsageError('--kind code reviews the git working tree; --subject is not used');
   const top = git(['rev-parse', '--show-toplevel'], { cwd: st.cwd, allowFail: true });
   if (top.status !== 0) throw new UsageError('not inside a git repository; use --kind file for files outside git');
   st.cwd = fs.realpathSync(top.stdout.trim());
@@ -3276,20 +3300,43 @@ function initCodeSubject(st, o) {
   st.subject = { base, target };
 }
 
-async function cmdStart(o) {
-  guardStateHome(process.cwd());
-  const language = startLanguage(o.language);
-  const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
+// Reject misplaced options before reading stdin, looking up engine models or claiming a session.
+function checkStartOptions(o, engine) {
   if (!KINDS.includes(o.kind)) throw new UsageError(`--kind must be one of: ${KINDS.join(', ')}`);
+  if (o.branch != null && o.kind !== 'build') {
+    const hint = o.kind === 'code' ? ' A code review compares the current branch. Use --base <ref> to compare it with another ref.' : '';
+    throw new UsageError(`--branch is only for --kind build.${hint}`);
+  }
+  if (o.base != null && !['code', 'build'].includes(o.kind)) throw new UsageError('--base is only for --kind code or --kind build');
+  if (o.kind === 'audit' && o['max-rounds'] != null) throw new UsageError('--max-rounds is not used with --kind audit: an audit takes one turn');
+  if (o.kind === 'audit' && o.sandbox != null && o.sandbox !== 'read-only') {
+    throw new UsageError(`an audit runs read-only: ${engine === 'agy' ? 'agy is told not to write and checked afterwards' : 'Codex examines and reports, it changes nothing'} (leave --sandbox out)`);
+  }
   if (o.focus != null && ['build', 'audit'].includes(o.kind)) {
     const subject = o.kind === 'build' ? 'specification' : 'task';
     throw new UsageError(`--focus is for reviews only. Put the focus in the ${o.kind} ${subject}.`);
   }
-  let brief = null;
   if (o.brief != null) {
     if (o.kind === 'audit') throw new UsageError('--brief is not used with --kind audit: nothing is negotiated');
     if (o.kind === 'build') throw new UsageError("--brief is not used with --kind build: put ## Owner's request and optional ## Accepted amendments in the spec itself");
     if (o.brief === '-' && o.subject.includes('-')) throw new UsageError('--brief - and --subject - cannot share stdin; pass one as a file');
+  }
+  if (o.kind === 'code' && o.subject.length) throw new UsageError('--kind code reviews the git working tree; --subject is not used');
+  if (o.kind === 'build' && o.subject.length !== 1) throw new UsageError('--kind build needs one --subject: the specification file, or - for stdin');
+  if (o.kind === 'audit' && o.subject.length !== 1) throw new UsageError('--kind audit needs one --subject: the task file, or - for stdin');
+  if (['plan', 'file'].includes(o.kind) && !o.subject.length) {
+    throw new UsageError(`--kind ${o.kind} needs --subject <path>${o.kind === 'plan' ? ' (or --subject - to pass the plan on stdin)' : ''}`);
+  }
+  if (o.kind === 'file' && o.subject.includes('-')) throw new UsageError('--kind file needs a file path for each --subject');
+}
+
+async function cmdStart(o) {
+  guardStateHome(process.cwd());
+  const language = startLanguage(o.language);
+  const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
+  checkStartOptions(o, engine);
+  let brief = null;
+  if (o.brief != null) {
     if (o.brief === '-') brief = await readStdin();
     else {
       try {
@@ -3301,9 +3348,6 @@ async function cmdStart(o) {
       }
     }
     if (!hasOwnerRequest(brief)) throw new UsageError("the brief needs a non-empty `## Owner's request` section (ASCII apostrophe), quoting the owner's own words");
-  }
-  if (o.kind === 'audit' && o.sandbox && o.sandbox !== 'read-only') {
-    throw new UsageError(`an audit runs read-only: ${engine === 'agy' ? 'agy is told not to write and checked afterwards' : 'Codex examines and reports, it changes nothing'} (leave --sandbox out)`);
   }
   const sandbox = o.kind === 'audit' ? 'read-only' : checkSandbox(o.sandbox ?? (duetEnv('SANDBOX') || 'inherit'));
   // Every option is checked before the session's directory exists: a refusal leaves nothing behind.
@@ -3491,7 +3535,8 @@ function cmdVerify(o) {
         }
       } else L.push('Staged tree matches the approved tree.');
     }
-    if (!check.matches && st.kind === 'code') {
+    if (st.phase === 'discarded') L.push(closedSessionHint(st));
+    else if (!check.matches && st.kind === 'code') {
       const responses = openIssues(st).map(({ id }) =>
         `  {"id": ${JSON.stringify(id)}, "action": "${ACTIONS.join('|')}", "note": "<evidence>"}`);
       const list = responses.length ? `[\n${responses.join(',\n')}\n]` : '[]';

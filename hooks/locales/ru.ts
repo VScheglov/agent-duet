@@ -18,6 +18,7 @@ export const ru: Locale = {
   verificationStatus: (label: string) => `проверка: ${label}`,
   doneWithFailures: (build: boolean, n: number) => `${build ? 'Сборка окончена' : 'Ревью окончено'} · ${plural(n, 'упала', 'упали', 'упало')} ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   verificationChecks: { skipped: 'пропущено', failed: 'упало', unconfirmed: 'не подтверждено', contradicted: 'противоречит событиям' },
+  couldNotRun: 'не удалось запустить команду',
   checkCounts: {
     unconfirmed: (n: number) => `Журнал команд не подтверждает ${n} ${plural(n, 'проверку', 'проверки', 'проверок')}`,
     contradicted: (n: number) => `Журнал команд опровергает ${n} ${plural(n, 'заявленный результат', 'заявленных результата', 'заявленных результатов')}`,
@@ -88,6 +89,8 @@ export const ru: Locale = {
     `agent-duet ${id}: мои решения по спорным замечаниям:\n${lines}\n${next}`,
   roundLimit: (round: string) => `Лимит раундов достигнут (${round}). Перед отправкой прими решение по каждому замечанию.`,
   picksLeft: (n: number) => `Осталось решений: ${n}`,
+  otherOpenIssues: (ids: string) => `Есть и другие открытые замечания (${ids}). Отправка этих решений разрешает ещё один раунд.`,
+  recordRequestOnly: 'Моё решение по запросу окончательное. Запиши только request_ruling с "responses": [] без нового раунда. Открытые замечания оставь на усмотрение политики остановки.',
   roundHint: (author: string) =>
     `Для изменений нужен ещё один раунд. Чтобы завершить без него, выбери сторону ${author} по всем замечаниям или ответь своими словами.`,
   sendAtLimit: (next: number | null) => next ? `Отправить и разрешить раунд ${next}` : 'Отправить окончательные решения',

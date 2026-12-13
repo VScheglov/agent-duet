@@ -410,7 +410,9 @@ await test('both engine schemas require the outcome strings, including empty one
     const schema = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'schemas', mode + '.schema.json'), 'utf8'));
     const item = schema.properties[collection].items;
     const check = schema.properties.request_check;
-    for (const group of [item, check]) assert.deepEqual(group.required, Object.keys(group.properties));
+    const receipt = schema.properties.checks.items;
+    for (const group of [item, check, receipt]) assert.deepEqual(group.required, Object.keys(group.properties));
+    assert.equal(receipt.properties.issue?.type, mode === 'review' ? 'string' : undefined);
     for (const field of [item.properties.choice, check.properties.require, check.properties.accept]) assert.equal(field.type, 'string');
   }
 });
@@ -686,7 +688,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
   assertCheckDirectoryRule(calls()[0].prompt);
-  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), 'c90eba1ad0b259fdf03304a8327efa4f22fafb4be089eb00e462cced2d01f715',
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), 'ad22ae1fd30fd00742ef7b6356345a702cf0cea25b53b3b8d7602d98a5de88fd',
     'a review without a language keeps the default prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
@@ -698,6 +700,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   assert.equal(r2.code, 0, r2.err);
   assert.doesNotMatch(calls()[1].prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
   assertCheckDirectoryRule(calls()[1].prompt);
+  for (const { prompt } of calls()) assert.match(prompt, /set issue to its id.*hypothesis, expected result and actual result/);
   assert.match(calls()[1].prompt, /\+line two/);
   assert.match(r2.out, /Decision: DONE/);
 });
@@ -1535,6 +1538,97 @@ for (const kind of ['code', 'build']) {
   });
 }
 
+for (const kind of ['file', 'build']) {
+  await test('round limit: ' + kind + ' includes parked decisions alongside ordinary issues without another turn', () => {
+    const open = [issue('C1', 'open'), issue('C2', 'open', 'medium')];
+    const answers = [
+      { id: 'C1', action: 'disputed', note: 'Keep the original input.' },
+      { id: 'C2', action: 'needs-user', note: 'The owner must choose the format.' },
+    ];
+    const build = kind === 'build';
+    scriptCodex(build ? [author('Implemented.'), author('Answered.', answers)] : [turn('revise', open), turn('revise', open)]);
+    const start = duet(['start', '--kind', kind, '--subject', build ? '-' : 'a.js', '--max-rounds', '2'],
+      { input: requestSpec, env: realPolicy });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    const send = (input) => duet([build ? 'review' : 'reply', '--session', sid, build ? '--issues' : '--responses', '-'],
+      { input, env: realPolicy });
+    if (build) assert.equal(send(reviewJSON('revise', open)).code, 0);
+    const stop = send(build ? reviewJSON('revise', open) : responses('Answered.', answers));
+    assert.equal(stop.code, 0, stop.err);
+    const before = state(sid);
+    assert.equal(before.issues.C2.parked, true);
+    assert.equal(before.decision.cause, 'round-limit');
+    assert.deepEqual(before.decision.issues, ['C1', 'C2']);
+    assert.match(stop.out, /Needs the owner's decision[\s\S]*\*\*C1\*\*[\s\S]*\*\*C2\*\*/);
+    assert.doesNotMatch(stop.out, /ask separately about C2/);
+    const forms = [...stop.out.matchAll(/<<'DUET_JSON'\n([\s\S]*?)\nDUET_JSON/g)];
+    assert.equal(forms.length, 2, stop.out);
+    for (const [, form] of forms) {
+      const payload = JSON.parse(form);
+      assert.deepEqual((payload.issues ?? payload.responses).map(({ id }) => id), ['C1', 'C2']);
+    }
+    // Older ledgers omitted parked issues from the round-limit decision.
+    before.decision.issues.pop();
+    fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(before));
+    const status = duet(['status', '--session', sid]);
+    assert.equal(status.code, 0, status.err);
+    assert.match(status.out, /Needs the owner's decision[\s\S]*\*\*C1\*\*[\s\S]*\*\*C2\*\*/);
+    assert.doesNotMatch(status.out, /ask separately about C2/);
+    const result = send(build
+      ? reviewJSON('approve', open.map(i => ({ ...i, status: 'withdrawn', owner: true, reply: 'Keep it.' })))
+      : responses('Owner chose.', open.map(({ id }) => ({ id, action: 'owner-decided', note: 'Keep it.' }))));
+    assert.equal(result.code, 0, result.err);
+    const after = state(sid);
+    assert.deepEqual([after.phase, after.round, after.maxRounds, calls().length], ['done', 2, 2, 2]);
+    assert.deepEqual(open.map(({ id }) => after.issues[id].status), ['withdrawn', 'withdrawn']);
+    if (build) assert.equal(duet(['discard', '--session', sid]).code, 0);
+  });
+}
+
+for (const parked of [true, false]) {
+  for (const last of [true, false]) {
+    await test(`${parked ? 'parked high' : 'deadlock with another open issue'} ${last ? 'at' : 'below'} the round limit`, () => {
+      const round = parked ? 2 : 3;
+      const open = [issue('C1', 'open')];
+      const extra = parked ? [] : [issue('C2', 'open')];
+      scriptCodex([turn('revise', open), ...(!parked ? [turn('revise', open)] : []),
+        turn('revise', [...open, ...extra]), turn('approve', [issue('C1', 'resolved'), ...extra.map(i => ({ ...i, status: 'resolved' }))])]);
+      const start = duet(['start', '--kind', 'file', '--subject', 'a.js', '--max-rounds', String(last ? round : round + 1)], { env: realPolicy });
+      assert.equal(start.code, 0, start.err);
+      const sid = sessionId(start.out);
+      const reply = (list, ...args) => duet(['reply', '--session', sid, '--responses', '-', ...args],
+        { env: realPolicy, input: responses('Checked the input.', list) });
+      const answer = [{ id: 'C1', action: parked ? 'needs-user' : 'disputed', note: 'Keep the original input.' }];
+      if (!parked) assert.equal(reply(answer).code, 0);
+      const stop = reply(answer);
+      assert.equal(stop.code, 0, stop.err);
+      const before = state(sid);
+      assert.equal(before.decision.cause, parked ? 'parked' : 'policy');
+      assert.deepEqual(before.decision.issues, ['C1']);
+      assert.match(stop.out, parked ? /critical\/high decision parked/ : /deadlock/);
+      const forms = [...stop.out.matchAll(/reply --session .*? --responses - <<'DUET_JSON'\n([\s\S]*?)\nDUET_JSON/g)];
+      assert.equal(forms.length, last ? 2 : 0, stop.out);
+      const answers = [{ id: 'C1', action: parked ? 'fixed' : 'owner-decided', note: 'Owner chose.' },
+        ...extra.map(({ id }) => ({ id, action: 'fixed', note: 'Handled separately.' }))];
+      if (last) {
+        assert.doesNotMatch(forms[0][0], /--max-rounds/);
+        assert.ok(forms[1][0].includes(`--max-rounds ${round + 1}`));
+        if (!parked) {
+          assert.match(stop.out, /ask separately about C2/);
+          assert.equal(JSON.parse(forms[1][1]).responses[1].action, 'fixed|disputed|needs-user');
+        }
+        assert.equal(reply(answers).code, 2);
+        assert.deepEqual(state(sid), before);
+      }
+      const result = reply(answers, ...(last ? ['--max-rounds', String(round + 1)] : []));
+      assert.equal(result.code, 0, result.err);
+      assert.equal(state(sid).phase, 'done');
+      assert.equal(calls().length, round + 1);
+    });
+  }
+}
+
 await test('round limit: permission alone lets a build continue without turning review comments into owner rulings', () => {
   const replies = [
     { id: 'C1', action: 'fixed', note: 'Changed the implementation.' },
@@ -1997,6 +2091,23 @@ for (const atLimit of [false, true]) {
     assert.match(calls()[1].prompt, /\+edited/);
   });
 }
+
+await test('verify on discarded code still reports drift but offers only a new start', () => {
+  const cwd = approvalRepo();
+  const file = path.join(cwd, 'reviewed.txt');
+  fs.writeFileSync(file, 'approved\n');
+  scriptCodex([turn('approve', [])]);
+  const start = duet(['start', '--kind', 'code'], { cwd, env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  assert.equal(duet(['discard', '--session', sid], { cwd }).code, 0);
+  fs.writeFileSync(file, 'after discard\n');
+  const verify = duet(['verify', '--session', sid], { cwd });
+  assert.equal(verify.code, 1, verify.err);
+  assert.match(verify.out, /edited-after-review.*reviewed\.txt/);
+  assert.match(verify.out, /session is closed.*start --kind code/);
+  assert.doesNotMatch(verify.out, /(?:reply|review) --session|start --kind build/);
+});
 
 await test('verify leaves parked issues to the owner and skips closed issues', () => {
   const cwd = approvalRepo();
@@ -2832,7 +2943,36 @@ await test('request rulings may be recorded before escalation and cannot be forg
   assert.equal(state(sessionId(matching.out)).requestRuling.round, 1);
 });
 
-await test('request rulings are validated without changing state, and do not skip issue answers or round limits', () => {
+for (const atLimit of [false, true]) {
+  await test(`accepting scope alone with an open low issue ${atLimit ? 'at' : 'below'} the limit`, () => {
+    scriptCodex([turn('approve', [issue('C1', 'open', 'low')], { status: 'narrowed', notes: 'JSON is missing.' })]);
+    const start = duet(['start', '--kind', 'code', '--brief', '-', '--max-rounds', atLimit ? '1' : '2'],
+      { input: ownerBrief, env: realPolicy });
+    const sid = sessionId(start.out);
+    const before = state(sid);
+    assert.equal(before.decision.cause, 'request-check');
+    const request_ruling = 'Accept CSV only.';
+    const r = duet(['reply', '--session', sid, '--responses', '-'], {
+      input: JSON.stringify({ request_ruling, responses: [] }), env: realPolicy,
+    });
+    assert.equal(calls().length, 1);
+    if (!atLimit) {
+      assert.equal(r.code, 2);
+      assert.match(r.err, /missing: C1/);
+      assert.deepEqual(state(sid), before);
+      return;
+    }
+    assert.match(start.out, /request_ruling with "responses": \[\]/);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /Decision: DONE.*report: C1/);
+    const after = state(sid);
+    assert.equal(after.requestRuling.notes, request_ruling);
+    assert.equal(after.round, 1);
+    assert.deepEqual(after.issues, before.issues);
+  });
+}
+
+await test('request rulings validate before saving and leave blocking issues for the owner at the limit', () => {
   scriptCodex([author('Done.')]);
   const build = duet(['start', '--kind', 'build', '--subject', '-', '--max-rounds', '1'], { input: requestSpec, env: realPolicy });
   const bid = sessionId(build.out);
@@ -2871,9 +3011,12 @@ await test('request rulings are validated without changing state, and do not ski
   const skipped = duet(['reply', '--session', rid, '--responses', '-'], {
     input: JSON.stringify({ changes: '', responses: [], request_ruling: 'Accept CSV only.' }), env: realPolicy,
   });
-  assert.equal(skipped.code, 2, skipped.err);
-  assert.match(skipped.err, /missing: C1/);
-  assert.deepEqual(state(rid), reviewBefore);
+  assert.equal(skipped.code, 0, skipped.err);
+  assert.match(skipped.out, /Decision: ESCALATE — round limit 1 reached/);
+  assert.deepEqual(state(rid).decision.issues, ['C1']);
+  assert.deepEqual(state(rid).issues, reviewBefore.issues);
+  assert.equal(state(rid).requestRuling.notes, 'Accept CSV only.');
+  assert.equal(state(rid).approval, undefined);
   const settled = duet(['reply', '--session', rid, '--responses', '-'], {
     input: JSON.stringify({ changes: '', responses: [{ id: 'C1', action: 'owner-decided', note: 'Accepted.' }], request_ruling: 'Accept CSV only.' }), env: realPolicy,
   });
@@ -3866,6 +4009,10 @@ for (const end of ['finish', 'discard']) {
     assert.notEqual(v.code, 0);
     assert.match(v.err, /discarded|(?:missing|gone|no longer exists|was deleted).*branch|branch.*(?:missing|gone|no longer exists|was deleted)/i);
     assert.doesNotMatch(v.err, /fatal:|rev-parse/);
+    if (end === 'discard') {
+      assert.match(v.err, /session is closed.*start --kind build --subject/);
+      assert.doesNotMatch(v.err, /(?:reply|review) --session|start --kind code/);
+    }
   });
 }
 
@@ -4213,6 +4360,51 @@ await test('audit: one read-only turn in the current directory, a summary and a 
   assert.match(duet(['status', '--session', sid]).out, /^Findings: 2 \(/m);
 });
 
+await test('start accepts only the options used by each kind before claiming a session or running the delegate', () => {
+  const cwd = approvalRepo();
+  fs.writeFileSync(path.join(cwd, 'reviewed.txt'), requestSpec);
+  const all = ['plan', 'file', 'code', 'build', 'audit'];
+  const reviews = ['plan', 'file', 'code'];
+  const options = [
+    ['subject', 'reviewed.txt', ['plan', 'file', 'build', 'audit']],
+    ['base', 'HEAD', ['code', 'build']],
+    ['branch', 'nonexistent', ['build']],
+    ['focus', 'Exports', reviews],
+    ['brief', 'reviewed.txt', reviews],
+    ['max-rounds', '2', [...reviews, 'build']],
+    ['sandbox', 'workspace-write', [...reviews, 'build']],
+    ['engine', 'codex', all], ['language', 'en', all], ['model', 'test-model', all],
+    ['effort', 'high', all], ['timeout-min', '1', all],
+  ];
+  for (const kind of all) {
+    const base = ['start', '--kind', kind];
+    const required = kind === 'code' ? [] : ['--subject', 'reviewed.txt'];
+    const accepted = [];
+    scriptCodex([kind === 'build' ? author('Built.') : kind === 'audit' ? auditTurn([]) : turn('approve', [])]);
+    for (const [option, value, kinds] of options) {
+      if (kinds.includes(kind)) {
+        accepted.push('--' + option, value);
+        continue;
+      }
+      const before = fs.readdirSync(home);
+      const r = duet([...base, ...required, '--' + option, value], { cwd });
+      assert.equal(r.code, 2, `${kind} --${option}: ${r.err}${r.out}`);
+      assert.ok(r.err.includes('--' + option), r.err);
+      if (option === 'branch' && kind === 'code') assert.match(r.err, /--kind build.*current branch.*--base/);
+      assert.deepEqual(fs.readdirSync(home), before);
+      assert.equal(fs.existsSync(fakeState), false);
+    }
+    if (kind === 'audit') accepted.push('--sandbox', 'read-only');
+    const started = duet([...base, ...accepted], { cwd, env: realPolicy });
+    assert.equal(started.code, 0, started.err);
+    assert.equal(calls().length, 1);
+    const sid = sessionId(started.out);
+    assert.equal(state(sid).kind, kind);
+    if (kind === 'build') assert.equal(state(sid).subject.branch, 'nonexistent');
+    assert.equal(duet(['discard', '--session', sid], { cwd }).code, 0);
+  }
+});
+
 await test('audit: any sandbox but read-only is refused before a session exists', () => {
   scriptCodex([]);
   const before = sessionCount();
@@ -4515,6 +4707,34 @@ function receiptReview(checks, gaps = [], commands = []) {
     report: fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8') };
 }
 
+await test('verification: a review links only explained failures to issues in that reply', () => {
+  const checks = [
+    { ...check('pytest -q', 'failed', 'pytest is not installed.'), issue: '' },
+    { ...check('npm test', 'failed', 'Unit test failed.'), issue: '' },
+    { ...check('node repro.mjs', 'failed', 'Expected rejection of invalid input, got success.'), issue: 'C1' },
+    { ...check('make lint', 'failed', 'Expected clean output, got warnings.'), issue: 'C99' },
+    { ...check('make build', 'passed', 'Build succeeded.'), issue: 'C1' },
+    check('make legacy', 'failed'),
+    { ...check('make empty', 'failed'), issue: 'C1' },
+    { ...check('make blank', 'failed', ' \t '), issue: 'C1' },
+  ];
+  const commands = checks.map(({ command }, i) => ({ command, exit_code: [127, 1, 1, 1, 0, 1, 1, 1][i] }));
+  scriptCodex([withReceipt(turn('revise', [issue('C1', 'open')]), checks, [], commands)]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const receipt = state(sid).rounds[0].verification;
+  assert.deepEqual(receipt.checks.filter(c => c.issue).map(c => [c.command, c.issue]), [['node repro.mjs', 'C1']]);
+  for (const text of [start.out, duet(['report', '--session', sid]).out]) {
+    assert.match(text, /failed \[confirmed; exit 127; failed\]: pytest -q — pytest is not installed/);
+    assert.match(text, /failed \[confirmed; exit 1; failed\]: npm test — Unit test failed/);
+    assert.match(text, /failed \[confirmed; exit 1; failed\] \(C1\): node repro\.mjs — Expected rejection/);
+    assert.match(text, /failed \[confirmed; exit 1; failed\]: make empty/);
+    assert.match(text, /failed \[confirmed; exit 1; failed\]: make blank/);
+    assert.doesNotMatch(text, /C99/);
+  }
+});
+
 await test('verification: agreeing passed and failed checks are executed, shown at DONE and saved in the report', () => {
   const r = receiptReview([check('node --test'), check('node repro.mjs', 'failed', 'Reproduced the reported crash')], [], [
     { command: 'node --test', exit_code: 0 }, { command: 'node repro.mjs', exit_code: 1 },
@@ -4808,6 +5028,7 @@ await test('verification: retry in the same review/build thread uses only the ov
     assert.deepEqual(s.rounds[0].verification.checks.map((c) => c.confirmation), ['contradicted', 'confirmed', 'unconfirmed']);
     assert.doesNotMatch(fs.readFileSync(path.join(home, sid, 'round-1.events.jsonl'), 'utf8'), /earlier-only.*exit_code/);
     assert.match(calls()[1].prompt, /this resumed attempt's saved events/);
+    assert.match(calls()[1].prompt, /For review checks only.*set issue to its id.*Omit issue from build checks/);
     if (kind === 'build') assert.equal(duet(['discard', '--session', sid]).code, 0);
   }
 });

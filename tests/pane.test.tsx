@@ -112,8 +112,9 @@ const NOW = Date.parse('2026-10-18T17:30:00Z')
 const SURFACES = ['terminal', 'desktop', 'mobile'] as const
 
 async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], files: Record<string, string>,
-  { stored = {}, bodyColumns = 44, placement = 'dock', toasts, paneCalls }: {
+  { stored = {}, bodyColumns = 44, placement = 'dock', toasts, paneCalls, beforeRead }: {
     stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'; toasts?: string[]; paneCalls?: string[]
+    beforeRead?: (path: string) => Promise<void>
   } = {}) {
   mock.env(on, { AGENT_DUET_HOME: STATE_ROOT, HOME: '/nonexistent' })
   mock.store(on, stored)
@@ -128,7 +129,8 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
     const file = at(e.path)
     return file === undefined ? { deny: 'ENOENT' } : { value: { kind: 'file' as const, size: file.length, mtimeMs: NOW - 5000, isLink: false } }
   })
-  on('fs.read', ($, e) => {
+  on('fs.read', async ($, e) => {
+    if (beforeRead) await beforeRead(e.path)
     const file = at(e.path)
     return file === undefined ? { deny: 'ENOENT' } : { value: file }
   })
@@ -241,6 +243,7 @@ const TEXT = {
     failed: { code: 'Ревью окончено · упала 1 проверка', build: 'Сборка окончена · упала 1 проверка' },
     unconfirmed: 'Журнал команд не подтверждает 18 проверок', more: 'Ещё 15',
     probes: '▸ Codex воспроизвёл проблемы: 12 проверок',
+    probe: '▸ Codex воспроизвёл проблему: 1 проверка', unavailable: 'не удалось запустить команду', failure: 'упало',
     unconfirmedStatus: 'не подтверждено', pythonScript: 'запускает скрипт Python',
     title: JSON.parse(STATE).issues.C1.title as string,
     foreign: /ведёт другая сессия Claude\. Строка над вводом, уведомления и звук работают там/,
@@ -253,6 +256,7 @@ const TEXT = {
     failed: { code: 'Review complete · 1 check failed', build: 'Build complete · 1 check failed' },
     unconfirmed: 'The command log does not confirm 18 checks', more: 'Show 15 more',
     probes: '▸ Codex reproduced bugs in 12 checks',
+    probe: '▸ Codex reproduced a bug in 1 check', unavailable: 'command could not run', failure: 'failed',
     unconfirmedStatus: 'unconfirmed', pythonScript: 'runs a Python script',
     title: 'A row with the same fields in a different order passes validation even though the schema fixes the column order, and the parser counts it as a match',
     foreign: /^Another Claude session drives this review\./,
@@ -265,6 +269,7 @@ const TEXT = {
     failed: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
     unconfirmed: '命令日志未能确认 18 项检查', more: '再显示 15 项',
     probes: '▸ Codex 用 12 项检查复现了问题',
+    probe: '▸ Codex 用 1 项检查复现了问题', unavailable: '无法运行命令', failure: '失败',
     unconfirmedStatus: '未确认', pythonScript: '运行 Python 脚本',
     title: '字段相同但顺序不同的数据行仍然通过验证，尽管架构要求固定的列顺序，解析器却将它视为匹配项，导致不符合规范的数据被接受',
     foreign: /^此审查由另一个 Claude 会话推进/,
@@ -392,11 +397,37 @@ const pythonChecks = [
 
 for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
+    test(`only explained and linked failures appear as reproduced bugs (${surface}, ${language})`, { options: { language } }, async ($, on) => {
+      const labels = TEXT[language]
+      const checks = [
+        { ...loggedCheck('pytest -q', 127, 'pytest is not installed'), issue: '' },
+        loggedCheck('npm test', 1, 'An unrelated test failed'),
+        { ...loggedCheck('node repro.mjs', 1, 'Invalid input passed validation'), issue: 'C1' },
+        { ...loggedCheck('make empty', 1), issue: 'C1' },
+      ]
+      const state = { ...JSON.parse(STATE), owner: 'claude-me',
+        rounds: [{ n: 1, verdict: 'revise', verification: { label: 'partial', checks, gaps: ['Python tests did not run'] } }],
+      }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      const warning = await ui.find({ key: 'needs-a-look' })
+      expect(warning?.text).toContain(`${labels.unavailable}: pytest -q (exit 127)`)
+      expect(warning?.text).toContain(`${labels.failure}: npm test (exit 1)`)
+      expect((await ui.find({ key: 'check-2' }))?.text).toContain('make empty')
+      expect((await ui.find({ key: 'check-2' }))?.text).toContain(`${labels.failure} (exit 1)`)
+      expect(warning?.text).not.toContain('repro.mjs')
+      expect((await ui.find({ key: 'fold-probes' }))?.props.label).toBe(labels.probe)
+      await ui.press({ key: 'fold-probes' })
+      expect((await ui.find({ key: 'probe-0' }))?.text).toMatch(/^C1 · Invalid input passed validation.*node repro\.mjs/s)
+      expect(await ui.find({ key: 'probe-1' })).toBeUndefined()
+      await ui.unmount()
+    })
+
     for (const legacy of [true, false]) {
       test(`${legacy ? 'unconfirmed checks' : 'reviewer probes'} unfold into separate rows (${surface}, ${language})`, { options: { language } }, async ($, on) => {
         const checks = [
           loggedCheck('git diff --exit-code HEAD', 0, 'The tree is clean'),
-          ...pythonChecks.map(check => legacy ? { ...check, confirmation: 'unconfirmed' } : check),
+          ...pythonChecks.map(check => legacy ? { ...check, confirmation: 'unconfirmed' }
+            : { ...check, issue: check.outcome === 'failed' ? 'C1' : '' }),
           ...['integration', 'browser'].map(name => ({
             command: `npm run ${name}`, outcome: 'skipped', confirmation: 'skipped', note: `Missing ${name} credentials`,
           })),
@@ -419,18 +450,19 @@ for (const language of LANGUAGES) {
           expect(await ui.find({ key: 'fold-checks' })).toBeUndefined()
         }
         const rows = legacy ? pythonChecks : pythonChecks.filter(check => check.outcome === 'failed')
-        const notes = async () => (await ui.findAll({ type: 'Text', text: /^Case \d+/ })).map(node => node.text)
+        const notes = async () => (await ui.findAll({ type: 'Text', text: /^(C1 · )?Case \d+/ })).map(node => node.text)
+        const lead = (row: typeof rows[number]) => legacy ? row.note : `C1 · ${row.note}`
         const preview = legacy ? rows.slice(0, 3).map(row => row.note) : []
         expect(await notes()).toEqual(preview)
         await ui.press(fold)
-        expect(await notes()).toEqual(rows.map(row => row.note))
+        expect(await notes()).toEqual(rows.map(lead))
         expect(await ui.findAll({ type: 'Text', text: /credentials/ })).toHaveLength(2)
         for (const [i, check] of rows.entries()) {
           const row = await ui.find({ key: `${legacy ? 'check' : 'probe'}-${i}` })
           const command = legacy && i === 0 ? check.command : labels.pythonScript
           const detail = `${legacy ? `${labels.unconfirmedStatus}: ` : ''}${command} (exit ${check.event.exit_code})`
           expect(row?.children).toMatchObject([
-            { type: 'Text', props: { wrap: 'wrap' }, children: [check.note] },
+            { type: 'Text', props: { wrap: 'wrap' }, children: [lead(check)] },
             { type: 'Text', props: { wrap: 'wrap', dimColor: true }, children: [detail] },
           ])
         }
@@ -721,6 +753,69 @@ for (const kind of ['code', 'build']) {
   }
 }
 
+for (const batch of [false, true]) {
+  test(`switching tasks during a ${batch ? 'send button' : 'single issue'} click cancels the old decision`, { options: { language: 'en' } }, async ($, on) => {
+    const submissions: string[] = []
+    on('prompt.submit', ($, e) => { submissions.push(e.text); return { text: e.text } })
+    const other = '20261018-171431-8f3b'
+    const state = (id: string, title: string) => JSON.stringify({
+      ...ESCALATED, id, maxRounds: batch ? 1 : 2,
+      issues: { C1: { ...ESCALATED.issues.C1, title } },
+      decision: { ...ESCALATED.decision, cause: 'parked', issues: ['C1'] },
+    })
+    let switchTask: (() => Promise<void>) | undefined
+    const ui = await paneOver($, on, 'desktop', {
+      [`${ID}/state.json`]: state(ID, 'Preserve names'), [`${other}/state.json`]: state(other, 'Preserve zones'),
+    }, { beforeRead: async path => {
+      if (!switchTask || path !== `${STATE_ROOT}/${ID}/state.json`) return
+      const change = switchTask
+      switchTask = undefined
+      await change()
+    } })
+    await ui.press({ key: `task-${ID}` })
+    const pick = { key: 'pick-codex-C1' }
+    if (batch) await ui.press(pick)
+    else expect((await ui.find(pick))?.props.hotkey).toBe('1')
+    const send = batch ? { key: 'send-decisions' } : pick
+    switchTask = async () => { await ui.press({ key: `task-${other}` }) }
+    await ui.press(send)
+    expect((await ui.find({ key: 'esc-C1' }))?.text).toContain('Preserve zones')
+    expect(submissions).toHaveLength(0)
+    if (batch) await ui.press(pick)
+    await ui.press(send)
+    expect(submissions).toHaveLength(1)
+    expect(submissions[0]).toContain(`agent-duet ${other}:`)
+    await ui.unmount()
+  })
+}
+
+for (const cause of ['parked', 'policy']) {
+  for (const last of [true, false]) {
+    test(`${cause} with ${last ? 'no round' : 'one round'} left uses the session budget`, { options: { language: 'en' } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, e) => { submissions.push(e.text); return { text: e.text } })
+      const parked = cause === 'parked'
+      const round = parked ? 2 : 3
+      const state = { ...ESCALATED, round, maxRounds: last ? round : round + 1,
+        issues: { C1: { ...ESCALATED.issues.C1, parked }, ...(!parked ? { C2: ESCALATED.issues.C2 } : {}) },
+        decision: { ...ESCALATED.decision, cause, issues: ['C1'], reason: parked ? 'Deferred' : 'Deadlock' },
+      }
+      const ui = await paneOver($, on, 'terminal', { [`${ID}/state.json`]: JSON.stringify(state) })
+      await ui.press({ key: parked ? 'pick-codex-C1' : 'pick-claude-C1' })
+      if (last) {
+        expect(submissions).toHaveLength(0)
+        const send = { key: 'send-decisions' }
+        expect((await ui.find(send))?.props.label).toBe(`Send and allow round ${round + 1}`)
+        await ui.press(send)
+      }
+      expect(submissions).toHaveLength(1)
+      expect(submissions[0]?.includes(`--max-rounds ${round + 1}`)).toBe(last)
+      expect(submissions[0]).not.toContain('C2:')
+      await ui.unmount()
+    })
+  }
+}
+
 test('a refused batch remains picked and can be sent again', { options: { language: 'en' } }, async ($, on) => {
   const attempts: string[] = []
   on('prompt.submit', ($, e) => {
@@ -772,12 +867,12 @@ for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
     const sides = SIDE_LABELS[language]
     const limit = LIMIT_LABELS[language]
-    const issues = { C1: ESCALATED.issues.C1, C2: ESCALATED.issues.C2 }
+    const issues = { C1: ESCALATED.issues.C1, C2: { ...ESCALATED.issues.C2, severity: 'medium', parked: true } }
     const atLimit = { ...ESCALATED, maxRounds: 1, issues,
       decision: { action: 'escalate', cause: 'round-limit', issues: ['C1', 'C2'], reason: 'round limit 1 reached' } }
     for (const allow of [false, true]) {
       for (const kind of ['file', 'build']) {
-        test(`last ${kind} round on ${surface} in ${language} requires all picks before ${allow ? 'allowing round 2' : 'closing'}`, { options: { language } }, async ($, on) => {
+        test(`last ${kind} round on ${surface} in ${language} requires open and parked picks before ${allow ? 'allowing round 2' : 'closing'}`, { options: { language } }, async ($, on) => {
           const submissions: string[] = []
           on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
           const build = kind === 'build'
@@ -848,10 +943,10 @@ for (const language of LANGUAGES) {
       await ui.unmount()
     })
 
-    test(`a policy escalation on ${surface} in ${language} still accepts a partial set`, { options: { language } }, async ($, on) => {
+    test(`a policy escalation with a round left on ${surface} in ${language} still accepts a partial set`, { options: { language } }, async ($, on) => {
       const submissions: string[] = []
       on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
-      const state = { ...atLimit, decision: { ...ESCALATED.decision, cause: 'policy', issues: ['C1', 'C2'] } }
+      const state = { ...atLimit, maxRounds: 2, decision: { ...ESCALATED.decision, cause: 'policy', issues: ['C1', 'C2'] } }
       const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
       await ui.press({ key: 'pick-codex-C1' })
       await ui.press({ key: 'send-decisions' })

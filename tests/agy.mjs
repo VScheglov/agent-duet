@@ -650,6 +650,15 @@ export async function agyTests(test, parent) {
     }
   });
 
+  await test('agy: linked and legacy review checks share the same receipt', () => {
+    const checks = [{ command: 'node repro.mjs', outcome: 'failed', issue: 'C1', note: 'Invalid input passed validation.' },
+      { command: 'npm test', outcome: 'failed', note: 'Suite failed.' }];
+    const x = setup([{ reply: review({ checks }), commands: checks.map(({ command }) => ({ command, exit_code: 1 })) }]);
+    const result = x.run(start('code'));
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(x.state().rounds[0].verification.checks.map(c => c.issue), ['C1', undefined]);
+  });
+
   await test('agy: JSON response fallback is schema checked; joined agent deltas and tool events normalize', () => {
     // Conversations started on 0.16.2 can still return the old shape.
     const reply = review({ request_check: { status: 'matches', notes: 'checked' },

@@ -38,6 +38,7 @@ export type DuetVerification = {
     command: string
     outcome: 'passed' | 'failed' | 'skipped'
     note: string
+    issue?: string // reviewer link to a defect in the same reply
     confirmation: 'confirmed' | 'contradicted' | 'unconfirmed' | 'skipped'
     event?: { index?: number; command: string; loggedCommand?: string; cwd?: string; exit_code: number | null; status: string | null }
     events?: { command: string; exit_code: number | null; status: string | null }[] // compound check, one event per segment

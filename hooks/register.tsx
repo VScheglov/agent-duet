@@ -36,8 +36,8 @@ const severityLabel = (severity: string) => (locale.severityNames as Record<stri
 let locale: Locale = en
 const engineName = (view?: { engine?: string } | null) => view?.engine === 'agy' ? 'agy' : 'Codex'
 const isRequestDecision = (state: { decision?: { cause?: string } | null }) => state.decision?.cause === 'request-check'
-const isLimitDecision = (state: Pick<DuetView, 'decision' | 'round' | 'maxRounds'>) =>
-  state.decision?.cause === 'round-limit' || (isRequestDecision(state) && state.round >= state.maxRounds)
+const isLimitDecision = (state: Pick<DuetView, 'round' | 'maxRounds'>) =>
+  (state.round ?? 0) >= (state.maxRounds ?? 10)
 const phaseLabel = (phase: string, engine = 'Codex') => {
   const label = (locale.phase as Record<string, string | ((engine: string) => string)>)[phase]
   return typeof label === 'function' ? label(engine) : label ?? phase
@@ -651,6 +651,21 @@ const awaitsMyDecision = (st: { owner?: string | null; phase: string }) =>
   st.phase === 'escalated' && !!mySessionId && st.owner === mySessionId
 const activeInPane = (view: DuetView) => view.isActive || awaitsMyDecision(view)
 
+// Older runners could leave parked issues off the last decision. Use the same
+// list when drawing the card, tracking its picks and rechecking it before send.
+function parseLedger(raw: unknown) {
+  const st = JSON.parse(String(raw))
+  if (st.phase === 'escalated' && st.decision?.action === 'escalate' && isLimitDecision(st)
+    && !isRequestDecision(st) && Array.isArray(st.decision.issues)) {
+    const ids = st.decision.issues
+    for (const id of Object.keys(st.issues ?? {})) {
+      const issue = st.issues[id]
+      if (issue.status === 'open' && issue.parked && !ids.includes(id)) ids.push(id)
+    }
+  }
+  return st
+}
+
 // Creation order cannot tell us which builds are still active. Stat each ledger with bounded
 // concurrency, keeping its parsed state until the file changes or its directory disappears.
 async function scanSessions($: EngineInterface, root: string) {
@@ -670,7 +685,7 @@ async function scanSessions($: EngineInterface, root: string) {
     let known = states.get(file)
     if (!known || known.mtimeMs !== stat.mtimeMs || known.size !== stat.size) {
       try {
-        known = { id, mtimeMs: stat.mtimeMs, size: stat.size, st: JSON.parse(String(await $.fs.read(file))) }
+        known = { id, mtimeMs: stat.mtimeMs, size: stat.size, st: parseLedger(await $.fs.read(file)) }
         states.set(file, known)
       } catch (err) {
         error ||= `${id}: ${String((err as Error)?.message ?? err)}`
@@ -1122,9 +1137,13 @@ const requestReceipt = (view: DuetView, choice: DuetRequestChoice) => [
   locale.sentStatus, requestOptions(view)[choice], isLimitDecision(view) && locale.roundReceipt(requestRound(view, choice)),
 ].filter(Boolean).join(' · ')
 
+// The policy can ask about only some of the open issues (e.g. a deadlock).
+const outsideCard = (view: DuetView) =>
+  view.issues.filter((issue) => issue.status === 'open' && !issue.parked && !view.decision?.issues.includes(issue.id))
+
 // Siding with the reviewer requires a change, whoever the reviewer is.
 const issueRound = (view: DuetView, sides: (DuetChoice | undefined)[]) =>
-  sides.includes(view.kind === 'build' ? 'claude' : 'codex') ? view.round + 1 : null
+  outsideCard(view).length || sides.includes(view.kind === 'build' ? 'claude' : 'codex') ? view.round + 1 : null
 
 // A build review can change the proposal in the same round. A pending
 // pick belongs to the outcome the owner saw, even across a pane reload.
@@ -1140,14 +1159,13 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
   try {
     // A click can arrive from an old drawing between polls. Check the owner and displayed ledger
     // revision before delivering its message, and consult the current receipts even for a hotkey.
-    if ('request' in answer && (await focusedView($))?.id !== view.id) return
-    const ledger = await $.fs.read(`${cache.root}/${view.id}/state.json`).then((raw) => JSON.parse(String(raw))).catch(() => null)
+    const ledger = await $.fs.read(`${cache.root}/${view.id}/state.json`).then(parseLedger).catch(() => null)
     if (!ledger || ledger.id !== view.id || !isMine(ledger) || (ledger.owner ?? null) !== view.owner
       || ledger.phase !== 'escalated' || (ledger.round ?? 0) !== view.round || ledger.updatedAt !== view.updatedAt
       || ledger.kind !== view.kind || (ledger.maxRounds ?? 10) !== view.maxRounds
       || ledger.decision?.cause !== view.decision?.cause || isRequestDecision(ledger) !== ('request' in answer)) return
     const current = (await read($, escalationsAtom))[view.id]
-    if (!current || !sameEscalation(current, shown)) return
+    if (!current || !sameEscalation(current, shown) || (await focusedView($))?.id !== view.id) return
     if ('request' in answer) {
       if (current.request !== 'pending' || ledger.decision.action !== 'escalate') return
       const checks = requestChecksFor(ledger)
@@ -1158,7 +1176,8 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
           || check.status !== displayed.status || check.notes !== displayed.notes
           || check.options?.require !== displayed.options?.require || check.options?.accept !== displayed.options?.accept
       })) return
-      const step = current.atLimit ? locale.roundInstruction(requestRound(view, answer.request)) : undefined
+      const step = !current.atLimit ? undefined : answer.request === 'accept' && view.kind !== 'build'
+        ? locale.recordRequestOnly : locale.roundInstruction(requestRound(view, answer.request))
       const text = locale.requestDecisionMessage(view.id, locale.requestOptions[answer.request], checkText(decisive), decisive.options?.[answer.request], step)
       const result = await $.prompt.submit({ text })
       if (result.drop !== undefined) return
@@ -1305,19 +1324,23 @@ function card({ Box }: PaneKit, key: string, borderColor: ThemeKey, content: Ren
 type CheckStatus = keyof Locale['checkCounts']
 const CHECK_PREVIEW = 3
 
-// Use only the basic layout props here so the same rows work in the plain fallback.
-function checkRow({ Box, Text }: PaneKit, key: string, check: VerificationCheck, status?: CheckStatus) {
-  const note = oneLine(check.note)
-  const command = checkCommand(check.command)
+function checkExit(check: VerificationCheck) {
   // Older receipts kept one event per segment. A zero is conclusive only if every exit is known.
   const { events } = check
-  const exit = check.event?.exit_code ?? events?.find((e) => e.exit_code != null && e.exit_code !== 0)?.exit_code
+  return check.event?.exit_code ?? events?.find((e) => e.exit_code != null && e.exit_code !== 0)?.exit_code
     ?? (events?.length && events.every((e) => e.exit_code === 0) ? 0 : null)
-  const description = [status && locale.verificationChecks[status], note && command].filter(Boolean).join(': ')
+}
+
+// Use only the basic layout props here so the same rows work in the plain fallback.
+function checkRow({ Box, Text }: PaneKit, key: string, check: VerificationCheck, status?: string) {
+  const note = oneLine(check.note)
+  const command = checkCommand(check.command)
+  const exit = checkExit(check)
+  const description = [status, note && command].filter(Boolean).join(': ')
   const detail = [description, exit != null && `(exit ${exit})`].filter(Boolean).join(' ')
   return (
     <Box key={key} flexDirection="column">
-      <Text wrap="wrap">{note || command}</Text>
+      <Text wrap="wrap">{status ? note || command : `${check.issue} · ${note}`}</Text>
       {detail ? <Text dimColor wrap="wrap">{detail}</Text> : null}
     </Box>
   )
@@ -1330,18 +1353,20 @@ function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<strin
       {locale.readOnlyViolation(violation.path, locale.readOnlyChanges[violation.change], engineName(view))}
     </Text>
   ))
-  // A reviewer can reproduce a defect with a failing check. Only trust that explanation
-  // during the review and when the command log agrees with the reported failure.
-  const reviewing = view.phase !== 'done' && ['plan', 'code', 'file'].includes(view.kind)
-  const warnings: { check: VerificationCheck; status: CheckStatus }[] = []
+  // The log confirms the exit. The reviewer must explain how it shows an open defect.
+  const reviewing = !['done', 'discarded'].includes(view.phase) && ['plan', 'code', 'file'].includes(view.kind)
+  const warnings: { check: VerificationCheck; status: CheckStatus; unavailable?: boolean }[] = []
   const probes: VerificationCheck[] = []
   for (const check of view.verification?.checks ?? []) {
     if (check.outcome === 'skipped') continue
     if (check.confirmation === 'contradicted' || check.confirmation === 'unconfirmed') {
       warnings.push({ check, status: check.confirmation })
     } else if (confirmedFailure(check)) {
-      if (reviewing) probes.push(check)
-      else warnings.push({ check, status: 'failed' })
+      const exit = checkExit(check)
+      const unavailable = reviewing && (exit === 126 || exit === 127)
+      if (reviewing && !unavailable && check.issue && check.note?.trim()
+        && view.issues.some((i) => i.id === check.issue && i.status === 'open')) probes.push(check)
+      else warnings.push({ check, status: 'failed', unavailable })
     }
   }
   if (warnings.length) {
@@ -1353,7 +1378,8 @@ function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<strin
     }).filter(Boolean).join(' · ')
     alerts.push(
       <Text key="verification-summary" color="warning" wrap="wrap">{summary}</Text>,
-      ...(shown ? warnings : warnings.slice(0, CHECK_PREVIEW)).map(({ check, status }, n) => checkRow(kit, `check-${n}`, check, status)),
+      ...(shown ? warnings : warnings.slice(0, CHECK_PREVIEW)).map(({ check, status, unavailable }, n) =>
+        checkRow(kit, `check-${n}`, check, unavailable ? locale.couldNotRun : locale.verificationChecks[status])),
     )
     if (warnings.length > CHECK_PREVIEW) alerts.push(
       <Button key="fold-checks" label={locale.moreChecks(shown, warnings.length - CHECK_PREVIEW)} plain onPress={toggle(key)} />,
@@ -1571,6 +1597,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   }
   const engine = engineName(view)
   const atLimit = isLimitDecision(view)
+  const outside = outsideCard(view)
   const single = issues.length === 1
   const direct = single && !atLimit
   const remaining = issues.filter((issue) => !escalation?.sent[issue.id])
@@ -1589,9 +1616,12 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   const choiceButton = (issue: DuetIssue, side: DuetChoice, shown: DuetEscalation) => {
     const { selected, label } = choiceLabel(issue, side)
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
-    const onPress = () => direct ? sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
-      : changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
+    const onPress = async () => {
+      if (direct) return sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
+      if ((await focusedView($))?.id !== view.id) return
+      return changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
         : { ...current, picked: { ...current.picked, [issue.id]: pick } })
+    }
     const buttonKey = `pick-${side}-${issue.id}`
     if (plain) return <Button key={buttonKey} label={label} onPress={onPress} />
     return (
@@ -1651,7 +1681,8 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
       {escalation && atLimit && remaining.length > 0 ? (
         <Box flexDirection="column">
           {left > 0 ? <Text key="picks-left" wrap="wrap">{locale.picksLeft(left)}</Text> : null}
-          <Text dimColor wrap="wrap">{locale.roundHint(view.roles.author)}</Text>
+          <Text dimColor wrap="wrap">{outside.length
+            ? locale.otherOpenIssues(outside.map((i) => i.id).join(', ')) : locale.roundHint(view.roles.author)}</Text>
         </Box>
       ) : null}
       {escalation && !direct && remaining.length > 0 && (!atLimit || left === 0) ? (

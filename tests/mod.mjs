@@ -2353,7 +2353,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
       });
     }
 
-    await test(`only the round limit defers a single decision and blocks a partial set (${language}, ${surface})`, async () => {
+    await test(`the remaining budget controls single and partial decisions (${language}, ${surface})`, async () => {
       const { engine, write } = await languageEngine({ language });
       const draw = () => engine.render('Pane', { surface, bodyColumns });
       const state = { kind: 'plan', maxRounds: 1, phase: 'escalated', issues: { C1: issue('C1', 'open') } };
@@ -2363,12 +2363,12 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
       assert.deepEqual(engine.submitted, []);
       await engine.press(await draw(), 'send-decisions');
       assert.match(engine.submitted[0], /--max-rounds 2\b/);
-      write({ ...state, ...escalation('C1') });
+      write({ ...state, ...escalation('C1'), maxRounds: 2 });
       await engine.tick();
       await engine.press(await draw(), 'pick-codex-C1');
       assert.equal(engine.submitted.length, 2);
       assert.doesNotMatch(engine.submitted[1], /--max-rounds/);
-      write({ ...escalation('C1', 'C2'), round: 2, maxRounds: 2 });
+      write({ ...escalation('C1', 'C2'), round: 2, maxRounds: 3 });
       await engine.tick();
       await engine.press(await draw(), 'pick-claude-C1');
       await engine.press(await draw(), 'send-decisions');
@@ -2390,7 +2390,10 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
         const [message] = engine.submitted;
         assert.ok(message.includes(label));
         if (digit === '1') assert.match(message, /--max-rounds 3\b/);
-        else assert.doesNotMatch(message, /--max-rounds/);
+        else {
+          assert.doesNotMatch(message, /--max-rounds|C1/);
+          assert.match(message, /request_ruling.*"responses": \[\]/);
+        }
         assert.equal(byKey(await draw(), 'request-require'), undefined);
       }
     });
@@ -2604,6 +2607,106 @@ await test('a stale request card rechecks the session and assessment before send
   assert.equal(byKey(foreign, 'request-accept'), undefined);
 });
 
+await test('accepting CSV only at 1/1 leaves Low C1 open and grants no turn', async () => {
+  for (const maxRounds of [1, 2]) {
+    const { engine, write } = await languageEngine({ language: 'en' });
+    write({ ...requestEscalation, round: 1, maxRounds, rounds: [{ n: 1, verdict: 'approve', request_check: {
+      status: 'narrowed', notes: 'Missing JSON export.', require: 'Add JSON', accept: 'CSV only',
+    } }] });
+    await engine.tick();
+    await engine.press(await engine.render('Pane'), 'request-accept');
+    const [message] = engine.submitted;
+    assert.match(message, /CSV only/);
+    assert.doesNotMatch(message, /C1|owner-decided|--max-rounds/);
+    if (maxRounds === 1) assert.match(message, /request_ruling.*"responses": \[\].*without another round/);
+    else assert.match(message, /Continue the agent-duet loop/);
+  }
+});
+
+for (const cause of ['round-limit', 'policy', 'parked']) {
+  await test(`an older ${cause} decision at the limit includes every parked issue`, async () => {
+    const { engine, write } = await languageEngine({ language: 'en' });
+    write({ phase: 'escalated', round: 2, maxRounds: 2,
+      decision: { action: 'escalate', cause, issues: ['C1'], reason: 'Owner input needed' },
+      issues: { C1: issue('C1', 'open', 'high', { parked: cause === 'parked' }),
+        C2: issue('C2', 'open', 'medium', { parked: true }) },
+    });
+    await engine.tick();
+    const draw = () => engine.render('Pane');
+    const first = await draw();
+    assert.ok(byKey(first, 'esc-C2'));
+    assert.doesNotMatch(paneText(first), /Other issues remain open/);
+    await engine.press(first, 'pick-claude-C1');
+    assert.equal(byKey(await draw(), 'send-decisions'), undefined);
+    await engine.press(await draw(), 'pick-claude-C2');
+    const picked = await draw();
+    assert.equal(byKey(picked, 'send-decisions').props.label, 'Send final decisions');
+    await engine.press(picked, 'send-decisions');
+    assert.equal(engine.submitted.length, 1);
+    assert.match(engine.submitted[0], /C1:.*owner-decided[\s\S]*C2:.*owner-decided/);
+    assert.match(engine.submitted[0], /without another round/);
+    assert.doesNotMatch(engine.submitted[0], /--max-rounds/);
+  });
+}
+
+for (const parked of [true, false]) {
+  for (const last of [true, false]) {
+    await test(`${parked ? 'parked high' : 'deadlock with another issue'} ${last ? 'at' : 'below'} the limit`, async () => {
+      const { engine, write } = await languageEngine({ language: 'en' });
+      const round = parked ? 2 : 3;
+      write({ phase: 'escalated', round, maxRounds: last ? round : round + 1,
+        decision: { action: 'escalate', cause: parked ? 'parked' : 'policy', issues: ['C1'], reason: parked ? 'Deferred' : 'Deadlock' },
+        issues: { C1: issue('C1', 'open', 'high', { parked }), C2: issue('C2', parked ? 'resolved' : 'open') },
+      });
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      await engine.hotkey(pane, parked ? '1' : '2');
+      if (last) {
+        assert.deepEqual(engine.submitted, []);
+        const picked = await engine.render('Pane');
+        assert.equal(byKey(picked, 'send-decisions').props.label, `Send and allow round ${round + 1}`);
+        if (!parked) assert.match(paneText(picked), /Other issues remain open \(C2\)/);
+        await engine.press(picked, 'send-decisions');
+      }
+      assert.equal(engine.submitted.length, 1);
+      assert.match(engine.submitted[0], parked ? /C1:.*fixed/ : /C1:.*owner-decided/);
+      assert.doesNotMatch(engine.submitted[0], /C2:/);
+      assert.equal(engine.submitted[0].includes(`--max-rounds ${round + 1}`), last);
+    });
+  }
+}
+
+for (const event of ['hotkey', 'click', 'send']) {
+  await test(`a stale issue ${event} after switching tasks cannot change picks or send`, async () => {
+    const { engine, sid, write } = await languageEngine({ language: 'en' });
+    const other = '20991231-123457-abcd';
+    const batch = event === 'send';
+    for (const [id, title] of [[sid, 'Preserve names'], [other, 'Preserve zones']]) {
+      write({ ...escalation('C1'), maxRounds: batch ? 1 : 2, issues: { C1: issue('C1', 'open', 'high', { title }) } }, id);
+    }
+    await engine.tick();
+    const draw = () => engine.render('Pane');
+    await engine.press(await draw(), `task-${sid}`);
+    if (batch) await engine.press(await draw(), 'pick-claude-C1');
+    const first = await draw();
+    assert.match(paneText(first), /Preserve names/);
+    await engine.press(first, `task-${other}`);
+    assert.match(paneText(await draw()), /Preserve zones/);
+    const submit = (pane) => event === 'hotkey' ? engine.hotkey(pane, '1')
+      : engine.press(pane, batch ? 'send-decisions' : 'pick-codex-C1');
+    await submit(first);
+    assert.deepEqual(engine.submitted, []);
+    if (batch) {
+      await engine.hotkey(first, '1');
+      assert.equal(engine.atoms.get('agent-duet:escalations')[sid].picked.C1, 'claude');
+      await engine.press(await draw(), 'pick-codex-C1');
+    }
+    await submit(await draw());
+    assert.equal(engine.submitted.length, 1);
+    assert.ok(engine.submitted[0].startsWith(`agent-duet ${other}:`));
+  });
+}
+
 await test('a stale hotkey cannot send a request decision after switching tasks', async () => {
   const { engine, write, sid } = await languageEngine({ language: 'ru' });
   const other = '20991231-123457-abcd';
@@ -2695,8 +2798,8 @@ await test('build scoreboard separates owner rulings from reviewer concessions',
   assert.ok(lines(await openDetails(engine)).includes('Claude conceded: 1 · owner decisions: 2'));
 });
 
-await test('executed verification keeps an outstanding compound failure visible during the next turn', async () => {
-  const { engine, write } = await languageEngine({ language: 'en' });
+await test('a 0.17.2 receipt keeps unlinked failures in the warnings during the next turn', async () => {
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
   write({ phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000) }, rounds: [{
     n: 1, verification: { label: 'executed', gaps: [], checks: [
       { command: 'make unit && make smoke', outcome: 'failed', confirmation: 'confirmed',
@@ -2704,13 +2807,13 @@ await test('executed verification keeps an outstanding compound failure visible 
       { command: 'make lint', outcome: 'failed', confirmation: 'confirmed', note: '' },
     ] },
   }] });
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), String(process.pid));
   await engine.tick();
   const pane = await engine.render('Pane');
-  assert.equal(byKey(pane, 'needs-a-look'), undefined);
-  await engine.press(pane, 'fold-probes');
-  const opened = await engine.render('Pane');
-  assert.deepEqual(lines(byKey(opened, 'probe-0')), ['make unit && make smoke', '(exit 23)']);
-  assert.deepEqual(lines(byKey(opened, 'probe-1')), ['make lint']);
+  assert.equal(byKey(pane, 'fold-probes'), undefined);
+  const warning = byKey(pane, 'needs-a-look');
+  assert.deepEqual(lines(byKey(warning, 'check-0')), ['make unit && make smoke', 'failed (exit 23)']);
+  assert.deepEqual(lines(byKey(warning, 'check-1')), ['make lint', 'failed']);
 });
 
 await test('legacy compound claims distinguish an all-zero run from an unknown exit', async () => {
@@ -3045,10 +3148,49 @@ for (const [language, missing, other, partial] of [
   });
 }
 
-const receipt = await reviewReceipt(tmp);
-const legacyReceipt = { ...receipt, checks: receipt.checks.map((c) =>
+const logged = await reviewReceipt(tmp);
+const receipt = { ...logged, checks: logged.checks.map(c => c.outcome === 'failed' ? { ...c, issue: 'C1' } : c) };
+const legacyReceipt = { ...logged, checks: logged.checks.map((c) =>
   c.command.startsWith('env -i ') ? { ...c, confirmation: 'unconfirmed' } : c) };
 const verificationRound = (verification) => ({ rounds: [{ n: 1, verdict: 'revise', verification }] });
+
+for (const [language, unavailable, failed, probe] of [
+  ['en', 'command could not run', 'failed', 'Codex reproduced a bug in 1 check'],
+  ['ru', 'не удалось запустить команду', 'упало', 'Codex воспроизвёл проблему: 1 проверка'],
+  ['zh', '无法运行命令', '失败', 'Codex 用 1 项检查复现了问题'],
+]) {
+  for (const rejectRich of [false, 'validation']) {
+    await test(`only explained, confirmed failures linked to open issues become evidence (${language}, plain: ${!!rejectRich})`, async () => {
+      const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich });
+      const checks = [['pytest -q', 127, ''], ['npm test', 1, ''], ['node repro.mjs', 1, 'C1', 'Invalid input passed validation'],
+        ['make empty', 1, 'C1'], ['make blank', 1, 'C1', ' \t '], ['make lint', 1, 'C2', 'Unexpected warnings'],
+        ['./check', 126, 'C1', 'Permission denied']].map(([command, exit_code, issue, note = '']) => ({
+        command, event: { command, exit_code }, outcome: 'failed', confirmation: 'confirmed', issue, note,
+      }));
+      write({ ...verificationRound({ label: 'executed', checks, gaps: [] }),
+        issues: { C1: issue('C1', 'open'), C2: issue('C2', 'resolved') } });
+      await engine.tick();
+      for (const surface of ['terminal', 'desktop', 'mobile']) {
+        const draw = () => engine.render('Pane', { surface });
+        const pane = await draw();
+        const warning = byKey(pane, 'needs-a-look');
+        assert.deepEqual(lines(byKey(warning, 'check-0')), ['pytest -q', `${unavailable} (exit 127)`]);
+        assert.deepEqual(lines(byKey(warning, 'check-1')), ['npm test', `${failed} (exit 1)`]);
+        assert.deepEqual(lines(byKey(warning, 'check-2')), ['make empty', `${failed} (exit 1)`]);
+        assert.deepEqual(lines(byKey(pane, 'probes')), [`[▸ ${probe}]`]);
+        await engine.press(pane, 'fold-probes');
+        await engine.press(await draw(), 'fold-checks');
+        const open = await draw();
+        assert.deepEqual(lines(byKey(open, 'probe-0')), ['C1 · Invalid input passed validation', 'node repro.mjs (exit 1)']);
+        assert.deepEqual(lines(byKey(open, 'check-3')), ['make blank', `${failed} (exit 1)`]);
+        assert.deepEqual(lines(byKey(open, 'check-4')), ['Unexpected warnings', `${failed}: make lint (exit 1)`]);
+        assert.deepEqual(lines(byKey(open, 'check-5')), ['Permission denied', `${unavailable}: ./check (exit 126)`]);
+        await engine.press(open, 'fold-probes');
+        await engine.press(await draw(), 'fold-checks');
+      }
+    });
+  }
+}
 
 await test('interpreter flags do not expose source or hide the test suite in a check', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
@@ -3084,7 +3226,7 @@ for (const [language, summary, more, probes, coverage] of [
         shown.forEach((row, i) => {
           const [lead, detail] = row.children;
           assert.equal(row.props.flexDirection, 'column');
-          assert.equal(paneText(lead), expected[i].note);
+          assert.equal(paneText(lead), (prefix === 'probe-' ? 'C1 · ' : '') + expected[i].note);
           assert.equal(lead.props.color, undefined);
           assert.ok(!lead.props.dimColor);
           assert.equal(lead.props.wrap, 'wrap');
@@ -3166,7 +3308,7 @@ for (const rejectRich of [false, true, 'validation']) {
     assert.ok(byKey(more, 'check-3'));
     assert.deepEqual(lines(byKey(more, 'probes')), ['[▸ agy reproduced bugs in 11 checks]']);
     await engine.press(more, 'fold-probes');
-    assert.deepEqual(lines(byKey(await draw(), 'probe-0')), ['Probe 6.', 'runs a Python script (exit 1)']);
+    assert.deepEqual(lines(byKey(await draw(), 'probe-0')), ['C1 · Probe 6.', 'runs a Python script (exit 1)']);
     assert.equal(engine.atoms.get('agent-duet:expanded')[`${sid}:checks`], true);
     assert.equal(engine.atoms.get('agent-duet:expanded')[`${sid}:probes`], true);
     write({ ...state, kind: 'plan', subject: { path: 'plan.md' }, phase: 'codex-failed', pending: { round: 2, error: 'Connection lost' } });
