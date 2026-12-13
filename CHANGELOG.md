@@ -2,6 +2,21 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.18.0 (2026-12-13)
+
+Try the decision card before your first review, and check your setup without spending a turn.
+
+### Added
+
+- **`/duet demo`.** Opens the `/duet` pane on a built-in example: a review of a CSV contact import that stopped at one disputed issue. Two rows share an email address; Codex wants the phone from the CSV, Claude wants to keep the number someone corrected by hand. The first screen also says what became of the other two issues: a crash Claude fixed and Codex rechecked, and a claim Codex withdrew after Claude pointed to an existing test. Pick a side with a click or `1`/`2` to see the receipt and what a real review would do next. The example is drawn by the same code as real sessions. It needs no second account, spends no tokens, writes nothing and sends nothing to Claude. Leave it with its button, by choosing a real task, or with the Pane button above the prompt.
+- **`duet.mjs doctor` and `/duet doctor`.** Nine checks without calling a model: Node, Git, Codex (its version, and whether the model in `config.toml` is in your account's model cache), agy (found, and the model its settings name), the default engine, the state directory, what a code review here would cover, the background timeout and the delegate's language. Every warning comes with the next step. It writes nothing, makes no network request, runs Codex only as `codex --version` and does not run agy. `doctor --json` gives the same result as JSON; exit code 1 means a check failed. `/duet doctor` shows the result in the interface language.
+
+### Changed
+
+- `start` checks that the engine's executable can be found before it creates a session. If not, it names the other engine when that one is installed, and `doctor`.
+- When a code review finds nothing to review, the message suggests `--base <ref>` (when a ref with changes is found), `--kind file` or `/duet demo`.
+- With no session to show, the pane offers the demo as a button and names `/duet doctor`.
+
 ## 0.17.4 (2026-12-13)
 
 The rest of the re-audit of 0.17.2: six fixes around failed checks, the last round and the command line.
