@@ -2,6 +2,20 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.18.1 (2026-12-13)
+
+A short README that leads with the decision you make; the reference moves to `docs/`.
+
+### Changed
+
+- **The README is a one-minute introduction.** It opens with what the plugin is for (Claude fixes, Codex rechecks, you make only the calls they can't), a still frame of the decision card from `/duet demo`, the install command and the first four commands to run, the three ways to use it, and why you can trust the result. It is about 430 words in English, down from about 9,300. The Russian and Chinese READMEs follow the same plan.
+- **The reference lives in `docs/`.** Eight pages in each of the three languages: the guide, the pane, verification, engines, configuration, security, troubleshooting and development. The text moved as it was; only headings and links changed. Links to sections of the old README now lead to these pages, including the `doctor` hint for the 12-hour background setting.
+- **New README images.** `assets/decision-card.svg`, `.ru.svg` and `.zh.svg` are drawn by the pane's own code from the built-in demo, with `node assets/capture/pane.mjs --cards`. The animated pane image moved to the pane page.
+
+### Added
+
+- A documentation check in `tests/run.mjs`: every relative link and anchor in the Markdown files resolves, the three languages have the same pages and sections, and the English README stays under 600 words.
+
 ## 0.18.0 (2026-12-13)
 
 Try the decision card before your first review, and check your setup without spending a turn.
