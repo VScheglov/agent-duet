@@ -413,6 +413,7 @@ async function showPane($: EngineInterface) {
 
 // A press has no reply to carry the answer: say why the pane is not on screen.
 async function pressPane($: EngineInterface) {
+  await leaveDemo($)
   const opened = await showPane($)
   if (opened?.isPlaced === false) $.ui.toast(locale.paneWaiting(opened.reason))
 }
@@ -1617,6 +1618,8 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     const { selected, label } = choiceLabel(issue, side)
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
     const onPress = async () => {
+      if (view.id === DEMO) return update($, demoAtom, current => !current || current.sent.C3 ? current
+        : { ...current, sent: { C3: side }, sentOutcomes: { C3: locale.demo[side] } })
       if (direct) return sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
       if ((await focusedView($))?.id !== view.id) return
       return changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
@@ -1638,7 +1641,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
       {issues.map((issue) => {
         const side = escalation?.sent[issue.id]
         const outcome = escalation?.sentOutcomes?.[issue.id]
-        const choicesRow = side ? <Text wrap="wrap">{outcome ? `${locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
+        const choicesRow = side ? <Text wrap="wrap">{outcome ? `${view.id === DEMO ? locale.demo.chip : locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
           : escalation ? decisionButtons(atLimit || !!issue.choices, choiceButton(issue, 'codex', escalation), choiceButton(issue, 'claude', escalation))
           : null
         const fullChoice = (key: DuetChoice) => {
@@ -1779,6 +1782,7 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
     const said = [
       issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
       issue.lastAction || issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote || '—'}` : '',
+      view.id === DEMO && issue.id === 'C1' ? `Codex: ${locale.demo.rerun}` : '',
       [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
         .filter(Boolean).join(' · '),
     ].filter(Boolean)
@@ -1929,7 +1933,162 @@ function contextNote(view: DuetView, runner: string) {
   ].filter(Boolean).join(' ')
 }
 
+async function selectTask($: EngineInterface, id: string) {
+  await update($, focusAtom, () => id)
+  await leaveDemo($)
+}
+
+function taskList($: EngineInterface, { Box, Text, Button }: PaneKit, list: DuetView[], width: number,
+  escalations: Record<string, DuetEscalation>, view: DuetView | null) {
+  return (
+    <Box flexDirection="column">
+      <Text size="caption" color="subtle" wrap="wrap">
+        {locale.taskCounts(list.filter((v) => v.runningRound).length, list.filter((v) => v.isQueued).length, list.length)}
+      </Text>
+      {list.map((task) => {
+        const selected = task.id === view?.id
+        const escalation = escalationFor(task, escalations)
+        const label = clip(`${selected ? '▸' : ' '} ${taskLine(task, escalation)}`, width)
+        return (
+          <Button key={`task-${task.id}`} label={label} plain onPress={() => selectTask($, task.id)}>
+            <Text weight={selected ? 'semibold' : 'regular'} color={paneStatus(task, escalation).tone}>{label}</Text>
+          </Button>
+        )
+      })}
+    </Box>
+  )
+}
+
 // ---------------------------------------------------------------- hooks
+
+// The example exists only in the pane. Never publish it to the runner-backed atoms.
+const DEMO = ':demo:'
+const demoPhones = { codex: '020 7946 0123', claude: '020 7946 0456' }
+const demoAtom = atom({ plugin: 'agent-duet', key: 'demo' } as const, null)
+const leaveDemo = ($: EngineInterface) => update($, demoAtom, () => null)
+async function startDemo($: EngineInterface) {
+  await update($, expandedAtom, folds => Object.fromEntries(Object.entries(folds).filter(([key]) => !key.startsWith(DEMO + ':'))))
+  await update($, demoAtom, () => ({
+    round: 2, openedAt: '2026-01-01T00:02:00Z', picked: {}, sent: {},
+  }))
+}
+
+function demoView(shown: DuetEscalation) {
+  const d = locale.demo
+  const side = shown.sent.C3
+  const fixed = { by: 'claude', action: 'fixed', note: d.fix }
+  const disputed = { by: 'claude', action: 'disputed', note: d.quote }
+  const owner = { by: 'claude', action: side ? 'owner-decided' : 'needs-user', note: d.author(demoPhones.claude) }
+  return buildView({
+    id: DEMO, cwd: 'acme/contacts-import', kind: 'code', phase: 'escalated', round: shown.round, maxRounds: 10,
+    updatedAt: shown.openedAt, decision: { action: 'escalate', cause: 'deadlock', reason: d.deadlock, issues: ['C3'] },
+    rounds: [
+      { n: 1, verdict: 'revise', open: 3, startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z' },
+      { n: 2, verdict: 'revise', open: 1, startedAt: '2026-01-01T00:01:00Z', finishedAt: shown.openedAt },
+    ],
+    issues: {
+      C1: { id: 'C1', severity: 'high', title: d.empty, status: 'resolved', author: fixed,
+        codexReply: d.repro, history: [{ by: 'codex', body: d.repro }, fixed, { by: 'codex', body: d.rerun }] },
+      C2: { id: 'C2', severity: 'medium', title: d.bom, status: 'withdrawn', author: disputed, history: [disputed] },
+      C3: { id: 'C3', severity: 'medium', title: d.phone, disputes: 2, status: side ? 'resolved' : 'open', author: owner,
+        codexReply: d.reviewer(demoPhones.codex), choices: { codex: { text: d.codex }, claude: { text: d.claude } },
+        history: [{ ...owner, choice: d.claude }] },
+    },
+  }, Date.parse(shown.openedAt), null, null, null)
+}
+
+async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: DuetEscalation,
+  list: DuetView[], widget: boolean, plain = false) {
+  const { Box, Text, Button } = kit
+  const d = locale.demo
+  const view = demoView(shown)
+  const side = shown.sent.C3
+  const badge = plain ? <Text>{d.chip}</Text> : chip(kit, d.chip, 'suggestion', 'demo-chip')
+  if (widget) return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{badge}</Box>
+  const { expanded, toggle } = await paneFolds($)
+  return (
+    <Box width={width} flexDirection="column" gap={plain ? 0 : 1}>
+      {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task), width)}
+        onPress={() => selectTask($, task.id)} />)
+        : list.length ? taskList($, kit, list, width, await read($, escalationsAtom), null) : null}
+      <Box flexWrap="wrap" gap={1}>
+        {badge}
+        <Text>{paneTitle(view)}</Text>
+        <Button key="leave-demo" label={d.leave} onPress={() => leaveDemo($)} />
+      </Box>
+      <Box flexDirection="column">
+        <Text wrap="wrap">{`${paneSubject(view)} · ${locale.roundOf(view.round, view.maxRounds)}`}</Text>
+        <Text wrap="wrap">{d.notice}</Text>
+        <Text wrap="wrap">{d.fixed}</Text>
+        <Text wrap="wrap">{d.withdrawn}</Text>
+        {!side ? <Text wrap="wrap">{view.decision?.reason}</Text> : null}
+      </Box>
+      {decisionBlock($, kit, view, width, shown, plain)}
+      {side ? <Box flexDirection="column">
+        <Text wrap="wrap">{`${d.decided} · ${d[side]} · ${demoPhones[side]}`}</Text>
+        <Text wrap="wrap">{side === 'codex' ? d.change : d.keep}</Text>
+      </Box> : null}
+      {plain ? <Box flexDirection="column">
+        <Text>{`C1 · ${d.empty} · ${d.repro} ${d.fix} ${d.rerun}`}</Text>
+        <Text>{`C2 · ${d.bom} · ${d.quote}`}</Text>
+      </Box> : [issuesBlock(kit, view, expanded, toggle), await detailsBlock($, kit, view, expanded, toggle, '')]}
+      {side ? <Box flexDirection="column">
+        <Text wrap="wrap">{`${d.start} · /agent-duet code`}</Text>
+        <Text wrap="wrap">{`${d.check} · /duet doctor`}</Text>
+      </Box> : null}
+    </Box>
+  )
+}
+
+async function doctor($: EngineInterface) {
+  const script = `${$.plugin.root}/scripts/duet.mjs`
+  const d = locale.doctor
+  try {
+    const result = await $.process.run(['node', script, 'doctor', '--json'], {
+      cwd: await $.session.cwd(), timeoutMs: 30000,
+      env: { AGENT_DUET_HOME: await stateRoot($), CLAUDE_CODE_SESSION_ID: mySessionId },
+    })
+    if (![0, 1].includes(result.exitCode)) throw new Error()
+    const { checks } = JSON.parse(result.stdout)
+    const fields: Record<string, string[]> = {
+      node: ['version'], git: ['version'], codex: ['bin', 'found', 'version', 'model', 'effort', 'listed'],
+      agy: ['bin', 'found', 'model'], engine: ['engine', 'source'], state: ['path', 'access'],
+      directory: ['branch', 'changed'], timeout: ['ms'], language: ['language', 'source'],
+    }
+    if (!Array.isArray(checks) || checks.length !== Object.keys(fields).length
+      || new Set(checks.map(c => c.id)).size !== checks.length) throw new Error()
+    return checks.map(({ id, status, values: v, next }) => {
+      if (!Object.hasOwn(fields, id) || !v || !fields[id]!.every(field => Object.hasOwn(v, field))
+        || !['ok', 'warn', 'fail'].includes(status) || (!next && status !== 'ok')) throw new Error()
+      const mark = ({ ok: '✓', warn: '⚠', fail: '✗' } as Record<string, string>)[status]
+      const model = `${d.model} ${v.model ?? d.fallback}`
+      const values: Record<string, string> = {
+        node: `Node ${v.version}`, git: `Git ${v.version ?? d.missing}`,
+        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${d.effort} ${v.effort ?? d.fallback} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}`,
+        agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model}`,
+        engine: `${d.engine} · ${v.engine} (${v.source === 'default' ? d.fallback : v.source})`,
+        state: `${d.state} · ${v.path} · ${d[v.access as 'writable' | 'creatable' | 'blocked']}`,
+        directory: v.branch ? `Git ${v.branch} · ${d.files} · ${v.changed ?? '?'}` : d.outside,
+        timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? d.unset}`,
+        language: `${d.language} · ${v.source === 'prompt' ? d.prompt : `${v.language ?? '?'} (${v.source})`}`,
+      }
+      const parts = [mark, values[id]]
+      if (next) {
+        const hint = locale.doctorHints[next.key as keyof Locale['doctorHints']]
+        if (typeof hint !== 'string') throw new Error()
+        parts.push(hint)
+        const args = next.values
+        if (args.other) parts.push(`--engine ${args.other}`)
+        if (args.models) parts.push(...args.models.map((m: string) => `--model ${m}`))
+        if (args.base) parts.push(`--base ${args.base}`)
+        if (next.key === 'review') parts.push('--kind file --subject <path>', '/duet demo')
+      }
+      return oneLine(parts.join(' '))
+    }).join('\n')
+  } catch {
+    return `${d.error} · node "${script}" doctor`
+  }
+}
 
 async function languageOption($: EngineInterface, current: unknown) {
   const fallback = typeof current === 'string' ? current : 'auto'
@@ -1995,7 +2154,10 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'duet' }, async ($, e) => {
     const [what = '', value = ''] = e.args.trim().split(/\s+/)
-    if (!what) {
+    if (what === 'doctor' && !value) return { text: await doctor($) }
+    if (!what || (what === 'demo' && !value)) {
+      if (what) await startDemo($)
+      else await leaveDemo($)
       const opened = await showPane($)
       return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
@@ -2147,6 +2309,8 @@ export const register: Register = (on, options) => {
     const view = await focusedView($, list)
     const escalations = await read($, escalationsAtom)
     const width = Math.max(1, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
+    const demo = await read($, demoAtom)
+    if (demo) return demoPane($, kit, width, demo, list, e.props.placement === 'widget')
     if (e.props.placement === 'widget') {
       const task = view || list[0] || null
       return glance(kit, task, width, escalationFor(task, escalations))
@@ -2156,27 +2320,13 @@ export const register: Register = (on, options) => {
     const { expanded, toggle } = await paneFolds($)
     const diag: DuetDiag = (await read($, diagAtom)) ?? { root: '', error: '' }
     const settings = settingsBlock($, kit, prefs, !!expanded.settings, toggle)
-    const tasks = list.length > 1 || (list.length && !view) ? (
-      <Box flexDirection="column">
-        <Text size="caption" color="subtle" wrap="wrap">
-          {locale.taskCounts(list.filter((v) => v.runningRound).length, list.filter((v) => v.isQueued).length, list.length)}
-        </Text>
-        {list.map((task) => {
-          const selected = task.id === view?.id
-          const escalation = escalationFor(task, escalations)
-          const label = clip(`${selected ? '▸' : ' '} ${taskLine(task, escalation)}`, width)
-          return (
-            <Button key={`task-${task.id}`} label={label} plain onPress={() => { void update($, focusAtom, () => task.id) }}>
-              <Text weight={selected ? 'semibold' : 'regular'} color={paneStatus(task, escalation).tone}>{label}</Text>
-            </Button>
-          )
-        })}
-      </Box>
-    ) : null
+    const tasks = list.length > 1 || (list.length && !view) ? taskList($, kit, list, width, escalations, view) : null
     if (!view) return (
       <Box width={width} flexDirection="column" gap="md">
         {tasks ?? <Text size="heading" weight="semibold" wrap="wrap">{locale.noSessions}</Text>}
         <Text wrap="wrap">{locale.emptyHint}</Text>
+        <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
+        <Text mono>/duet doctor</Text>
         <Box flexDirection="column">
           {['/agent-duet code', '/agent-duet plan', '/agent-duet audit'].map((cmd) => <Text key={cmd} mono>{cmd}</Text>)}
         </Box>
@@ -2229,9 +2379,16 @@ export const register: Register = (on, options) => {
   }).catch(async ($, e) => {
     // Registration-level recovery also handles hosts that reject a prop after the hook returned its tree.
     const kit = $.ui.resolve(e)
-    const { Box, Text } = kit
+    const { Box, Button, Text } = kit
+    const demo = await read($, demoAtom)
+    if (demo) return demoPane($, kit, e.props.bodyColumns ?? e.viewport?.columns ?? 80, demo,
+      await read($, listAtom), e.props.placement === 'widget', true)
     const view = await focusedView($)
-    if (!view) return <Text>{locale.noSessions}</Text>
+    if (!view) return <Box flexDirection="column">
+      <Text>{locale.noSessions}</Text>
+      <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
+      <Text>/agent-duet code · /duet doctor</Text>
+    </Box>
     const escalation = escalationFor(view, await read($, escalationsAtom))
     const status = paneStatus(view, escalation)
     const label = view.phase === 'done' && status.tone === 'warning'

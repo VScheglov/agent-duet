@@ -27,6 +27,8 @@ Read the Markdown summary for the next command. At the round limit, follow the o
 
 ## Start
 
+Offer `/duet demo` to an owner who wants to try the decision card first. If `start` cannot find the engine executable or reports nothing to review, run `doctor` in the foreground from the same directory and relay its next steps to the owner.
+
 Codex and agy write their progress notes, summaries, findings, issues and questions in the interface language. To select a language for one session, pass `start --language en|ru|zh`. The runner checks that option first, then `AGENT_DUET_LANGUAGE`, then the pane language for the calling Claude session (`CLAUDE_CODE_SESSION_ID`), and finally the shared `pane-language` file. It treats an empty or whitespace-only variable as unset. An empty `--language` or an unsupported language code prevents the session from starting. If no language is available, the delegate follows the language of the review subject, build specification or audit task. The choice holds for every round, including retries. When answering an issue, Claude writes the reply in the language of the issue text.
 
 The session language applies only to messages about the work. For code, comments, test names, messages in code, documentation and commit messages, the delegate follows the language already used in the relevant project files and commit history.

@@ -56,6 +56,8 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 ## 一分钟上手
 
+用 `/duet demo` 体验内置审查示例，在两个电话号码之间做出选择。无需第二个账号，不消耗令牌，也不会更改项目。用 `/duet doctor` 检查配置。
+
 1. 在一个 git 仓库里做些改动，然后对 Claude Code 说：
 
    ```
@@ -181,6 +183,8 @@ flowchart LR
 ```
 
 也可以直接说：“让 Codex 审查代码”“让 agy 审查代码”“让 agy 实现”“用 agy 做审计”。
+
+`node scripts/duet.mjs doctor [--json]` 检查 Node、Git、Codex 及其模型缓存、agy 设置、默认引擎、状态目录、Git 分支及更改、后台超时和代理语言，不调用模型。退出码：0 表示成功或有警告，1 表示检查失败，2 表示用法错误。
 
 **谁来运行命令。** 你只需与 Claude 对话，Claude 通过运行器的子命令推进会话：`start`、`reply`、`review`、`retry`、`verify`、`finish`、`discard` 和 `status`。本文提到这些子命令时，都由 Claude 替你运行：直接提出要求即可，例如“重试中断的那一轮”或“完成 build”。
 
@@ -341,6 +345,8 @@ reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open +
 你在被审查项目中发送的消息会附带会话摘要，因此压缩上下文后 Claude 不会丢失循环。后台任务通知不附带摘要，因为运行器的输出已经包含全部内容。摘要和循环提醒只在负责该审查的 Claude 会话中生效。
 
 ### 面板命令
+
+`/duet demo` 从决策处重新开始本地示例。点击选项或按 `1` 或 `2` 即可查看结果。不会实际发送任何内容。`/duet doctor` 在当前目录中检查配置，并以界面语言显示结果。
 
 `/duet` 打开面板。“停止”按钮和 `/duet stop` 会停止选中任务正在运行或排队的轮次。发送 TERM 前，模块会核对 Claude 会话和所选的运行记录，并通过 `ps` 检查会话锁中 PID 对应的运行器命令和进程启动时间。系统仍有可能在检查之后、信号发出之前将该 PID 分配给其他进程。如果无法核实进程身份，会说明拒绝停止的原因。之后可用 `retry` 继续。
 

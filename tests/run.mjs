@@ -417,6 +417,78 @@ await test('both engine schemas require the outcome strings, including empty one
   }
 });
 
+await test('doctor checks both engines and the review scope without writing state', () => {
+  const cwd = path.join(tmp, 'diagnostics');
+  const root = path.join(tmp, 'diagnostic-state');
+  const env = { AGENT_DUET_HOME: root, CODEX_HOME: cwd, BASH_MAX_TIMEOUT_MS: '43200000' };
+  const check = (overrides = {}, code = 0) => {
+    const r = duet(['doctor', '--json'], { cwd, env: { ...env, ...overrides } });
+    assert.equal(r.code, code, r.err || r.out);
+    const { checks } = JSON.parse(r.out);
+    assert.deepEqual(checks.map(c => c.id), ['node', 'git', 'codex', 'agy', 'engine', 'state', 'directory', 'timeout', 'language']);
+    for (const c of checks) {
+      assert.ok(c.values && ['ok', 'warn', 'fail'].includes(c.status));
+      if (c.status !== 'ok') assert.ok(c.next.key && c.next.values);
+    }
+    return Object.fromEntries(checks.map(c => [c.id, c]));
+  };
+  fs.mkdirSync(cwd);
+  git(['init', '-q', '-b', 'main'], cwd);
+  fs.writeFileSync(path.join(cwd, 'config.toml'), 'model = "test"\nmodel_reasoning_effort = "high"\nsecret = "do-not-print"');
+  scriptCodex([]);
+  assert.equal(check().codex.next.key, 'cache');
+  const cache = path.join(cwd, 'models_cache.json');
+  fs.writeFileSync(cache, JSON.stringify({ models: [{ slug: 'other' }] }));
+  assert.deepEqual(check().codex.next.values.models, ['other']);
+  fs.writeFileSync(cache, JSON.stringify({ models: [{ slug: 'test' }] }));
+  const ready = check();
+  assert.equal(ready.directory.values.changed, 2);
+  assert.equal(check({ AGENT_DUET_AGY_BIN: path.join(tmp, 'missing') }).agy.status, 'ok');
+  assert.equal(check({ AGENT_DUET_ENGINE: 'agy', AGENT_DUET_AGY_BIN: path.join(tmp, 'missing') }, 1).engine.next.values.other, 'codex');
+  assert.equal(ready.codex.values.effort, 'high');
+  assert.match(ready.codex.values.version, /1.2.3/);
+  assert.ok(Object.values(ready).every(c => c.status === 'ok' || c.id === 'node' && parseInt(process.versions.node) < 22));
+  assert.equal(fs.existsSync(fakeState), false);
+  assert.equal(check({ AGENT_DUET_HOME: path.join(cwd, 'visible') }, 1).state.next.key, 'visible');
+  for (const value of [undefined, '123']) assert.equal(check({ BASH_MAX_TIMEOUT_MS: value }).timeout.status, 'warn');
+  const missing = { ...env, AGENT_DUET_CODEX_BIN: path.join(tmp, 'missing') };
+  const result = duet(['doctor'], { cwd, env: missing });
+  assert.equal(result.code, 1);
+  assert.match(result.out, /--engine agy/);
+  assert.doesNotMatch(result.out, /do-not-print/);
+  const start = duet(['start', '--kind', 'code'], { cwd, env: missing });
+  assert.equal(start.code, 2);
+  assert.match(start.err, /missing.*--engine agy.*doctor/);
+  assert.equal(fs.existsSync(root), false);
+  git(['add', '.'], cwd);
+  commit('base', cwd);
+  assert.equal(check().directory.next.values.base, null);
+  git(['checkout', '-qb', 'topic'], cwd);
+  fs.appendFileSync(cache, ' ');
+  git(['add', '.'], cwd);
+  commit('topic', cwd);
+  assert.equal(check().directory.next.values.base, 'main');
+  git(['update-ref', 'refs/remotes/origin/trunk', 'main'], cwd);
+  git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk'], cwd);
+  assert.equal(check().directory.next.values.base, 'origin/trunk');
+  assert.match(duet(['start', '--kind', 'code'], { cwd, env }).err, /--base origin\/trunk.*--kind file.*\/duet demo/);
+  const legacy = path.join(root, 'codex-duet');
+  const entries = path.join(legacy, '.pane-languages');
+  fs.mkdirSync(entries, { recursive: true });
+  const entry = path.join(entries, 'test');
+  fs.writeFileSync(path.join(legacy, 'pane-language'), 'zh');
+  fs.writeFileSync(entry, 'ru');
+  fs.utimesSync(entry, 1, 1);
+  const before = fs.readdirSync(root, { recursive: true });
+  const old = check({ AGENT_DUET_HOME: '', XDG_STATE_HOME: root, CLAUDE_CODE_SESSION_ID: 'test' });
+  assert.equal(old.language.values.language, 'zh');
+  fs.utimesSync(entry, new Date(), new Date());
+  assert.equal(check({ AGENT_DUET_HOME: legacy, CLAUDE_CODE_SESSION_ID: 'test' }).language.values.language, 'ru');
+  assert.deepEqual(fs.readdirSync(root, { recursive: true }), before);
+  assert.equal(fs.readFileSync(entry, 'utf8'), 'ru');
+  assert.equal(duet(['doctor', '--all'], { cwd, env }).code, 2);
+});
+
 await test('start refuses an empty diff and leaves no session behind', () => {
   scriptCodex([]);
   const r = duet(['start', '--kind', 'code']);

@@ -73,7 +73,7 @@ function prunePaneLanguages(dir) {
   }
 }
 
-function startLanguage(option) {
+function startLanguage(option, readOnly = false) {
   const configured = process.env.AGENT_DUET_LANGUAGE;
   const env = configured?.trim() ? configured : undefined;
   for (const [source, value] of [['--language', option], ['AGENT_DUET_LANGUAGE', env]]) {
@@ -85,18 +85,22 @@ function startLanguage(option) {
   const files = [path.join(STATE_HOME, 'pane-language')];
   try {
     if (fs.lstatSync(published, { throwIfNoEntry: false })?.isDirectory()) {
-      prunePaneLanguages(published);
+      if (!readOnly) prunePaneLanguages(published);
       if (CLAUDE_SESSION && plainSessionId(CLAUDE_SESSION)) files.unshift(path.join(published, CLAUDE_SESSION));
     }
   } catch {} // A pane setting is optional, even in a read-only home.
-  if (option !== undefined || env !== undefined) return option ?? env;
+  if (option !== undefined || env !== undefined) return { language: option ?? env, source: option ? '--language' : 'AGENT_DUET_LANGUAGE' };
   for (const file of files) {
     try {
-      if (!fs.lstatSync(file).isFile()) continue;
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile()) continue;
+      // Doctor must ignore the entries a start would prune without deleting them.
+      if (readOnly && path.dirname(file) === published && stat.mtimeMs < Date.now() - PANE_LANGUAGE_TTL_MS) continue;
       const pane = fs.readFileSync(file, 'utf8').trim();
-      if (Object.hasOwn(LANGUAGES, pane)) return pane;
+      if (Object.hasOwn(LANGUAGES, pane)) return { language: pane, source: file };
     } catch {} // Fall back to the shared file, then the delegate's original prompt.
   }
+  return { language: undefined, source: 'prompt' };
 }
 
 const USAGE = `Usage: duet.mjs <command> [options]
@@ -135,6 +139,7 @@ const USAGE = `Usage: duet.mjs <command> [options]
           outlasts the 10-minute limit of a foreground Bash call
   status  [--session <id>]     re-print the latest round summary
   report  [--session <id>]     print the full report
+  doctor  [--json]             check the setup without calling a model
   list    [--all]              sessions for this directory (or all of them)
 
 Without --session a single matching session is used. Use list to see the choices.`;
@@ -144,7 +149,7 @@ class BusySessionError extends UsageError {}
 
 // ---------------------------------------------------------------- CLI
 
-const BOOLEAN_FLAGS = new Set(['all', 'fresh', 'unreviewed']);
+const BOOLEAN_FLAGS = new Set(['json', 'all', 'fresh', 'unreviewed']);
 const cliError = (message) => Object.assign(new UsageError(message), { showUsage: true });
 
 function unsupportedOption(cmd, key, sessionId) {
@@ -1132,7 +1137,8 @@ function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false
         throw new UsageError(`nothing to review: the working files match the base, but the staged version differs for ${quotedPaths(paths.slice(0, 10))}${others}. `
           + 'Restore the staged version into the working files with git restore --worktree -- <path>, or commit it and review with --base.');
       }
-      throw new UsageError('nothing to review: the subject is empty');
+      const hint = st.kind === 'code' ? ' ' + reviewHint(reviewBase(st.cwd)) : '';
+      throw new UsageError('nothing to review: the subject is empty' + hint);
     }
     return fill(template('round1.md'), {
       DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write titles, bodies and replies in the natural language of the subject (English if unclear).',
@@ -1460,7 +1466,7 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
       }
     });
     child.stderr.on('data', (chunk) => errors.write(chunk));
-    child.on('error', (err) => { finish({ code: null, spawnError: `cannot run ${bin}: ${err.message}` }).catch(reject); });
+    child.on('error', (err) => { finish({ code: null, spawnError: `cannot run ${bin}: ${err.message}. Run duet.mjs doctor.` }).catch(reject); });
     // 'close' waits for the pipes, and a leftover descendant can hold them open forever: after
     // the exit, wait a grace period for them, then finish anyway (reap clears out the group).
     child.on('exit', (code, signal) => {
@@ -3330,11 +3336,151 @@ function checkStartOptions(o, engine) {
   if (o.kind === 'file' && o.subject.includes('-')) throw new UsageError('--kind file needs a file path for each --subject');
 }
 
+function executable(bin) {
+  const paths = bin.includes('/') ? [bin] : (process.env.PATH ?? '/usr/bin:/bin').split(path.delimiter).map(dir => path.join(dir, bin));
+  for (const file of paths) {
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      if (fs.statSync(file).isFile()) return path.resolve(file);
+    } catch {}
+  }
+  return null;
+}
+
+function alternative(engine) {
+  const other = engine === 'agy' ? 'codex' : 'agy';
+  return executable(other === 'agy' ? AGY_BIN : CODEX_BIN) ? other : null;
+}
+
+// Only suggest a base if the branch actually differs from its merge base.
+function reviewBase(cwd) {
+  const read = (...args) => git(args, { cwd, allowFail: true }).stdout.trim();
+  const defaults = read('for-each-ref', '--format=%(symref:short)', 'refs/remotes/*/HEAD').split('\n').filter(Boolean);
+  for (const ref of [...defaults, 'main', 'master']) {
+    if (!/^[\w][\w./-]*$/.test(ref)) continue;
+    const base = read('merge-base', 'HEAD', ref);
+    if (base && git(['diff', '--quiet', '--no-ext-diff', base, 'HEAD', '--'], { cwd, allowFail: true }).status === 1) return ref;
+  }
+  return null;
+}
+
+function reviewHint(base) {
+  return `Try ${base ? `--base ${base}, ` : ''}--kind file --subject <path>, or /duet demo in Claude Code.`;
+}
+
+function versionOf(bin) {
+  if (!bin) return null;
+  const r = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 65536 });
+  return r.status === 0 ? r.stdout.match(/\b\d+\.\d+(?:\.\d+)*(?:[-+][\w.-]+)?/)?.[0] ?? null : null;
+}
+
+function stateAccess() {
+  let dir = STATE_HOME;
+  try {
+    while (!fs.lstatSync(dir, { throwIfNoEntry: false })) dir = path.dirname(dir);
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
+    if (!fs.statSync(dir).isDirectory()) return 'blocked';
+    return dir === STATE_HOME ? 'writable' : 'creatable';
+  } catch { return 'blocked'; }
+}
+
+function cmdDoctor(o) {
+  const checks = [];
+  function add(id, values, status = 'ok', key, args = {}) {
+    checks.push({ id, status, values, next: key ? { key, values: args } : null });
+  }
+  const oldNode = parseInt(process.versions.node) < 22;
+  add('node', { version: process.versions.node }, oldNode ? 'warn' : 'ok', oldNode ? 'node' : null);
+  const gitVersion = versionOf('git');
+  add('git', { version: gitVersion }, gitVersion ? 'ok' : 'fail', gitVersion ? null : 'git');
+
+  const codex = executable(CODEX_BIN);
+  const version = versionOf(codex);
+  const { models, defaults: { model, effort } } = codexCatalog();
+  const available = models?.map(m => m.slug).filter(name => MODEL_RE.test(name)) ?? [];
+  const listed = model && available.length ? available.includes(model) : null;
+  const problem = listed === false ? 'model' : !codex ? 'codex' : !version ? 'version' : !available.length ? 'cache' : null;
+  add('codex', { bin: codex ?? CODEX_BIN, found: !!codex, version, model, effort, listed, cached: !!available.length },
+    problem ? 'warn' : 'ok', problem, problem === 'model' ? { models: available } : {});
+  const agy = executable(AGY_BIN);
+  add('agy', { bin: agy ?? AGY_BIN, found: !!agy, model: agyDefaults().model });
+  const configured = duetEnv('ENGINE');
+  const engine = configured || 'codex';
+  const source = !configured ? 'default' : process.env.AGENT_DUET_ENGINE ? 'AGENT_DUET_ENGINE' : 'CODEX_DUET_ENGINE';
+  const found = engine === 'codex' ? codex : engine === 'agy' ? agy : null;
+  add('engine', { engine, source }, found ? 'ok' : 'fail', found ? null : 'engine', { other: alternative(engine) });
+
+  const cwd = process.cwd();
+  const access = stateAccess();
+  let visible = false;
+  let stateError = access === 'blocked' ? 'state' : null;
+  try { if (gitVersion) guardStateHome(cwd); } catch (err) {
+    visible = err instanceof UsageError;
+    stateError = visible ? 'visible' : 'state';
+  }
+  add('state', { path: STATE_HOME, access, visible }, stateError ? 'fail' : 'ok', stateError);
+
+  let branch = null;
+  let changed = null;
+  let base = null;
+  if (gitVersion && git(['rev-parse', '--is-inside-work-tree'], { allowFail: true }).stdout.trim() === 'true') {
+    branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], { allowFail: true }).stdout.trim() || 'HEAD';
+    const files = git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { allowFail: true });
+    if (files.status === 0) changed = files.stdout.split('\0').length - 1;
+    if (changed === 0) base = reviewBase(cwd);
+  }
+  add('directory', { branch, changed }, changed ? 'ok' : 'warn', changed ? null : branch && changed === null ? 'status' : 'review', { base });
+  const raw = process.env.BASH_MAX_TIMEOUT_MS;
+  const ms = raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+  const short = !ms || ms < 7200000;
+  add('timeout', { ms }, short ? 'warn' : 'ok', short ? 'timeout' : null);
+  try {
+    const choice = startLanguage(undefined, true);
+    add('language', { language: choice.language ?? null, source: choice.source });
+  } catch { add('language', { language: null, source: 'AGENT_DUET_LANGUAGE' }, 'fail', 'language'); }
+
+  if (o.json) console.log(JSON.stringify({ checks }));
+  else for (const check of checks) console.log(doctorLine(check).replace(/[\x00-\x1f\x7f]/g, ' '));
+  if (checks.some(c => c.status === 'fail')) process.exitCode = 1;
+}
+
+function doctorLine({ id, status, values: v, next }) {
+  const value = {
+    node: `Node ${v.version}`,
+    git: `Git ${v.version ?? 'unavailable'}`,
+    codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : 'missing'}), model ${v.model ?? 'default'}, effort ${v.effort ?? 'default'}, cache: ${!v.cached ? 'unavailable, cannot verify model' : v.listed === null ? 'present' : v.listed ? 'listed' : 'not listed'}`,
+    agy: `agy ${v.bin} (${v.found ? 'found' : 'not installed'}), model ${v.model ?? 'default'}`,
+    engine: `Engine ${v.engine} (${v.source})`,
+    state: `State ${v.path} (${v.access})`,
+    directory: v.branch ? `Git ${v.branch}, changed files: ${v.changed ?? '?'}` : 'No Git work tree',
+    timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? 'unset or invalid'}`,
+    language: `Language ${v.language ?? 'auto'} (${v.source})`,
+  }[id];
+  const args = next?.values ?? {};
+  const hint = {
+    node: 'Use Node 22 or later.', git: 'Install Git for reviews and builds.',
+    codex: 'Install Codex or set AGENT_DUET_CODEX_BIN.', version: 'Check codex --version.',
+    cache: 'Refresh the Codex model cache.',
+    model: `A turn would fail immediately. Use --model ${args.models?.join(' or --model ')}.`,
+    engine: `Install the selected engine or set AGENT_DUET_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
+    state: 'Set AGENT_DUET_HOME to a writable directory.', visible: 'Git can see this directory. Move AGENT_DUET_HOME outside the project.',
+    review: reviewHint(args.base), status: 'Check git status.',
+    timeout: 'Claude Code stops background calls at its cap. See README “Allow 12-hour background commands”.',
+    language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
+  }[next?.key];
+  return `${status} ${value}${hint ? '. ' + hint : ''}`;
+}
+
 async function cmdStart(o) {
   guardStateHome(process.cwd());
-  const language = startLanguage(o.language);
+  const { language } = startLanguage(o.language);
   const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
   checkStartOptions(o, engine);
+  const bin = engine === 'agy' ? AGY_BIN : CODEX_BIN;
+  if (!executable(bin)) {
+    const other = alternative(engine);
+    throw new UsageError(`cannot find executable ${bin}. Install ${engine}${other ? ` or use --engine ${other}` : ''}. Run duet.mjs doctor.`);
+  }
   let brief = null;
   if (o.brief != null) {
     if (o.brief === '-') brief = await readStdin();
@@ -3596,6 +3742,7 @@ function cmdList(o) {
 
 const ENGINE_OPTIONS = ['engine', 'model', 'effort', 'timeout-min'];
 const COMMANDS = {
+  doctor: { run: cmdDoctor, options: ['json'] },
   start: { run: cmdStart, options: ['kind', 'subject', 'base', 'branch', 'focus', 'brief', 'language', 'max-rounds', 'sandbox', ...ENGINE_OPTIONS] },
   reply: { run: cmdReply, options: ['responses', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
   review: { run: cmdReview, options: ['issues', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
@@ -3621,7 +3768,15 @@ async function main() {
     ...Object.keys(process.env).filter((k) => /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(k)),
   ]) delete process.env[key];
   const { cmd, o } = parseArgs(process.argv.slice(2));
-  STATE_HOME = path.resolve(stateRoot());
+  if (cmd === 'doctor') {
+    process.env.GIT_CONFIG_COUNT = '1';
+    process.env.GIT_CONFIG_KEY_0 = 'core.fsmonitor';
+    process.env.GIT_CONFIG_VALUE_0 = 'false';
+    process.env.GIT_OPTIONAL_LOCKS = '0';
+    process.env.GIT_NO_LAZY_FETCH = '1';
+    process.env.GIT_ALLOW_PROTOCOL = '';
+  }
+  STATE_HOME = path.resolve(stateRoot({ readOnly: cmd === 'doctor' }));
   try {
     await COMMANDS[cmd].run(o);
   } finally {

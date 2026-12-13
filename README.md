@@ -56,6 +56,8 @@ A delegate turn can take hours, so [allow 12-hour background commands](#allow-12
 
 ## First run in a minute
 
+Try the built-in review with `/duet demo`. Choose between two phone numbers without a second account, tokens or project changes. Run `/duet doctor` to check your setup.
+
 1. Change something in a git repository, then tell Claude Code:
 
    ```
@@ -181,6 +183,8 @@ The setting applies to sessions opened after the change. It also raises the long
 ```
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.
+
+`node scripts/duet.mjs doctor [--json]` checks Node, Git, Codex and its model cache, agy settings, the default engine, state directory, Git branch and changes, background timeout and delegate language without calling a model. Exit codes: 0 for success or warnings, 1 for a failed check, 2 for invalid usage.
 
 **Who runs what.** You talk to Claude, and Claude drives each session through the runner's subcommands: `start`, `reply`, `review`, `retry`, `verify`, `finish`, `discard` and `status`. Where this README mentions one of them, Claude runs it for you: just ask, for example “retry the interrupted turn” or “finish the build”.
 
@@ -341,6 +345,8 @@ The guard helps prevent accidental Git writes by Claude. It covers every code re
 Your messages in the reviewed project get a session summary attached, so Claude does not lose the loop after context compaction. Background task notifications do not get it: the runner's output already contains everything. The summary and the loop reminder work only in the Claude session that owns the review.
 
 ### Pane commands
+
+`/duet demo` restarts the local example at the decision. Click a choice or press `1` or `2` to see the result immediately. Nothing is sent. `/duet doctor` runs the setup checks in the current directory and shows the results in your interface language.
 
 `/duet` opens the pane. The Stop button and `/duet stop` stop the selected running or queued round. Before sending TERM, the module checks the Claude session and the selected attempt. It uses `ps` to verify the runner command and start time for the PID in the session lock. A PID can still be reused between that check and the signal. If the host cannot verify the process identity, Stop explains why it refused. Resume a stopped round with `retry`.
 

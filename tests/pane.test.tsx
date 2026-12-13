@@ -1160,6 +1160,34 @@ for (const language of LANGUAGES) {
       await ui.unmount()
     })
 
+    test(`local demo at 44 columns on ${surface} in ${language}`, { options: { language } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      const ui = await paneOver($, on, surface, {})
+      await ui.press({ key: 'demo' })
+      const labels = async () => (await ui.findAll({ type: 'Text' })).map(node => node.text).join(' ')
+      const first = await labels()
+      expect(first).toContain('acme/contacts-import')
+      expect(first).toContain('C1 · Claude')
+      expect(first).toContain('C2 · Codex')
+      expect(first).not.toContain(limit.heading)
+      expect(first).not.toContain(limit.left)
+      expect(await ui.find({ type: 'Text', text: limit.hint })).toBeUndefined()
+      expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: /Demo|Демо|演示/ })).toMatchObject({ props: { color: 'inverseText' } })
+      expect(await ui.find({ type: 'Text', text: /anna@example.com/ })).toBeDefined()
+      expect(await ui.find({ key: 'pick-codex-C3' })).toMatchObject({ props: { hotkey: '1' } })
+      await ui.press({ key: 'pick-claude-C3' })
+      expect(await ui.find({ type: 'Text', text: /· Claude ·/ })).toBeDefined()
+      expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: /C3 .*020 7946 0456/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /\/duet doctor/ })).toBeDefined()
+      await ui.press({ key: 'leave-demo' })
+      expect(await ui.find({ key: 'demo' })).toBeDefined()
+      expect(submissions).toHaveLength(0)
+      await ui.unmount()
+    })
+
     test(`the empty ${language} pane on ${surface} offers commands and settings`, { options: { language } }, async ($, on) => {
       const bodyColumns = surface === 'terminal' ? 80 : 44
       const ui = await paneOver($, on, surface, {}, { bodyColumns })

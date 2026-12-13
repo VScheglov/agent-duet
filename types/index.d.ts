@@ -117,6 +117,7 @@ declare module 'claude-code' {
       expanded: Record<string, boolean>
     }
     'agent-duet': {
+      demo: DuetEscalation | null // pane only, never a runner task
       view: DuetView | null
       list: DuetView[] // this Claude session's tasks in play, newest change first
       focus: string // the task picked in the pane's list

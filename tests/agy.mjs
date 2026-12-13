@@ -817,9 +817,16 @@ export async function agyTests(test, parent) {
 
   await test('agy: spawn failure is retryable and process cleanup also reaps descendants', () => {
     const x = setup([{ reply: review() }]);
-    const failed = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: path.join(x.cwd, 'no-agy') });
+    const bin = path.join(x.cwd, 'no-agy');
+    const missing = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: bin });
+    assert.equal(missing.code, 2);
+    assert.match(missing.err, /no-agy.*--engine codex.*doctor/);
+    assert.deepEqual(x.ids(), []);
+    // An executable with a missing interpreter passes preflight but fails at spawn.
+    fs.writeFileSync(bin, '#!/no-such-agy-interpreter\n', { mode: 0o755 });
+    const failed = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: bin });
     assert.equal(failed.code, 1);
-    assert.match(x.state().pending.error, /cannot run.*no-agy.*ENOENT/);
+    assert.match(x.state().pending.error, /cannot run.*no-agy.*ENOENT.*doctor/);
     assert.equal(x.run(['retry', '--session', x.state().id]).code, 0);
     for (const [hang, descendant] of [[true, 'stdout'], [true, 'quiet'], [false, 'stdout'], [false, 'quiet']]) {
       const y = setup([{ reply: review(), hang, descendant, ignoreTerm: true, commands: [{ command: 'node --test', completed: false }] }]);

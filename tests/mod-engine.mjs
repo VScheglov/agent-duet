@@ -96,7 +96,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
   const stored = store;
   const timers = [];
   // sounds: an afplay'd file by its name, an engine-played clip by its asset path
-  const seen = { toasts: [], sounds: [], statuses: [], opened: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [] };
+  const seen = { toasts: [], sounds: [], statuses: [], opened: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [], writes: [] };
   // The engine's record of open panes: one per id, and opening an id it holds only retitles it.
   const held = new Set();
   let openResult = { isPlaced: true };
@@ -150,7 +150,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         if (fs.statSync(p).size > 4_194_304) throw new Error(`${p}: over 4 MiB`); // as the engine refuses
         return fs.readFileSync(p, 'utf8');
       },
-      write: async (p, text) => fs.writeFileSync(p, text),
+      write: async (p, text) => { seen.writes.push(p); fs.writeFileSync(p, text); },
     },
     // Stop can signal only children owned by its integration test. afplay plays nothing.
     process: {

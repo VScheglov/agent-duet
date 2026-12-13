@@ -1280,6 +1280,102 @@ const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
 
+for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], ['ru', 'Демо', 'Движок по умолчанию'], ['zh', '演示', '默认引擎']]) {
+  await test(`${language}: demo choices are pane-only, including fallback and widget`, async () => {
+    for (const rejectRich of [false, 'validation', true]) {
+      const { engine, write, sid } = await languageEngine({ language }, {}, undefined, { rejectRich });
+      const draw = (placement = 'dock') => engine.render('Pane', { bodyColumns: 44, placement });
+      const effects = () => [engine.procs, engine.writes, engine.toasts, engine.sounds, engine.submitted, engine.statuses].map(a => a.length);
+      const before = effects();
+      assert.match(paneText(await draw()), /\/duet doctor/);
+      await engine.press(await draw(), 'demo');
+      assert.ok(paneText(await draw('widget')).includes(chip));
+      for (const [digit, phone] of [['1', '0123'], ['2', '0456']]) {
+        await engine.command('duet', 'demo');
+        assert.equal(engine.opened.at(-1), 'agent-duet');
+        const pane = await draw();
+        assert.ok(paneText(pane).includes(chip));
+        for (const surface of ['desktop', 'mobile', 'terminal']) {
+          const first = await engine.render('Pane', { surface, bodyColumns: 44 });
+          const history = paneText(first);
+          assert.match(history, /2 .*10[\s\S]*C1 · .*Claude.*Codex[\s\S]*C2 · .*Codex[\s\S]*anna@example.com/);
+          assert.match(history, /twice|дважды|两次/);
+          for (const key of ['round-limit', 'picks-left', 'send-decisions', 'round-receipt']) assert.equal(byKey(first, key), undefined);
+          assert.ok(byKey(first, 'pick-codex-C3') && byKey(first, 'pick-claude-C3'));
+          assert.doesNotMatch(history, /\/duet doctor/);
+        }
+        assert.equal(await engine.render('AbovePrompt'), BELOW);
+        assert.equal(await engine.render('SessionMode'), BELOW);
+        if (!rejectRich) await engine.hotkey(pane, digit);
+        else await engine.press(pane, digit === '1' ? 'pick-codex-C3' : 'pick-claude-C3');
+        const result = await draw();
+        assert.equal(byKey(result, 'pick-codex-C3'), undefined);
+        assert.equal(byKey(result, 'send-decisions'), undefined);
+        const agent = digit === '1' ? 'Codex' : 'Claude';
+        assert.ok(paneText(result).includes(`${chip} · ${agent} ·`));
+        const text = paneText(result);
+        assert.match(text, /C1 · .*Claude.*Codex/);
+        assert.match(text, /C2 · .*Codex/);
+        assert.match(text, new RegExp(`C3 · .*020 7946 ${phone}`));
+        assert.match(text, /\/agent-duet code[\s\S]*\/duet doctor/);
+        if (!rejectRich) {
+          await engine.press(result, 'fold-:demo::C1');
+          assert.match(paneText(await draw()), /test_empty_csv.*1[\s\S]*test_empty_csv.*0/);
+          await engine.press(result, 'details');
+        }
+      }
+      await engine.press(await draw(), 'leave-demo');
+      assert.ok(byKey(await draw(), 'demo'));
+      assert.deepEqual(effects(), before);
+      assert.equal((await engine.prompt('hello')).context, undefined);
+      assert.deepEqual(await engine.stop(), {});
+      if (!rejectRich) {
+        await engine.command('duet', 'demo');
+        write(escalation('C1'));
+        await engine.tick();
+        assert.match(paneText(await engine.render('AbovePrompt')), /C1/);
+        assert.match(paneText(await engine.render('SessionMode')), /Duet/);
+        assert.equal(engine.atoms.get('agent-duet:list').length, 1);
+        await engine.press(await draw(), `task-${sid}`);
+        assert.ok(byKey(await draw(), 'pick-codex-C1'));
+        assert.equal(byKey(await draw(), 'demo-chip'), undefined);
+        await engine.command('duet', 'demo');
+        await engine.press(await engine.render('AbovePrompt'), 'open-pane');
+        assert.ok(byKey(await draw(), 'pick-codex-C1'));
+      }
+    }
+  });
+
+  await test(`${language}: doctor renders runner checks, including exit 1 and unreadable output`, async () => {
+    let response;
+    const calls = [];
+    const { engine, stateHome } = await languageEngine({ language }, {}, undefined, {
+      onProcess(argv, options) {
+        if (argv[0] !== 'node') return;
+        calls.push({ argv, options });
+        return response;
+      },
+    });
+    response = spawnSync(process.execPath, [DUET, 'doctor', '--json'], { cwd: repo, encoding: 'utf8',
+      env: { ...baseEnv, AGENT_DUET_HOME: stateHome, AGENT_DUET_CODEX_BIN: path.join(tmp, 'missing'),
+        AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGENT_DUET_AGY_HOME: path.join(tmp, 'agy') } });
+    response.exitCode = response.status;
+    const result = (await engine.command('duet', 'doctor')).text;
+    assert.equal(result.split('\n').length, 9, result);
+    assert.ok(result.includes(engineLabel));
+    assert.match(result, /✗ .*--engine agy/);
+    assert.deepEqual(calls[0].argv, ['node', DUET, 'doctor', '--json']);
+    assert.equal(calls[0].options.cwd, repo);
+    assert.deepEqual(calls[0].options.env, { AGENT_DUET_HOME: stateHome, CLAUDE_CODE_SESSION_ID: 'claude-me' });
+    for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
+      response = { exitCode, stdout, stderr: 'secret' };
+      const failure = (await engine.command('duet', 'doctor')).text;
+      assert.ok(failure.includes(`node "${DUET}" doctor`));
+      assert.doesNotMatch(failure, /secret/);
+    }
+  });
+}
+
 await test('model details follow the last delegate turn across worktree-only rounds and a failed attempt', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
   const recorded = { model: 'test-a', effort: 'high', fromConfig: ['model', 'tier'], tier: 'priority' };

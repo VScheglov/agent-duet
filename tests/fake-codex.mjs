@@ -23,6 +23,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
+if (args.length === 1 && args[0] === '--version') {
+  console.log('codex-cli 1.2.3');
+  process.exit(0);
+}
 const prompt = fs.readFileSync(0, 'utf8');
 const script = JSON.parse(fs.readFileSync(process.env.FAKE_CODEX_SCRIPT, 'utf8'));
 const statePath = process.env.FAKE_CODEX_STATE;
