@@ -13,14 +13,14 @@ Fixes go into the latest release; older versions are not patched.
 agent-duet starts other tools with your own permissions, so these are in scope:
 
 - a way for reviewed content (a diff, a file, a delegate's reply) to make the runner or the module run something, write outside the session's files, or record an approval that was not given;
-- a way around the checks the README describes as enforced: approval tied to the reviewed tree, `finish` and `verify`, the verification receipts;
+- a way around the checks [the verification guide](docs/verification.md) describes as enforced: approval tied to the reviewed tree, `finish` and `verify`, the verification receipts;
 - session data exposed to other users of the machine.
 
 Session directories hold prompts, replies and source snapshots. The runner creates these directories with mode `0700` and tries to remove group and other permissions when loading an existing session.
 
 ## What the plugin does not enforce
 
-These limits are by design and are described in the README's [Security](README.md#security) section; they are not vulnerabilities by themselves:
+These limits are by design and are described in [Security](docs/security.md); they are not vulnerabilities by themselves:
 
 - Each engine runs with your configuration, permissions and MCP servers. The plugin adds no sandbox of its own.
 - agy has no enforced read-only mode. A read-only turn is a promise in the prompt plus a file check after the turn.

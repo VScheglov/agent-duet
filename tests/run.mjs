@@ -12,6 +12,7 @@ import { confirmVerification } from '../scripts/verification.mjs';
 import { checkQuotes } from '../scripts/quotes.mjs';
 import { matchingTests, normalizationTests } from './verification.mjs';
 import { agyTests } from './agy.mjs';
+import { documentation } from './documentation.mjs';
 import { compatibilityTests } from './compatibility.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -138,6 +139,8 @@ async function test(name, fn) {
   passed += 1;
   console.log(`ok - ${name}`);
 }
+
+await test('documentation: links, anchors, landing pages and reference inventory', documentation);
 
 function snapshotFixture(name) {
   const cwd = path.join(tmp, `ref-repo-${name}`);

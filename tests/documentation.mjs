@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const read = file => fs.readFileSync(path.resolve(root, file), 'utf8');
+const markdown = file => read(file).replace(/^ *```[^\n]*\n[^]*?^ *``` *$/gm, '');
+const headings = file => [...markdown(file).matchAll(/^(#{1,6}) +(.+)$/gm)];
+
+// GitHub keeps spaces as individual hyphens and numbers repeated heading IDs.
+function anchors(file) {
+  const ids = new Set();
+  for (const [, , title] of headings(file)) {
+    const base = title.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/<[^>]+>/g, '')
+      .toLowerCase().replace(/[^\p{L}\p{M}\p{N}_ -]/gu, '').replaceAll(' ', '-');
+    let id = base;
+    for (let n = 1; ids.has(id); n++) id = `${base}-${n}`;
+    ids.add(id);
+  }
+  return ids;
+}
+
+// Inventory from the last single-page reference, independent of the current split.
+const reference = [
+  'Installation details',
+  'Requirements',
+  'Supported platforms',
+  'Installing',
+  'Allow 12-hour background commands (recommended)',
+  'Usage',
+  'How negotiation works',
+  'Stop policy (`scripts/policy.mjs`)',
+  'Build mode: the delegate writes, Claude reviews',
+  'Audit mode: the delegate checks without changing anything',
+  'Long turns, retries and parallel tasks',
+  'Verification and integrity checks',
+  'The `/duet` pane and safeguards',
+  'Keeping the loop going',
+  'Git write guard',
+  'Context after compaction',
+  'Pane commands',
+  'Engine differences',
+  'Choosing an agy model',
+  'Choosing a Codex model',
+  'Fast (Codex only)',
+  'Language',
+  'Security',
+  'File layout',
+  'Environment variables',
+  'Upgrading from codex-duet',
+  'Troubleshooting',
+  'agy (tested with 1.5.10)',
+  'Codex CLI pitfalls (0.159)',
+  'Development',
+  'Tests',
+  'Disable or uninstall',
+  'License',
+];
+
+export function documentation() {
+  const files = dir => fs.readdirSync(path.join(root, dir), { recursive: true })
+    .filter(name => name.endsWith('.md')).map(name => path.join(dir, name));
+  const docs = files('docs');
+  const pages = new Set(['guide', 'pane', 'verification', 'engines', 'configuration', 'security', 'troubleshooting', 'development']);
+  for (const file of docs) pages.add(file.slice('docs/'.length).replace(/(?:\.ru|\.zh-CN)?\.md$/, ''));
+  const inventory = [];
+  for (const page of pages) {
+    const english = headings(`docs/${page}.md`);
+    inventory.push(...english.map(h => h[2]));
+    const levels = list => list.map(h => h[1]).filter(level => ['##', '###'].includes(level));
+    for (const lang of ['ru', 'zh-CN']) {
+      const file = `docs/${page}.${lang}.md`;
+      assert.deepEqual(levels(headings(file)), levels(english), file);
+    }
+  }
+  for (const title of reference) assert.equal(inventory.filter(t => t === title).length, 1, title);
+
+  const readmes = ['README.md', 'README.ru.md', 'README.zh-CN.md'];
+  assert.ok(read('README.md').trim().split(/\s+/).length <= 600);
+  assert.deepEqual(headings('README.md').map(h => h[2]),
+    ['Try it', 'Three ways to use it', 'Why you can trust the result', 'Learn more']);
+  for (const file of readmes) {
+    assert.deepEqual(headings(file).map(h => h[1]), ['##', '##', '##', '##'], file);
+    const [, start, modes, trust, more] = read(file).split(/^## .+$/m);
+    assert.match(start, /\/plugin install[^]*\/duet demo[^]*\/duet doctor[^]*\/agent-duet code/);
+    assert.equal(modes.match(/\]\(docs\/guide[^)]*#/g)?.length, 3, file);
+    assert.equal(trust.match(/^- /gm)?.length, 5, file);
+    for (const page of pages) assert.ok(more.includes(`(docs/${page}${file.slice(6)})`), file);
+  }
+
+  for (const file of [...readmes, ...docs, ...files('references'), 'SKILL.md', 'SECURITY.md', 'CHANGELOG.md']) {
+    const links = /\]\(<?([^\s)>]+)|\b(?:src|href)=["']([^"']+)["']|^ *\[[^\]]+\]: +<?([^\s>]+)/gmi;
+    for (const [, inline, html, definition] of markdown(file).matchAll(links)) {
+      const url = inline ?? html ?? definition;
+      if (/^(?:[a-z]+:|\/\/)/i.test(url)) continue;
+      const [pathname, fragment] = url.split('#');
+      const target = pathname ? path.join(path.dirname(file), decodeURIComponent(pathname.split('?')[0])) : file;
+      const message = `${file} -> ${url}`;
+      assert.ok(fs.statSync(path.join(root, target), { throwIfNoEntry: false })?.isFile(), message);
+      if (fragment) assert.ok(anchors(target).has(decodeURIComponent(fragment)), message);
+    }
+  }
+}

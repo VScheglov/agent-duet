@@ -58,7 +58,7 @@ export const zh: Locale = {
     visible: 'Git 可见状态目录。请将 AGENT_DUET_HOME 移到项目外。',
     status: '请检查 git status。',
     review: '请尝试',
-    timeout: 'Claude Code 达到上限会停止后台命令。参见 README「将后台命令时限设为 12 小时」。',
+    timeout: 'Claude Code 达到上限会停止后台命令。参见 docs/configuration.zh-CN.md「将后台命令时限设为 12 小时」。',
     language: '请将 AGENT_DUET_LANGUAGE 设为 en、ru 或 zh。',
   },
   action: {

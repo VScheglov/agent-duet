@@ -1,0 +1,21 @@
+[← README](../README.md)
+
+[Guide](guide.md) · [Pane](pane.md) · [Verification](verification.md) · [Engines](engines.md) · [Configuration](configuration.md) · [Security](security.md) · [Development](development.md)
+
+## Troubleshooting
+
+### agy (tested with 1.5.10)
+
+- **No output while starting.** agy waits for all configured MCP servers to connect before working. Check VPN and network access, and run `agy mcp list` with the same agy configuration: one unreachable server can hold up the turn. The queue and the background timeout still apply.
+- **Sign-in or credential manager error.** The runner blocks automatic browser sign-in during agy startup and stops on a credential failure. Unlock your keychain and sign in to agy from a terminal with your real `HOME` before retrying.
+- **A tool is denied.** A successful turn keeps its answer and lists the denied action. If an MCP denial ends a read-only turn, choose **Always Allow** for the named tool in the Antigravity app or add its `mcp(<server>/<tool>)` entry to `userSettings.globalPermissionGrants.allow` in `~/.gemini/config/config.json`. To avoid the denied call, forbid MCP in the task and start a new audit, or start a new audit with `--engine codex`. For other tool denials, check the allowed tools in agy's settings.
+- **A long command is unconfirmed.** The runner recovers clipped commands from the full conversation transcript. If a command cannot be recovered, the receipt gives truncation as the reason. A cancelled command or output without agy's exit header also leaves the exit unconfirmed.
+- **Retry starts over.** Check that the saved conversation `.db` is still in `AGENT_DUET_AGY_HOME` (default `~/.gemini/antigravity-cli`). `retry` uses `--conversation` only when it is there; `--fresh` restarts on purpose.
+- **Read-only violation.** Inspect the recorded paths before going on. The comparison excludes the active runner's event logs, state and answer even when session storage is inside the project. It records changes to subject files without undoing them. See [Security](security.md#security).
+
+### Codex CLI pitfalls (0.159)
+
+- `codex exec` waits for EOF on stdin when stdin is not a terminal, and hangs silently. The runner sends the prompt through stdin and closes it.
+- `codex exec resume` does not accept `--sandbox`, `--cd` or `--color`.
+- `-c 'mcp_servers={}'` does not disable MCP: values are merged, not replaced.
+- `codex mcp list --json` prints server environment variables **unmasked**, including tokens.

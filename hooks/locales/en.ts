@@ -59,7 +59,7 @@ export const en = {
     visible: 'Git sees the state directory. Move AGENT_DUET_HOME outside the project.',
     status: 'Check git status.',
     review: 'Try',
-    timeout: 'Claude Code stops background calls at the cap. See README “Allow 12-hour background commands”.',
+    timeout: 'Claude Code stops background calls at the cap. See docs/configuration.md “Allow 12-hour background commands”.',
     language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
   },
   action: {

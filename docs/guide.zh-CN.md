@@ -1,0 +1,175 @@
+[← README](../README.zh-CN.md)
+
+[面板](pane.zh-CN.md) · [验证](verification.zh-CN.md) · [引擎](engines.zh-CN.md) · [配置](configuration.zh-CN.md) · [安全](security.zh-CN.md) · [故障排查](troubleshooting.zh-CN.md) · [开发](development.zh-CN.md)
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    you(["你"]) -->|"/agent-duet code"| review["引擎审查：<br/>问题 C1…Cn"]
+    review --> answer["Claude 逐条回应：<br/>已修复 · 有异议 · 需要你"]
+    answer --> recheck{"引擎<br/>复核"}
+    recheck -->|"仍未解决"| answer
+    recheck -->|"全部解决"| done(["完成：结果与报告"])
+    recheck -->|"僵局或轮次用尽"| decide["由你裁决"]
+    decide --> answer
+```
+
+流程由脚本而不是模型掌控：引擎的轮次、问题记录、快照和[停止规则](#停止策略scriptspolicymjs)。模型只负责判断。在 build 模式下角色互换：引擎编写，Claude 提出问题。
+
+插件由两部分组成。**运行器**（`scripts/duet.mjs`）负责运行引擎的每一轮并记录每个会话，由 Claude 代你执行。Claude Code **模块**（`hooks/register.tsx`）负责绘制面板、状态条和通知，并添加循环钩子和提交保护钩子。
+
+## 为什么需要它
+
+第二个模型能发现第一个模型漏掉的问题。但要得到这份第二意见，通常得把改动复制到另一个聊天窗口，再把回答粘贴回来，还要自己充当裁判。agent-duet 把整个循环放在 Claude Code 里完成：
+
+- **不用复制粘贴。** Claude 把你的计划、改动或文件交给引擎（Codex 或 agy），拿回结构化的问题列表。
+- **每个问题都有结论。** Claude 要么修复，要么用证据提出异议，要么留给你裁决，引擎再核对它的回应。不会有问题被悄悄丢掉。
+- **你只裁决它们解决不了的事。** 出现僵局、迟迟没有进展、需要由你决定的事项、要求被缩减或轮次用尽时，双方的立场会并排交到你面前。
+- **用上第二份额度。** 在 build 模式下，引擎负责阅读代码、编写和测试，Claude 负责写规格和审查。繁重的工作消耗的是另一份订阅。
+
+## 一分钟上手
+
+用 `/duet demo` 体验内置审查示例，在两个电话号码之间做出选择。无需第二个账号，不消耗令牌，也不会更改项目。用 `/duet doctor` 检查配置。
+
+1. 在一个 git 仓库里做些改动，然后对 Claude Code 说：
+
+   ```
+   /agent-duet code
+   ```
+
+   也可以直接说：“让 Codex 审查代码”。
+2. Claude 会说明要交给引擎的内容，并在后台启动这一轮。`/duet` 打开实时面板。
+3. 一轮结束后，Claude 逐条回应问题并把回应发回去。如此反复，直到双方达成一致。出现僵局时，双方的立场和两个按钮会交到你面前。
+4. 最后你会得到结果：改了什么、引擎在哪些问题上让步、还有什么未解决，以及一份报告文件。
+
+还可以试试：
+
+```
+/agent-duet plan     在写代码之前审查计划
+/agent-duet build    引擎在独立 worktree 中实现任务，Claude 审查
+/agent-duet audit    只读审计，输出发现报告
+/agent-duet code --engine agy    同样的审查，用 agy 代替 Codex
+```
+
+全部命令和选项见[使用](#使用)。
+
+## 功能一览
+
+| | |
+|---|---|
+| **审查**计划、git 改动或任意文件，逐条协商 | [协商过程](#协商过程) |
+| **Build**：引擎在独立的 worktree 和分支中实现 Claude 写的规格 | [build 模式](#build-模式引擎编写claude-审查) |
+| **审计**：一次性只读报告，附带证据 | [audit 模式](#audit-模式引擎只检查不修改) |
+| **两个引擎**，Codex 或 agy，按会话选择 | [引擎差异](engines.zh-CN.md#引擎差异) |
+| **实时面板**、输入框上方状态行、通知和声音 | [`/duet` 面板](pane.zh-CN.md#duet-面板与保护措施) |
+| **长时间运行**：每轮可达数小时，中断后可恢复，多个任务排队 | [长时间运行、重试与并行任务](#长时间运行重试与并行任务) |
+| **核对双方的说法**：你的要求、已批准的内容、引文、测试运行 | [验证与完整性检查](verification.zh-CN.md#验证与完整性检查) |
+| **提交保护**：审查进行中 Claude 无法提交 | [提交保护](pane.zh-CN.md#提交保护) |
+| **三种界面语言**：英语、俄语、简体中文 | [语言](pane.zh-CN.md#语言) |
+
+## 使用
+
+```
+/agent-duet plan                      审查 plan mode 或当前对话中的计划
+/agent-duet code                      审查未提交的改动（包括 untracked 文件）
+/agent-duet code --base main          审查从与 main 的 merge-base 起的整个分支
+/agent-duet file docs/spec.md         审查任意文件：测试用例、SQL、规格、配置
+/agent-duet build                     让引擎在独立 worktree 中实现任务
+/agent-duet audit                     一次性只读审计，输出发现报告
+/agent-duet code -- 检查迁移          `--` 后面的文字指定审查重点
+/agent-duet code --engine agy         开始会话时选择 agy
+/agent-duet status                    当前进度（压缩上下文后也适用）
+/duet                                 打开实时面板
+```
+
+也可以直接说：“让 Codex 审查代码”“让 agy 审查代码”“让 agy 实现”“用 agy 做审计”。
+
+`node scripts/duet.mjs doctor [--json]` 检查 Node、Git、Codex 及其模型缓存、agy 设置、默认引擎、状态目录、Git 分支及更改、后台超时和代理语言，不调用模型。退出码：0 表示成功或有警告，1 表示检查失败，2 表示用法错误。
+
+**谁来运行命令。** 你只需与 Claude 对话，Claude 通过运行器的子命令推进会话：`start`、`reply`、`review`、`retry`、`verify`、`finish`、`discard` 和 `status`。本文提到这些子命令时，都由 Claude 替你运行：直接提出要求即可，例如“重试中断的那一轮”或“完成 build”。
+
+在源仓库或 build 的 worktree 中运行 `list` 即可找到对应的会话。如果有多个匹配项，请用 `--session <id>` 指定 `status`、`verify` 等命令要操作的会话。省略 `--session` 时，运行器会选用当前目录下唯一匹配的会话。如果 ID 为空或仅含空白字符，运行器会在查找会话前以退出码 2 退出。
+
+在 `plan`、`code` 和 `file` 模式下，Claude 会通过 `--focus` 传递 `--` 后的文字。build 的重点请写进规格，audit 的重点请写进任务说明。这两种模式都会拒绝 `--focus`。
+
+**引擎**在会话开始时用 `--engine codex|agy` 选择。省略时先取 `AGENT_DUET_ENGINE`，再默认为 `codex`。会话会固定使用所选引擎：`reply`、`review` 和 `retry` 都不能更换，要换引擎请新建会话。0.12.0 之前的会话没有引擎字段，仍按 Codex 会话处理。
+
+**两个引擎的启动选项。** 所有模式都接受 `--engine`、`--language`、`--model`、`--effort` 和 `--timeout-min`（每轮时限，默认不限制）。审查和 build 还接受 `--max-rounds N`（默认 10）和 `--sandbox`（默认 `inherit`）。audit 只运行一轮，拒绝 `--max-rounds`，且 `--sandbox` 只接受 `read-only`。要更改沙箱模式，请启动新会话。`reply`、`review` 和 `retry` 可以更换模型、推理级别和时限。各引擎如何理解这些选项，见[引擎差异](engines.zh-CN.md#引擎差异)。
+
+`start` 会在创建会话前拒绝不适用的选项。`plan` 和 `file` 通过 `--subject` 接受一个或多个路径。`plan` 还允许用 `-` 从标准输入读取计划。`code` 审查当前分支上的改动，不接受 `--subject`。使用 `--base <ref>` 可纳入自当前分支与指定引用的共同祖先以来的提交。`build` 和 `audit` 只接受一个 `--subject`（路径或 `-`）。只有 `build` 接受 `--branch` 来命名新分支，此时 `--base` 指定起始提交。
+
+## 协商过程
+
+```
+start ─► 引擎：问题 C1…Cn（符合 schema 的 JSON）
+          │
+          ▼
+   Claude 逐项回复：fixed · disputed · needs-user
+          │
+reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open + 反驳 · 新问题
+          │
+          ▼
+   scripts/policy.mjs → continue · done · escalate（僵局 → 你来裁决）
+```
+
+- 每个问题的 ID 在整个会话中保持不变。引擎能看到 Claude 的回复和轮次之间的 diff。
+- 在 plan、file、code 和 build 的审查中，收到 `revise` 后，需要审查者随后批准或由你裁决，才能进入 `DONE`。审查计划或文件时，如果没有待处理或搁置的问题，且还剩轮次，运行器会在下一轮请审查者批准，或为每项必须修改的内容列出问题，注明路径、行号和引文。如果审查者再次给出 `revise` 却未列出问题，运行器会交由你裁决。如果首次出现这种情况时已达到轮次上限，运行器会立即交由你裁决。
+- 如果你裁定保留当前版本（`owner-decided`），该问题就会关闭，即使引擎不同意。
+- 如果已达到轮次上限，而策略仍要求再审一轮，运行器会交由你裁决。
+- Claude 不会提交任何改动。
+
+## 停止策略（`scripts/policy.mjs`）
+
+规则按从上到下的顺序检查，采用第一个匹配项：
+
+1. Claude 将严重程度为 critical/high 的问题留给你（`needs-user`）→ 立即 **escalate**。
+2. 引擎给出 `approve`，且没有未关闭的 critical/high 问题 → **done**。Medium/low 问题写入报告，其余待决策的问题交给你。
+3. 引擎对同一问题两次拒绝异议 → **escalate**（僵局）。
+4. 连续两轮未关闭的问题数量没有减少 → **escalate**（停滞）。
+5. 其他情况 → **continue**。
+
+阈值由 `MAX_DISPUTES` 和 `STALL_ROUNDS` 常量定义。修改规则时，也请更新 `tests/run.mjs` 中的 `policy …` 测试。
+
+## build 模式：引擎编写，Claude 审查
+
+```
+/agent-duet build                     “交给 Codex……”“让 Codex 实现……”
+/agent-duet build --engine agy        “交给 agy……”“让 agy 实现……”
+```
+
+1. Claude 编写规格：目标、范围、约束、验收标准和验证方法。
+2. 运行器从 HEAD 创建独立的 worktree 和 `agent-duet/<id>` 分支。你的工作区不会被改动，引擎也看不到未提交的内容。
+3. 引擎实现功能、运行测试，并报告做了什么、验证了什么、还有哪些不确定。
+4. Claude 查看本轮 diff，亲自在 worktree 中运行测试，并提出 C1…Cn 等问题。引擎修复或提出异议。[停止策略](#停止策略scriptspolicymjs)与审查模式相同；僵局交给你裁决（也会显示在 `/duet` 面板中）。
+5. 全部达成一致并经你同意后，`finish` 将改动提交到分支并删除 worktree；分支由你自己合并。Conventional Commits 格式的标题（`feat: …`、`fix(scope)!: …`）原样作为提交主题；其他标题会加上 `agent-duet: ` 前缀，已有该前缀时不重复添加。提交正文注明完成实现的引擎以及 Claude 的审查。`discard` 会同时删除 worktree 和分支。
+
+在记录审查、启动引擎的每一轮、完成或丢弃构建之前，运行器都会确认注册的 worktree 仍检出 build 分支，且分支指向预期的提交。如果任务排到执行名额后检查失败，请恢复预期的工作树和分支，再运行 `retry`。若本轮中止或失败，待引擎退出后即可选择 `discard` 或 `finish --unreviewed`。对于已经完成或丢弃的 build，`discard` 会拒绝操作。
+
+如果 build 分支已经指向其他提交，`finish`（包括 `--unreviewed`）和 `discard` 都会停止。在 build 的 worktree 中运行提示里的 `git log --oneline <base>..<branch>`，查看该分支上的提交。你可以手动完成该分支的工作。要继续使用运行器，请先用另一条分支保存当前提交，再在 build 的 worktree 中运行 `git reset --soft <base>`，然后重新执行原命令。软重置会保留暂存区和工作区里的内容。
+
+批准之后的改动会作为新一轮审查返回，见[验证与完整性检查](verification.zh-CN.md#验证与完整性检查)。给 Claude 的说明在 `references/build.md` 中。
+
+## audit 模式：引擎只检查，不修改
+
+```
+/agent-duet audit                     “用 Codex 做审计……”“让 Codex 检查……并给出报告”
+/agent-duet audit --engine agy        “用 agy 做审计……”
+```
+
+这是一次性报告，不进行协商：审计代码、数据、参考文档或策略，而 Claude 不必花 token 逐条回复发现。如果 Claude 不能自行修改被检查的对象，例如只有经你批准才能修改的参考文档，审查模式就不合适：几乎每个发现都要交给你。build 模式也不合适，因为审计不能修改任何内容。
+
+1. Claude 编写任务：检查什么、回答什么问题、范围、哪些内容算发现，以及哪些内容放入备注（评分、表格）。
+2. 引擎在项目目录中以 `read-only` 模式工作。运行器会拒绝其他 `--sandbox` 值。Codex 应用只读 shell 沙箱。agy 会拒绝 `write_file`，但 shell 命令仍可写入。运行器在本轮结束后检查文件，对改动发出警告并保留现场。agy 1.5.10 在此模式下调用 MCP 工具需要 Antigravity 授权。未授权的调用会被拒绝，审计可能因此得不到可用答复。提示词禁止通过已授权的工具写入。参见[安全](security.zh-CN.md#安全)。
+3. 只执行一轮。输出包括结论、A1…An 等发现（严重程度、位置、证据、建议、置信度），以及检查过和未检查的内容。Claude 的摘要中每个发现占一行，其余内容保存在会话的 `report.md` 中。
+4. 无需回复：audit 模式不接受 `reply` 和 `review`。如需换个角度，请用更明确的任务新建审计。发现仍只是引擎的判断：采用某个发现前，Claude 会先核实，或告诉你它尚未核实。
+
+排队、`/duet` 面板（显示结论和发现）、每轮 12 小时时限以及 `retry`，都与其他模式相同。
+
+## 长时间运行、重试与并行任务
+
+**时间。** 引擎每轮耗时较长，build 尤其如此，因此 Claude 在后台运行 `start`、`reply`、`review` 和 `retry`，并设置 `timeout: 43200000`（12 小时）。Claude Code 后台命令的上限为 `max(2 小时, BASH_MAX_TIMEOUT_MS)`，超过上限的超时值会被静默截断；如何提高到 12 小时，见[安装](configuration.zh-CN.md#将后台命令时限设为-12-小时推荐)。未明确设置 `timeout` 时，前台命令可运行 2 分钟，后台命令可运行 30 分钟。除非传入 `--timeout-min N`，运行器自身不限制每轮时间。0.6.0 之前创建的会话保留旧的 60 分钟限制；用 `retry --timeout-min 0`（或 `reply` / `review`）即可取消。
+
+**中断的一轮。** 如果引擎尚未确认收到本轮提示，`retry` 会重新发送完整提示及反馈，并尽量沿用原对话。确认送达后，运行器会用简短提示继续本轮。agy 的 `init` 事件提供对话 ID。运行器收到 `user_input` 或后续步骤时才确认提示已送达。恢复代码审查时，批准仍针对最初提交的快照。Codex 可以读取 `~/.codex/sessions` 下的 `.jsonl` 或 `.jsonl.zst` 线程日志。agy 使用 `--conversation` 恢复有 `.db` 文件的对话。如果对话丢失，或你选择 `retry --fresh`，运行器会新建对话。从第二轮起，它会恢复原始任务、问题记录和本轮反馈。已经写入磁盘的文件会保留。
+
+**同时处理多个任务。** 可以同时委派多个任务：每个 build 都有独立的 worktree 和分支。同一台机器最多同时运行十轮引擎任务（`AGENT_DUET_MAX_PARALLEL`），其余任务按顺序在队列中等待（阶段为 `queued`），有空位时自动启动。每个正在运行的一轮都会启动其引擎配置中的所有 MCP 服务器，因此没有队列时，十个任务就可能产生数百个进程。只有引擎工作时才占用名额，Claude 审查期间不占用。排队时间计入后台命令的时限（默认 2 小时，按推荐设置为 12 小时），所以最好一次只安排几个任务，而不是几十个。

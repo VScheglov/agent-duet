@@ -2018,7 +2018,7 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
       </Box>
       <Box flexDirection="column">
         <Text wrap="wrap">{`${paneSubject(view)} · ${locale.roundOf(view.round, view.maxRounds)}`}</Text>
-        <Text wrap="wrap">{d.notice}</Text>
+        <Text key="demo-notice" wrap="wrap">{d.notice}</Text>
         <Text wrap="wrap">{d.fixed}</Text>
         <Text wrap="wrap">{d.withdrawn}</Text>
         {!side ? <Text wrap="wrap">{view.decision?.reason}</Text> : null}

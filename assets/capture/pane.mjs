@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Regenerates the README images assets/duet-pane.svg, assets/duet-pane.ru.svg and assets/duet-pane.zh.svg.
+// Regenerates the pane guide images assets/duet-pane.svg, assets/duet-pane.ru.svg and assets/duet-pane.zh.svg.
 //
 // What is real: scripts/duet.mjs runs a three-round code review of a throwaway repository and keeps its
 // ledger; hooks/register.tsx draws the /duet pane and the status band from that session, on the same
@@ -8,6 +8,8 @@
 // timings are set here, since a scripted round takes milliseconds.
 //
 //   ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs
+// Regenerate just the three static README cards from /duet demo:
+//   ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs --cards
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -444,6 +446,40 @@ ${frames.join('\n')}
 
 // ---------------------------------------------------------------- main
 
+async function decisionCard(compiled, tmp, language) {
+  const columns = 64;
+  const engine = await boot(compiled, {
+    options: { language }, cwd: tmp, root: ROOT,
+    env: { HOME: tmp, AGENT_DUET_HOME: path.join(tmp, language), CODEX_HOME: path.join(tmp, 'codex-home') },
+  });
+  await engine.command('duet', 'demo');
+  const pane = await engine.render('Pane', { surface: 'desktop', bodyColumns: columns, placement: 'dock' });
+  const keys = new Set(nodes(pane).map(n => n.props.key));
+  const omit = new Set(['leave-demo', 'demo-notice']);
+  for (const key of [...omit, 'demo-chip', 'pick-codex-C3', 'pick-claude-C3']) {
+    if (!keys.has(key)) throw new Error(`Missing demo control: ${key}`);
+  }
+  // End the frame at the decision, before the issue list and details.
+  const last = pane.children.findIndex(child => nodes(child).some(n => n.props.key === 'pick-claude-C3'));
+  // Only the interactive demo needs an exit button and a notice about its local data.
+  const children = pane.children.slice(0, last + 1).filter(Boolean).map(row => ({
+    ...row, children: row.children.filter(child => !omit.has(child?.props?.key)),
+  }));
+  const visible = new Set(nodes(children).map(n => n.props.key));
+  for (const key of omit) {
+    if (visible.has(key)) throw new Error(`Unexpected demo control in card: ${key}`);
+  }
+  const body = layout({ ...pane, children }, columns * CELL);
+  const width = Math.ceil(columns * CELL + 2 * PAD);
+  const height = Math.ceil(body.h + 2 * PAD);
+  const file = TEXT[language].file.replace('duet-pane', 'decision-card');
+  fs.writeFileSync(path.join(HERE, '..', file), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="700" height="${Math.round(700 * height / width)}" xml:space="preserve" font-family="Menlo, Consolas, monospace">
+${rect(width, height, '#0d1117', '#30363d', 12)}
+${place(body, PAD, PAD)}
+</svg>
+`);
+}
+
 async function capture(language) {
   const t = TEXT[language];
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(HERE, '.session-')));
@@ -486,6 +522,16 @@ async function capture(language) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  for (const language of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(TEXT)) await capture(language);
+  if (process.argv[2] === '--cards') {
+    const tmp = fs.mkdtempSync(path.join(HERE, '.cards-'));
+    try {
+      const compiled = compile(path.join(ROOT, 'hooks', 'register.tsx'), tmp);
+      for (const language of Object.keys(TEXT)) await decisionCard(compiled, tmp, language);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  } else {
+    for (const language of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(TEXT)) await capture(language);
+  }
   process.exit(0);
 }

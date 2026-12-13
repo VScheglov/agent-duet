@@ -64,7 +64,7 @@ export const ru: Locale = {
     visible: 'Git видит каталог сессий. Вынеси AGENT_DUET_HOME за пределы проекта.',
     status: 'Проверь git status.',
     review: 'Попробуй',
-    timeout: 'Claude Code прерывает фоновые команды по лимиту. См. README «12 часов на фоновую команду».',
+    timeout: 'Claude Code прерывает фоновые команды по лимиту. См. docs/configuration.ru.md «12 часов на фоновую команду».',
     language: 'Задай AGENT_DUET_LANGUAGE равным en, ru или zh.',
   },
   action: {

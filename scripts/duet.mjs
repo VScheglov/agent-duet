@@ -3465,7 +3465,7 @@ function doctorLine({ id, status, values: v, next }) {
     engine: `Install the selected engine or set AGENT_DUET_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
     state: 'Set AGENT_DUET_HOME to a writable directory.', visible: 'Git can see this directory. Move AGENT_DUET_HOME outside the project.',
     review: reviewHint(args.base), status: 'Check git status.',
-    timeout: 'Claude Code stops background calls at its cap. See README “Allow 12-hour background commands”.',
+    timeout: 'Claude Code stops background calls at its cap. See docs/configuration.md “Allow 12-hour background commands”.',
     language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
   }[next?.key];
   return `${status} ${value}${hint ? '. ' + hint : ''}`;
