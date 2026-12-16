@@ -2092,8 +2092,10 @@ async function doctor($: EngineInterface) {
     if (![0, 1].includes(result.exitCode)) throw new Error()
     const { checks } = JSON.parse(result.stdout)
     const fields: Record<string, string[]> = {
-      node: ['version'], git: ['version'], codex: ['bin', 'found', 'version', 'model', 'effort', 'listed'],
-      agy: ['bin', 'found', 'model'], engine: ['engine', 'source'], state: ['path', 'access'],
+      node: ['version'], git: ['version'], ps: ['readable'],
+      codex: ['bin', 'found', 'version', 'model', 'effort', 'modelSource', 'effortSource', 'listed'],
+      agy: ['bin', 'found', 'model', 'effort', 'modelSource', 'effortSource', 'checked'],
+      engine: ['engine', 'source'], state: ['path', 'access'],
       directory: ['branch', 'changed'], timeout: ['ms'], language: ['language', 'source'],
     }
     if (!Array.isArray(checks) || checks.length !== Object.keys(fields).length
@@ -2102,11 +2104,13 @@ async function doctor($: EngineInterface) {
       if (!Object.hasOwn(fields, id) || !v || !fields[id]!.every(field => Object.hasOwn(v, field))
         || !['ok', 'warn', 'fail'].includes(status) || (!next && status !== 'ok')) throw new Error()
       const mark = ({ ok: '✓', warn: '⚠', fail: '✗' } as Record<string, string>)[status]
-      const model = `${d.model} ${v.model ?? d.fallback}`
+      const setting = (value: string | null, source: string) => value == null ? d.fallback : `${value} (${source})`
+      const model = `${d.model} ${setting(v.model, v.modelSource)} · ${d.effort} ${setting(v.effort, v.effortSource)}`
       const values: Record<string, string> = {
         node: `Node ${v.version}`, git: `Git ${v.version ?? d.missing}`,
-        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${d.effort} ${v.effort ?? d.fallback} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
-        agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model}`,
+        ps: `ps · ${d.identity}`,
+        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
+        agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model} · ${d.unknown}`,
         engine: `${d.engine} · ${v.engine} (${v.source === 'default' ? d.fallback : v.source})`,
         state: `${d.state} · ${v.path} · ${d[v.access as 'writable' | 'creatable' | 'blocked']}`,
         directory: v.branch ? `Git ${v.branch} · ${d.files} · ${v.changed ?? '?'}` : d.outside,
@@ -2120,7 +2124,8 @@ async function doctor($: EngineInterface) {
         parts.push(hint)
         const args = next.values
         if (args.other) parts.push(`--engine ${args.other}`)
-        if (args.models) parts.push(...args.models.map((m: string) => `--model ${m}`))
+        if (args.models && next.key === 'model') parts.push(...args.models.map((m: string) => `--model ${m}`))
+        if (args.efforts) parts.push(...args.efforts.map((level: string) => `--effort ${level}`))
         if (args.base) parts.push(`--base ${args.base}`)
         if (next.key === 'review') parts.push('--kind file --subject <path>', '/duet demo')
       }

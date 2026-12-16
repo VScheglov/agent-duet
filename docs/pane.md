@@ -63,7 +63,7 @@ While the demo is open, the pane ignores clicks and hotkeys from earlier decisio
 
 `/duet doctor` checks your setup in the current directory and shows the results in your interface language. In any `/duet` command, a word starting with `#` begins a comment. For example, `/duet demo # try it` opens the demo.
 
-`/duet` opens the pane. The Stop button and `/duet stop` check the selected task, Claude session and runner identity with `ps`. They call `stop --session <id>` for the selected running or queued attempt. The command waits up to 15 seconds. Exit 0 confirms the stop, 3 means nothing to stop and 4 means no acknowledgement. Check `status` after a timeout. Only older runners receive TERM directly after verification, with a small risk of PID reuse. Resume with `retry`.
+`/duet` opens the pane. The Stop button and `/duet stop` check the selected task, Claude session and runner identity with `ps`. They call `stop --session <id>` for the selected running or queued attempt and wait up to 15 seconds for acknowledgement. After a crash the same runner command can stop a verified delegate group. Exit 0 confirms the stop, 2 includes refusal to signal an unverifiable group, 3 means nothing to stop and 4 means no acknowledgement. Check `status` after a timeout. Only older runners receive TERM directly after verification, with a small risk of PID reuse. Resume with `retry`.
 
 In **Settings**, use the switch next to the line above the prompt (`/duet band on|off`), notifications (`/duet toasts on|off`) or sound (`/duet sound on|off`). Select **▶ Preview** or run `/duet sound test` to hear the three cues, even with sound turned off. The module leaves a one-line `.ui-trace.json` trace for debugging. The runner handles session file updates.
 

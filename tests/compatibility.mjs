@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
@@ -223,7 +223,9 @@ export async function compatibilityTests(test, parent) {
     const discarded = run(['discard', '--session', id], after);
     assert.equal(discarded.code, 0, discarded.err);
     assert.equal(fs.existsSync(st.subject.worktree), false);
-    assert.equal(git(['worktree', 'list', '--porcelain'], repo).includes('/worktree'), false);
+    // The test root itself may be inside a directory named "worktree".
+    const remaining = git(['worktree', 'list', '--porcelain'], repo).split('\n').filter(line => line.startsWith('worktree '));
+    assert.deepEqual(remaining, [`worktree ${repo}`]);
     assert.equal(git(['branch', '--list', 'codex-duet/legacy'], repo), '');
     assert.equal(git(['for-each-ref', '--format=%(refname)', 'refs/agent-duet/'], repo), '', 'finish and discard release snapshots created before the migration');
     assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).phase, 'discarded');
@@ -257,7 +259,10 @@ export async function compatibilityTests(test, parent) {
     const base = path.join(fakeHome, '.local', 'state');
     const old = path.join(base, 'codex-duet');
     listState(old, 'home-fallback');
-    const r = run(['list', '--all'], { HOME: fakeHome, XDG_STATE_HOME: '' });
+    // Exercise os.homedir() fallback without changing HOME for any process.
+    const stub = path.join(root, 'homedir.mjs');
+    fs.writeFileSync(stub, `import os from 'node:os'; os.homedir = () => ${JSON.stringify(fakeHome)};`);
+    const r = run(['list', '--all'], { NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, XDG_STATE_HOME: '' });
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /home-fallback/);
     assert.equal(fs.lstatSync(old).isSymbolicLink(), true);

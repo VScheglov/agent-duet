@@ -6,7 +6,7 @@
 //                        {"hang": true}                     never answer (dies on SIGTERM)
 //                        {"hang": true, "ignoreTerm": true} never answer, ignore SIGTERM
 //                        {"fail": "message"}                exit 1 with the message on stderr
-//                      any entry may add "descendant": "stdout" | "quiet": a child that ignores
+//                      any entry may add "descendant": "stdout" | "quiet" | "writer": a child that ignores
 //                      SIGTERM and either keeps our stdout open or holds no pipe at all,
 //                      "write": {"file": "text"}: files the implementer writes (build mode),
 //                      "commands": [{"command": "node --test", "exit_code": 0, "status": "completed"}]:
@@ -47,7 +47,20 @@ fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
 
 // Like a stuck MCP server: ignores SIGTERM, outlives us.
 function stubbornDescendant(kind) {
-  const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], {
+  const writer = `
+    const fs = require('node:fs');
+    const file = process.env.FAKE_CODEX_STATE;
+    process.on('SIGTERM', () => fs.writeFileSync(file + '.term', ''));
+    fs.writeFileSync(file + '.ready', '');
+    setInterval(() => {
+      if (!fs.existsSync(file + '.release')) return;
+      fs.writeFileSync('result.txt', 'old writer');
+      process.exit(0);
+    }, 20);
+    setTimeout(() => process.exit(1), 20000);`;
+  const args = kind === 'writer' ? ['-e', writer, '--', '--api-key=duet-test-marker']
+    : ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"];
+  const child = spawn(process.execPath, args, {
     stdio: kind === 'stdout' ? ['ignore', 'inherit', 'inherit'] : 'ignore',
   });
   child.unref();

@@ -87,7 +87,9 @@ flowchart LR
 
 也可以直接说：“让 Codex 审查代码”“让 agy 审查代码”“让 agy 实现”“用 agy 做审计”。
 
-`node scripts/duet.mjs doctor [--json]` 检查 Node、Git、Codex 及其模型缓存、agy 设置、默认引擎、状态目录、Git 分支及更改、后台超时和代理语言，不调用模型。退出码：0 表示成功或有警告，1 表示检查失败，2 表示用法错误。
+`node scripts/duet.mjs doctor [--json]` 执行十项本地检查，涵盖 Node、Git、通过 `ps` 读取进程标识、Codex、agy 设置、默认引擎、状态目录、Git 分支及更改、后台超时和代理语言。退出码 0 表示成功或有警告，1 表示检查失败，2 表示用法错误。
+
+`doctor` 会显示模型、推理强度和各自的来源。默认引擎优先使用 `AGENT_DUET_*`，然后是 `CODEX_DUET_*`，最后是引擎自身的设置。如果默认引擎为 Codex 且缓存非空，环境变量指定的模型不在缓存中或推理强度不兼容都会导致检查失败。默认引擎为 agy 时，Codex 的问题只会触发警告。如果缓存中没有 `config.toml` 指定的模型，`doctor` 会提示无法验证该模型。你仍然可以使用自己的提供商启动回合。当缓存非空时，通过 `--model` 或环境变量显式指定的模型必须在缓存中。`doctor` 不会运行 agy 来验证其模型。如果只有暂存区与 HEAD 不同，工作文件就没有可审查的更改。`doctor` 会说明如何审查暂存版本。
 
 **谁来运行命令。** 你只需与 Claude 对话，Claude 通过运行器的子命令推进会话：`start`、`reply`、`review`、`retry`、`verify`、`finish`、`discard` 和 `status`。本文提到这些子命令时，都由 Claude 替你运行：直接提出要求即可，例如“重试中断的那一轮”或“完成 build”。
 
@@ -130,6 +132,8 @@ reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open +
 3. 引擎对同一问题两次拒绝异议 → **escalate**（僵局）。
 4. 连续两轮未关闭的问题数量没有减少 → **escalate**（停滞）。
 5. 其他情况 → **continue**。
+
+在计划、代码或文件审查中，你可以允许增加轮次，无需逐项裁决。提高 `--max-rounds` 后，`reply` 先让审查方运行一轮，再检查停止策略。构建时 `review` 先检查策略。只有在轮次上限是唯一停止原因时，单独提高上限才有效。遇到僵局时需要你裁决争议。Claude 发送 `withdrawn` 保留现状，或发送 `open` 要求修改，两者都要带 `owner: true`。停滞时需要取得进展或决定如何修改。搁置的问题和需求范围分歧仍需你裁决。
 
 阈值由 `MAX_DISPUTES` 和 `STALL_ROUNDS` 常量定义。修改规则时，也请更新 `tests/run.mjs` 中的 `policy …` 测试。
 

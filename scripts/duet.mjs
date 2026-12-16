@@ -277,45 +277,64 @@ function codexCatalog() {
   return { models, defaults, permissions };
 }
 
-// Refuses a model or an effort the owner's Codex does not have, before a round is spent on a typo; the
-// refusal lists what there is. A display name ("GPT-6-Astra") resolves to its id. An unset model or effort
-// is checked as config.toml sets it, so a model that cannot take the default effort is caught too.
-function checkCodexChoice(model, effort) {
-  const { models, defaults } = codexCatalog();
-  if (!models?.length) return { model, effort };
-  let id = model;
-  if (model) {
-    const lower = model.toLowerCase();
-    const found = models.find((m) => m.slug === model)
-      ?? models.find((m) => m.slug.toLowerCase() === lower || m.name.toLowerCase() === lower);
-    if (!found) throw new UsageError(`unknown Codex model: ${model}; available: ${models.filter((m) => m.isListed).map((m) => m.slug).join(', ')}`);
-    id = found.slug;
+const engineOverrides = () => ({ model: duetEnv('MODEL'), effort: duetEnv('EFFORT') });
+const envSource = key => process.env[`AGENT_DUET_${key}`] != null ? `AGENT_DUET_${key}` : `CODEX_DUET_${key}`;
+const listedModels = models => models.filter(m => m.isListed && MODEL_RE.test(m.slug)).map(m => m.slug);
+
+// Keep effective values separate from explicit overrides: config defaults can
+// change between turns. doctor uses this same resolution without running agy.
+function localChoice(engine, requested, catalog) {
+  const agy = engine === 'agy';
+  const model = (agy ? requested.model?.trim() : requested.model) || null;
+  const effort = requested.effort?.toLowerCase() || null;
+  const { models, defaults } = agy ? { defaults: agyDefaults() } : catalog ?? codexCatalog();
+  const selected = { model: model ?? defaults.model, effort: effort ?? defaults.effort ?? null };
+  const choice = { model, effort };
+  const result = { choice, selected, listed: null };
+  const problem = (key, message, values = {}) => ({ ...result, problem: { key, message, values } });
+  if (effort && !EFFORT_RE.test(effort)) return problem('effort', `invalid --effort: ${effort}`);
+  if (models?.length) {
+    const name = selected.model;
+    const lower = name?.toLowerCase();
+    const target = models.find(m => m.slug === name)
+      ?? (model && models.find(m => m.slug.toLowerCase() === lower || m.name.toLowerCase() === lower));
+    if (name) result.listed = !!target;
+    // A provider configured in config.toml may use a deployment absent from the Codex cache.
+    // Only reject an unknown model when the caller explicitly overrides that default.
+    if (model && !target) {
+      const available = listedModels(models);
+      return problem('model', `unknown Codex model: ${name}; available: ${available.join(', ')}`, { models: available });
+    }
+    if (model) selected.model = choice.model = target.slug;
+    const known = [...new Set(models.flatMap(m => m.efforts))];
+    const level = selected.effort;
+    if (effort && known.length && !known.includes(effort)) {
+      return problem('effort', `unknown effort: ${effort}; known: ${known.join(', ')}`, { efforts: target?.efforts.length ? target.efforts : known });
+    }
+    if (target?.efforts.length && level && !target.efforts.includes(level)) {
+      const from = effort ? '' : ` (the default in ${path.join(CODEX_HOME, 'config.toml')})`;
+      return problem('effort', `${target.slug} does not take effort "${level}"${from}; it takes: ${target.efforts.join(', ')}. Pass --effort <level>`,
+        { efforts: target.efforts });
+    }
   }
-  const known = [...new Set(models.flatMap((m) => m.efforts))];
-  if (effort && known.length && !known.includes(effort)) throw new UsageError(`unknown effort: ${effort}; known: ${known.join(', ')}`);
-  const target = models.find((m) => m.slug === (id ?? defaults.model));
-  const level = effort ?? defaults.effort;
-  if (target?.efforts.length && level && !target.efforts.includes(level)) {
-    const from = effort ? '' : ` (the default in ${path.join(CODEX_HOME, 'config.toml')})`;
-    throw new UsageError(`${target.slug} does not take effort "${level}"${from}; it takes: ${target.efforts.join(', ')}. Pass --effort <level>`);
+  if (choice.model && !(agy ? /^[^\x00-\x1f\x7f]+$/u : MODEL_RE).test(choice.model)) {
+    return problem('model', `invalid --model: ${choice.model}`);
   }
-  return { model: id, effort };
+  return result;
 }
 
 // --model/--effort from the command line over `base` (the environment at start, the session's own later).
 function codexChoice(o, base, engine = 'codex', switching = false) {
-  const requested = o.model ?? base.model;
-  const model = engine === 'agy'
-    ? checkToken(typeof requested === 'string' ? requested.trim() : requested, 'model', /^[^\x00-\x1f\x7f]+$/u)
-    : requested || null;
-  const effort = o.effort ?? (engine === 'agy' && switching && o.model != null ? null : base.effort);
-  const level = checkToken(effort == null ? effort : String(effort).toLowerCase(), 'effort', EFFORT_RE);
+  const { choice, problem } = localChoice(engine, {
+    model: o.model ?? base.model,
+    effort: o.effort ?? (engine === 'agy' && switching && o.model != null ? null : base.effort),
+  });
+  if (problem) throw new UsageError(problem.message);
   if (engine === 'agy') {
-    try { return checkAgyChoice(model, level, { switchEffort: switching && o.model == null && o.effort != null }); }
+    try { return checkAgyChoice(choice.model, choice.effort, { switchEffort: switching && o.model == null && o.effort != null }); }
     catch (err) { throw new UsageError(err.message); }
   }
-  const choice = checkCodexChoice(model, level);
-  return { ...choice, model: checkToken(choice.model, 'model', MODEL_RE) };
+  return choice;
 }
 
 // On reply, review or retry: the session's Codex switches from its next turn on. --timeout-min too, so a
@@ -559,6 +578,7 @@ function identity(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   const ps = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'pgid=', '-o', 'lstart=', '-o', 'command='],
     { encoding: 'utf8', env: { ...process.env, TZ: 'UTC0', LC_ALL: 'C' } });
+  if (ps.status !== 0) return null;
   const match = /^(\d+)\s+(\w{3} \w{3} +\d+ \d+:\d+:\d+ \d{4})\s+(.+)$/s.exec(ps.stdout?.trim());
   if (!match) return null;
   return { pid, pgid: Number(match[1]), start: match[2], command: match[3] };
@@ -586,12 +606,35 @@ function lockHolder(st) {
   }
 }
 
+function groupError(pgid, reason) {
+  // Descendants may have credentials in their arguments. Request executable names only.
+  const list = (...fields) => spawnSync('ps', ['-axww', '-o', 'pid=', '-o', 'pgid=', ...fields],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  let ps = list('-o', 'comm=');
+  if (ps.status !== 0) ps = list();
+  const members = [];
+  for (const line of (ps.stdout ?? '').split('\n')) {
+    const match = /^(\d+)\s+(\d+)(?:\s+(.+))?$/.exec(line.trim());
+    if (Number(match?.[2]) !== pgid) continue;
+    const name = path.basename(match[3] ?? '');
+    members.push(`  ${match[1]}${name && name !== '?' && name !== '-' ? ' ' + name : ''}`);
+  }
+  return new UsageError(`cannot safely stop process group ${pgid}: ${reason}. Retry once its processes exit:\n`
+    + (members.join('\n') || '  cannot list processes; check ps'));
+}
+
+function verifiedLeader(old) {
+  const live = identity(old.pid);
+  // A different process with this pid means the original group is gone.
+  if (live) return live.pgid === old.pgid && live.start === old.start && live.command === old.command;
+  if (isAlive(-old.pgid)) throw groupError(old.pgid, 'its leader is gone or cannot be verified');
+  if (isAlive(old.pid)) throw new UsageError('cannot verify the previous delegate; check ps and retry');
+  return false;
+}
+
 async function stopOrphan(st) {
   const old = st.pending?.delegate;
-  if (!old || old.pid !== old.pgid || !Number.isSafeInteger(old.pid) || old.pid <= 1) return;
-  const live = identity(old.pid);
-  if (!live && isAlive(old.pid)) throw new UsageError('cannot verify the previous delegate; check ps and retry');
-  if (!live || live.pgid !== old.pgid || live.start !== old.start || live.command !== old.command) return;
+  if (!old || old.pid !== old.pgid || !Number.isSafeInteger(old.pid) || old.pid <= 1 || !verifiedLeader(old)) return false;
   const signal = sig => {
     try { process.kill(-old.pgid, sig); }
     catch (err) { if (err.code !== 'ESRCH') throw err; }
@@ -599,14 +642,13 @@ async function stopOrphan(st) {
   signal('SIGTERM');
   const until = Date.now() + KILL_GRACE_MS;
   while (isAlive(-old.pgid) && Date.now() < until) await sleep(50);
-  if (isAlive(-old.pgid)) {
-    const current = identity(old.pid);
-    if (current && (current.pgid !== old.pgid || current.start !== old.start || current.command !== old.command)) return;
+  if (isAlive(-old.pgid) && verifiedLeader(old)) {
     signal('SIGKILL');
     for (let n = 0; n < 100 && isAlive(-old.pgid); n++) await sleep(50);
-    if (isAlive(-old.pgid)) throw new UsageError(`process group ${old.pgid} is still present; retry when it exits`);
+    if (isAlive(-old.pgid)) throw groupError(old.pgid, 'processes remain after SIGKILL');
   }
   console.log(`stopped the delegate left by the killed run (process group ${old.pgid})`);
+  return true;
 }
 
 // open(2) on macOS and the BSDs takes an exclusive flock atomically with O_EXLOCK, and the kernel
@@ -744,11 +786,25 @@ async function cmdStop(o) {
   const p = st.pending;
   const key = st.phase === 'queued' ? 'queuedAt' : 'startedAt';
   const expected = duetEnv('STOP_ATTEMPT');
-  if (!['queued', 'awaiting-codex'].includes(st.phase) || !p?.stopRequests || !p[key] || !lockHolder(st)
-    || (expected && expected !== JSON.stringify([st.owner ?? null, p.round, key, p[key]]))) {
+  const nothing = () => {
     console.error(`agent-duet ${st.id}: nothing to stop for this attempt`);
     process.exitCode = 3;
-    return;
+  };
+  if (!['queued', 'awaiting-codex'].includes(st.phase) || !p?.stopRequests || !p[key]
+    || (expected && expected !== JSON.stringify([st.owner ?? null, p.round, key, p[key]]))) return nothing();
+  if (!lockHolder(st)) {
+    const release = acquireLock(st.id);
+    try {
+      // A retry may have won the lock after our first read. Never stop its group.
+      const current = loadState(st.id);
+      if (current.phase !== st.phase || current.owner !== st.owner || current.pending?.round !== p.round
+        || current.pending[key] !== p[key] || !await stopOrphan(current)) return nothing();
+      delete current.pending.delegate;
+      current.pending.error = STOPPED;
+      current.phase = 'codex-failed';
+      saveState(current);
+      return;
+    } finally { release(); }
   }
   const file = path.join(sessionDir(st.id), 'stop.json');
   const tmp = file + '.' + crypto.randomUUID();
@@ -1286,7 +1342,7 @@ function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false
     DELTA: subject.delta,
     NEXT_ID: nextId(st),
     SUBJECT_BODY: subject.body,
-    REQUEST_RULING: requestRulingLine(st),
+    REQUEST_RULING: requestRulingBlock(st),
   });
 }
 
@@ -1449,7 +1505,7 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
       st.pending.delegate = delegate;
       try { saveState(st); } catch (err) { child.disconnect(); throw err; }
       child.once('message', ({ spawnError }) => { result.spawnError = spawnError; });
-      child.send({ bin, args });
+      child.send({ bin, args, runnerPid: process.pid, graceMs: KILL_GRACE_MS });
     }
     const events = fs.createWriteStream(eventsFile);
     const errors = fs.createWriteStream(errPath);
@@ -1719,10 +1775,17 @@ function normalizeReply(raw) {
 
 // ---------------------------------------------------------------- ledger
 
+const sameRuling = (a, b) => b && a.notes === b.notes && a.status === b.status;
+
 function recordRequestRuling(st, { status, notes }) {
   st.requestRuling = { status, notes: notes.trim(), round: st.round };
   const last = st.rounds.at(-1);
-  if (last) last.request_ruling = st.requestRuling;
+  // Keep the latest ruling for coverage and older readers. Multiple decisions
+  // on one round also need the ones that would otherwise be overwritten.
+  if (last.request_ruling && !sameRuling(last.request_ruling, st.requestRuling)) {
+    (last.previous_request_rulings ??= []).push(last.request_ruling);
+  }
+  last.request_ruling = st.requestRuling;
 }
 
 function recordPosition(issue, entry, choice) {
@@ -2154,6 +2217,13 @@ function restoreContext(st, round, initial, current) {
     + '\n' + current.slice(next);
 }
 
+function resumePrompt(st) {
+  const prompt = fill(template('resume.md'), {});
+  if (!st.requestRuling) return prompt;
+  return prompt + `\nApply the final owner rulings in the following INPUT block.\nBEGIN INPUT ${boundary}\n`
+    + `<request_ruling>\n${requestRulingBlock(st)}\n</request_ruling>\nEND INPUT ${boundary}\n`;
+}
+
 function engineRoundResult(st, res) {
   return engineOf(st) === 'agy' ? {
     readOnlyViolations: res.readOnlyViolations ?? [],
@@ -2187,7 +2257,7 @@ async function runRound(st, round, payload) {
     if (staged.length) snap.stagedDifferences = staged;
   }
   const copies = snap.docs ? largeDocInstructions(snap) : '';
-  let prompt = conversation.promptDelivered ? fill(template('resume.md'), {}) : buildPrompt(st, round, snap, prev, payload, copies);
+  let prompt = conversation.promptDelivered ? resumePrompt(st) : buildPrompt(st, round, snap, prev, payload, copies);
   if (conversation.promptDelivered && snap.tree) {
     prompt += `\nYour verdict covers the submitted Git tree ${snap.tree}. Read its files with git show ${snap.tree}:<path>.\n`;
   }
@@ -2299,6 +2369,9 @@ async function initBuildSubject(st, o, dir) {
   st.brief = path.join(dir, 'spec.md');
   const branch = checkToken(o.branch, 'branch', /^[\w./-]+$/) ?? `agent-duet/${st.id}`;
   const worktree = path.join(dir, 'worktree');
+  if (git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo, allowFail: true }).status === 0) {
+    throw new UsageError(`cannot create the worktree: branch '${branch}' already exists`);
+  }
   const mainDirty = git(['status', '--porcelain'], { cwd: repo }).stdout.trim() !== '';
   // Give the creation reflog entry a session-specific identity: a branch can be
   // deleted and recreated at precisely the same commit, even in this worktree.
@@ -2310,8 +2383,10 @@ async function initBuildSubject(st, o, dir) {
     cwd: repo, env: { GIT_COMMITTER_NAME: branchCreator }, allowFail: true,
   });
   if (added.status !== 0) {
-    st.subject = {};
-    throw new UsageError(`cannot create the worktree: ${(added.stderr || '').trim()}`);
+    // post-checkout can fail after Git created both the branch and worktree.
+    // Keep the subject for the same guarded cleanup as an interrupted start.
+    const detail = added.stderr.trim() || added.stdout.trim() || 'check for a failing post-checkout hook';
+    throw new UsageError(`cannot create the worktree (git exit ${added.status ?? added.signal}): ${detail}`);
   }
   st.subject.worktree = fs.realpathSync(worktree);
   st.cwd = st.subject.worktree;
@@ -2336,6 +2411,12 @@ function movedBuildBranchError(st, detail) {
     + `  git reset --soft ${base}\nThis keeps the index and working files. Rerun the original command.`);
 }
 
+// An unrelated branch can be recreated with the same name and tip.
+function checkBranchCreator({ repo, branch, branchCreator }) {
+  const creators = git(['reflog', 'show', '--format=%gn', `refs/heads/${branch}`], { cwd: repo }).stdout.split('\n');
+  if (!creators.includes(branchCreator)) throw new UsageError(`cannot confirm that this session created build branch ${branch}`);
+}
+
 // A build starts with worktree add -b at base. The runner is the only party
 // expected to move that ref, when it makes the finish commit.
 function checkBuildWorktree(st, { expectedHead = st.subject.base, removing = false, forTurn = false } = {}) {
@@ -2357,11 +2438,9 @@ function checkBuildWorktree(st, { expectedHead = st.subject.base, removing = fal
     throw new UsageError(`the build worktree is locked or ${branch} is also checked out elsewhere`);
   }
   const head = git(['rev-parse', '--verify', ref], { cwd: repo }).stdout.trim();
-  // An unrelated branch can be recreated with the same name and tip. Confirm the
-  // creation record before another turn, removal, or suggesting a reset.
+  // Confirm the creation record before another turn, removal, or suggesting a reset.
   if ((forTurn || removing || head !== expectedHead) && st.subject.branchCreator) {
-    const creators = git(['reflog', 'show', '--format=%gn', ref], { cwd: repo }).stdout.split('\n');
-    if (!creators.includes(st.subject.branchCreator)) throw new UsageError(`cannot confirm that this session created build branch ${branch}`);
+    checkBranchCreator(st.subject);
   }
   if (expectedHead && head !== expectedHead) {
     throw movedBuildBranchError(st, `build branch ${branch} moved: expected ${expectedHead}, found ${head}`);
@@ -2380,12 +2459,19 @@ function removeWorktree(st, force) {
 function discardWorktree(st) {
   const { repo, worktree, branch, base } = st.subject;
   const ref = `refs/heads/${branch}`;
-  checkBuildWorktree(st, { expectedHead: base, removing: true });
+  // An interrupted add may have created only the branch, or nothing at all.
+  const noCheckout = st.phase === 'starting' && !fs.lstatSync(worktree, { throwIfNoEntry: false })
+    && !registeredWorktrees(repo).some(e => e.path === worktree);
+  if (noCheckout) {
+    if (git(['show-ref', '--verify', '--quiet', ref], { cwd: repo, allowFail: true }).status === 1) return;
+    checkBranchCreator(st.subject);
+    if (registeredWorktrees(repo).some(e => e.ref === ref)) throw new UsageError(`${branch} is checked out elsewhere`);
+  } else checkBuildWorktree(st, { expectedHead: base, removing: true });
   // Compare-and-delete before touching the files. A ref lock or an unexpected
   // update leaves the checkout intact. Restore only an absent ref if removal fails.
   git(['update-ref', '--no-deref', '-d', ref, base], { cwd: repo });
   try {
-    removeWorktree(st, true);
+    if (!noCheckout) removeWorktree(st, true);
   } catch (err) {
     if (fs.existsSync(worktree)) {
       const env = st.subject.branchCreator ? { GIT_COMMITTER_NAME: st.subject.branchCreator } : undefined;
@@ -2489,7 +2575,7 @@ async function runBuildTurn(st, round, review) {
     SPEC: fs.readFileSync(st.subject.spec, 'utf8').trim(),
   });
   let prompt = conversation.promptDelivered
-    ? fill(template('resume.md'), {})
+    ? resumePrompt(st)
     : round === 1
       ? initial()
       : fill(template('build-roundN.md'), {
@@ -2497,7 +2583,7 @@ async function runBuildTurn(st, round, review) {
         VERDICT: review.verdict,
         SUMMARY: review.summary || '(no summary)',
         ISSUES: issuesForAuthor(activeIssues),
-        REQUEST_RULING: requestRulingLine(st),
+        REQUEST_RULING: requestRulingBlock(st),
       });
   if (round > 1 && !conversation.threadId) prompt = restoreContext(st, round, initial(), prompt);
   const release = await beginAttempt(st, round, { ...conversation, review });
@@ -2706,6 +2792,7 @@ async function cmdReview(o) {
       return;
     }
     switchCodex(st, o);
+    const previousLimit = st.maxRounds;
     if (o['max-rounds']) st.maxRounds = toInt(o['max-rounds'], 'max-rounds');
     if (review.request_check.owner === true) recordRequestRuling(st, review.request_check);
     const quoteChecks = checkQuotes(st, review, st.rounds.at(-1)?.snapshot, st.round);
@@ -2736,6 +2823,10 @@ async function cmdReview(o) {
     const approvalCheck = st.approval ? currentApprovalCheck(st) : null;
     saveState(st);
     fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
+    if (st.phase === 'escalated' && st.maxRounds > previousLimit) {
+      const pending = st.decision.cause === 'request-check' ? "the owner's request" : st.decision.issues.join(', ');
+      console.log(`Limit raised to ${st.maxRounds}, but no delegate turn started. The owner still needs to decide ${pending}.`);
+    }
     process.stdout.write(`${renderBuildSummary(st, approvalCheck)}\n`);
   } finally {
     release();
@@ -2908,11 +2999,7 @@ async function cmdDiscard(o) {
     await stopOrphan(st);
     guardFinalization(st, true);
     if (st.kind === 'build') {
-      const { repo, worktree, branch } = st.subject;
-      const neverCreated = st.phase === 'starting' && !fs.existsSync(worktree)
-        && !registeredWorktrees(repo).some(e => e.path === worktree)
-        && git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo, allowFail: true }).status === 1;
-      if (!neverCreated) discardWorktree(st);
+      discardWorktree(st);
       delete st.pending;
     }
     st.discard = { at: now(), phase: st.phase, round: st.round, by: discardActor() };
@@ -3164,12 +3251,22 @@ function renderPositions(issue, st) {
   ];
 }
 
-const requestCheckText = (check) => `${check.status} — ${oneLine(check.notes)}`;
-function requestRulingLine(st) {
-  const ruling = st.requestRuling;
-  if (!ruling) return '(none recorded)';
-  const label = Number.isFinite(ruling.round) ? 'Owner decision (final)' : 'Request ruling has no valid round. Ask the owner to confirm';
-  return `${label}: ${ruling.status ? `${ruling.status} — ` : ''}${oneLine(ruling.notes)}`;
+const requestCheckText = (check) => `${check.status} — ${check.owner ? 'see owner decision below' : oneLine(check.notes)}`;
+function requestRulingLines(st) {
+  // The round ledger already holds earlier decisions in 0.18.2 sessions.
+  const history = st.rounds.flatMap(r => [...(r.previous_request_rulings ?? []), r.request_ruling]).filter(Boolean);
+  if (st.requestRuling) history.push(st.requestRuling);
+  return history.filter((r, i) => !sameRuling(r, history[i + 1])).map(r => {
+    const label = Number.isFinite(r.round) ? `Round ${r.round} — Owner decision (final)` : 'Request ruling has no valid round. Ask the owner to confirm';
+    return `${label}: ${r.status ? `${r.status} — ` : ''}${oneLine(r.notes)}`;
+  });
+}
+
+function requestRulingBlock(st) {
+  const lines = requestRulingLines(st);
+  if (!lines.length) return '(none recorded)';
+  if (lines.length > 1) lines.unshift('If rulings conflict, the later ruling applies.');
+  return lines.join('\n').replaceAll('</request_ruling>', '&lt;/request_ruling&gt;');
 }
 
 function codexRequestCheck(st) {
@@ -3194,10 +3291,27 @@ function roundPermissionError(st, remaining = []) {
 
 function ownerDecisionLines(st) {
   const lines = ['', "### Needs the owner's decision"];
-  const ids = st.decision.issues;
+  const { issues: ids, cause, reason } = st.decision;
   for (const id of ids) if (st.issues[id]) lines.push(...renderPositions(st.issues[id], st));
-  if (st.round < st.maxRounds || !ids.length) return lines;
   const build = st.kind === 'build';
+  // review checks the policy before launching a turn. reply runs a turn first.
+  if (build && cause !== 'round-limit') {
+    if (reason.startsWith('deadlock:')) {
+      lines.push("This dispute needs the owner's decision: withdrawn or open, with owner: true.");
+    } else if (reason.startsWith('stall:')) {
+      lines.push('The review has stalled. Resolve issues or relay an owner decision to make a change (open with owner: true).');
+    } else if (cause === 'parked') {
+      lines.push('Ask the owner to decide the parked issues (withdrawn or open with owner: true).');
+    }
+    lines.push('A higher limit alone does not start a round. The stop policy runs before the next build turn.');
+  } else if (st.round >= st.maxRounds) {
+    const ruled = build && openIssues(st).some(i => i.ownerRuling?.round === st.round && i.ownerRuling.status === 'open');
+    if (ruled) lines.push("With permission for another round, resubmit the owner's open decisions with owner: true and the authorized --max-rounds.");
+    else lines.push('', 'The owner may allow more rounds without deciding individual issues.',
+      `In that case send an ordinary ${build ? 'review' : 'reply'} with --max-rounds <N>, where N is the total limit authorized by the owner.`,
+      build ? 'Send revise with issues still open for the delegate.' : 'The reviewer gets a turn before the stop policy runs again.');
+  }
+  if (st.round < st.maxRounds || !ids.length) return lines;
   const outside = openIssues(st).filter((i) => !ids.includes(i.id));
   const all = [...ids, ...outside.map((i) => i.id)];
   const command = (more) => {
@@ -3225,11 +3339,9 @@ function ownerDecisionLines(st) {
   };
   return [
     ...lines,
-    '', 'The owner may allow more rounds without deciding individual issues.',
-    `In that case send an ordinary ${build ? 'review' : 'reply'} with --max-rounds <N>, where N is the total limit authorized by the owner.`,
     `Use ${build ? 'owner: true' : 'owner-decided'} only for actual owner decisions.`,
     '', `If the owner chooses to settle the issues, get the owner's decision on every listed issue (${all.join(', ')}) before sending one command.`,
-    ...(outside.length ? [`The pane asks about ${ids.join(', ')} only. For a final decision, ask separately about ${outside.map((i) => i.id).join(', ')}. Otherwise get permission for another round and answer unparked issues outside the card as usual.`] : []),
+    ...(outside.length ? [`The pane asks about ${ids.join(', ')} only. For a final decision, ask separately about ${outside.map((i) => i.id).join(', ')}. To request another round, get permission and include your ordinary answers outside the card.`] : []),
     build
       ? `If the owner sides with ${engineName(st)} on all issues, withdraw them with owner: true. Record these final decisions without another round:`
       : 'If the owner sides with Claude on all issues, record the final owner-decided answers without another round:',
@@ -3266,9 +3378,11 @@ function requestQuestionLines(st, report = false) {
   if (deciding.require && deciding.accept) lines.push(`  Require: ${deciding.require}`, `  Accept: ${deciding.accept}`);
   if (!report && st.round >= st.maxRounds) {
     lines.push(`At the round limit, record acceptance without another round. Requiring changes needs the owner's explicit permission for one more round (--max-rounds ${st.round + 1}).`);
-    if (!build) lines.push('For acceptance alone, send request_ruling with "responses": []. Open issues stay open and the stop policy runs again.');
+    if (build) lines.push('A higher limit alone does not start a round. To require changes, send revise with an open Request: issue and owner: true.');
+    else lines.push('For acceptance alone, send request_ruling with "responses": []. Open issues stay open and the stop policy runs again.',
+      'With permission for more rounds, an ordinary reply with a higher --max-rounds starts a review before the stop policy runs again.');
   }
-  if (st.requestRuling) lines.push(requestRulingLine(st));
+  lines.push(...requestRulingLines(st));
   return lines;
 }
 
@@ -3282,7 +3396,7 @@ function requestCheckLines(st) {
       L.push(`Owner's request (Claude${earlier}): ${requestCheckText(normalizeBuildReviewCheck(reviewed.request_check))}`);
     }
   }
-  if (st.requestRuling) L.push(requestRulingLine(st));
+  L.push(...requestRulingLines(st));
   return L;
 }
 
@@ -3378,7 +3492,7 @@ function renderReport(st) {
     ...(st.decision?.cause === 'request-check' ? requestQuestionLines(st, true) : [
       `${engineName(st)}: ${requestCheckText(codexRequestCheck(st))}`,
       ...(st.kind === 'build' ? [`Claude: ${requestCheckText(normalizeBuildReviewCheck(st.rounds.findLast((r) => r.verdict)?.request_check))}`] : []),
-      ...(st.requestRuling ? [requestRulingLine(st)] : []),
+      ...requestRulingLines(st),
     ]),
     '',
     '## Verification',
@@ -3575,20 +3689,31 @@ function cmdDoctor(o) {
   add('node', { version: process.versions.node }, oldNode ? 'warn' : 'ok', oldNode ? 'node' : null);
   const gitVersion = versionOf('git');
   add('git', { version: gitVersion }, gitVersion ? 'ok' : 'fail', gitVersion ? null : 'git');
+  const readable = !!identity(process.pid);
+  add('ps', { readable }, readable ? 'ok' : 'fail', readable ? null : 'ps');
 
-  const codex = executable(CODEX_BIN);
-  const version = versionOf(codex);
-  const { models, permissions, defaults: { model, effort } } = codexCatalog();
-  const available = models?.map(m => m.slug).filter(name => MODEL_RE.test(name)) ?? [];
-  const listed = model && available.length ? available.includes(model) : null;
-  const problem = listed === false ? 'model' : !codex ? 'codex' : !version ? 'version' : !available.length ? 'cache' : null;
-  add('codex', { bin: codex ?? CODEX_BIN, found: !!codex, version, model, effort, listed, permissions, cached: !!available.length },
-    problem ? 'warn' : 'ok', problem, problem === 'model' ? { models: available } : {});
-  const agy = executable(AGY_BIN);
-  add('agy', { bin: agy ?? AGY_BIN, found: !!agy, model: agyDefaults().model });
   const configured = duetEnv('ENGINE');
   const engine = configured || 'codex';
-  const source = !configured ? 'default' : process.env.AGENT_DUET_ENGINE ? 'AGENT_DUET_ENGINE' : 'CODEX_DUET_ENGINE';
+  const source = configured ? envSource('ENGINE') : 'default';
+  const settings = (id, catalog) => {
+    const { selected, choice, listed, problem } = localChoice(id, id === engine ? engineOverrides() : {}, catalog);
+    const file = id === 'codex' ? 'config.toml' : 'settings.json';
+    const origin = key => choice[key] ? envSource(key.toUpperCase()) : selected[key] ? file : 'default';
+    return { values: { ...selected, modelSource: origin('model'), effortSource: origin('effort') }, listed, problem };
+  };
+  const codex = executable(CODEX_BIN);
+  const version = versionOf(codex);
+  const catalog = codexCatalog();
+  const { values, listed, problem } = settings('codex', catalog);
+  const cached = !!catalog.models?.length;
+  const key = problem?.key ?? (!codex ? 'codex' : listed === false ? 'uncachedModel' : !version ? 'version' : !cached ? 'cache' : null);
+  const hints = key === 'uncachedModel' ? { models: listedModels(catalog.models) } : problem?.values;
+  add('codex', { bin: codex ?? CODEX_BIN, found: !!codex, version, ...values, listed, permissions: catalog.permissions, cached },
+    engine === 'codex' && (!codex || problem) ? 'fail' : key ? 'warn' : 'ok', key, hints);
+  const agy = executable(AGY_BIN);
+  const alternate = settings('agy');
+  add('agy', { bin: agy ?? AGY_BIN, found: !!agy, ...alternate.values, checked: false },
+    alternate.problem ? 'fail' : 'ok', alternate.problem?.key);
   const found = engine === 'codex' ? codex : engine === 'agy' ? agy : null;
   add('engine', { engine, source }, found ? 'ok' : 'fail', found ? null : 'engine', { other: alternative(engine) });
 
@@ -3605,13 +3730,23 @@ function cmdDoctor(o) {
   let branch = null;
   let changed = null;
   let base = null;
+  let indexOnly = false;
   if (gitVersion && git(['rev-parse', '--is-inside-work-tree'], { allowFail: true }).stdout.trim() === 'true') {
     branch = git(['symbolic-ref', '--short', '-q', 'HEAD'], { allowFail: true }).stdout.trim() || 'HEAD';
     const files = git(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'], { allowFail: true });
-    if (files.status === 0) changed = files.stdout.split('\0').length - 1;
+    if (files.status === 0) {
+      const entries = files.stdout.split('\0').filter(Boolean);
+      changed = entries.length;
+      // git status still reports a staged edit reverted on disk.
+      // Compare HEAD directly, without writing a snapshot or refreshing the index.
+      if (changed && !entries.some(line => line.startsWith('?? ')) && hasHead(cwd)) {
+        indexOnly = git(['diff', '--quiet', '--no-ext-diff', 'HEAD', '--'], { cwd, allowFail: true }).status === 0;
+      }
+    }
     if (changed === 0) base = reviewBase(cwd);
   }
-  add('directory', { branch, changed }, changed ? 'ok' : 'warn', changed ? null : branch && changed === null ? 'status' : 'review', { base });
+  const directoryHint = indexOnly ? 'indexOnly' : changed ? null : branch && changed === null ? 'status' : 'review';
+  add('directory', { branch, changed, indexOnly }, directoryHint ? 'warn' : 'ok', directoryHint, { base });
   const raw = process.env.BASH_MAX_TIMEOUT_MS;
   const ms = raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
   const short = !ms || ms < 7200000;
@@ -3627,11 +3762,15 @@ function cmdDoctor(o) {
 }
 
 function doctorLine({ id, status, values: v, next }) {
+  const selection = `model ${v.model ?? 'default'}, effort ${v.effort ?? 'default'} (model from ${v.modelSource}, effort from ${v.effortSource})`;
+  const cache = !v.cached ? 'cache unavailable, cannot verify model' : v.listed === null ? 'cache present'
+    : v.listed ? 'model in the cache' : 'model not in the cache';
   const value = {
     node: `Node ${v.version}`,
     git: `Git ${v.version ?? 'unavailable'}`,
-    codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : 'missing'}), model ${v.model ?? 'default'}, effort ${v.effort ?? 'default'}, cache: ${!v.cached ? 'unavailable, cannot verify model' : v.listed === null ? 'present' : v.listed ? 'listed' : 'not listed'}${v.permissions ? ', ' + v.permissions + ' (use --sandbox inherit)' : ''}`,
-    agy: `agy ${v.bin} (${v.found ? 'found' : 'not installed'}), model ${v.model ?? 'default'}`,
+    ps: `ps: process identity ${v.readable ? 'readable' : 'unavailable'}`,
+    codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : 'missing'}), ${selection}, ${cache}${v.permissions ? ', ' + v.permissions + ' (use --sandbox inherit)' : ''}`,
+    agy: `agy ${v.bin} (${v.found ? 'found' : 'not installed'}), ${selection}, model not checked`,
     engine: `Engine ${v.engine} (${v.source})`,
     state: `State ${v.path} (${v.access})`,
     directory: v.branch ? `Git ${v.branch}, changed files: ${v.changed ?? '?'}` : 'No Git work tree',
@@ -3641,12 +3780,16 @@ function doctorLine({ id, status, values: v, next }) {
   const args = next?.values ?? {};
   const hint = {
     node: 'Use Node 22 or later.', git: 'Install Git for reviews and builds.',
+    ps: 'Make ps available in PATH and allow it to read the process group, start time and command.',
     codex: 'Install Codex or set AGENT_DUET_CODEX_BIN.', version: 'Check codex --version.',
     cache: 'Refresh the Codex model cache.',
-    model: `A turn would fail immediately. Use --model ${args.models?.join(' or --model ')}.`,
+    uncachedModel: 'The runner cannot verify this model. Check it with your provider.',
+    model: `Choose a valid model${args.models?.length ? ' with --model ' + args.models.join(' or --model ') : ''}.`,
+    effort: `Unsupported effort. Choose a valid level${args.efforts?.length ? ' with --effort ' + args.efforts.join(' or --effort ') : ''}.`,
     engine: `Install the selected engine or set AGENT_DUET_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
     state: 'Set AGENT_DUET_HOME to a writable directory.', visible: 'Git can see this directory. Move AGENT_DUET_HOME outside the project.',
     review: reviewHint(args.base), status: 'Check git status.',
+    indexOnly: 'The staged version differs but the working files match HEAD. Use git restore --worktree -- <path>, or commit and review with --base.',
     timeout: 'Claude Code stops background calls at its cap. See docs/configuration.md “Allow 12-hour background commands”.',
     language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
   }[next?.key];
@@ -3687,7 +3830,7 @@ async function cmdStart(o) {
   // Every option is checked before the session's directory exists: a refusal leaves nothing behind.
   const maxRounds = o.kind === 'audit' ? 1 : o['max-rounds'] ? toInt(o['max-rounds'], 'max-rounds') : 10;
   const timeoutMin = toCount(o['timeout-min'] ?? duetEnv('TIMEOUT_MIN') ?? 0, 'timeout-min');
-  const choice = codexChoice(o, { model: duetEnv('MODEL'), effort: duetEnv('EFFORT') }, engine);
+  const choice = codexChoice(o, engineOverrides(), engine);
   const here = fs.realpathSync(process.cwd());
   if (containsPath(realPath(STATE_HOME), here)) {
     for (const prior of allSessions({ readOnly: true })) {
@@ -3734,7 +3877,12 @@ async function cmdStart(o) {
   } catch (err) {
     // Drop the session only if no Codex round ever ran; a failed round stays for `retry`.
     if (st.round === 0 && st.phase !== 'codex-failed') {
-      if (st.kind === 'build' && st.subject.worktree) discardWorktree(st);
+      if (st.kind === 'build' && st.subject.worktree) {
+        try { discardWorktree(st); }
+        catch (cleanup) {
+          throw new UsageError(`${err.message}\nCleanup failed: ${cleanup.message}\nResolve this, then run: node "${SELF}" discard --session ${id}`);
+        }
+      }
       fs.rmSync(dir, { recursive: true, force: true });
     }
     throw err;
@@ -3824,6 +3972,7 @@ function cmdStatus(o) {
     const receipt = lastCodexRound(st)?.verification;
     if (receipt && st.kind !== 'audit') console.log(`Verification: ${verificationSummary(receipt)}`);
     console.log(modelLine(st));
+    for (const line of requestRulingLines(st)) console.log(line);
     if (st.phase === 'discarded') console.log(`Report: ${path.join(sessionDir(st.id), 'report.md')}`);
     return;
   }

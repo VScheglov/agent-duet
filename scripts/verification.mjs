@@ -61,6 +61,40 @@ function wrappedScript(command) {
 
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 
+// A known setting can precede a check without itself failing. Keep nounset
+// distinct: even the check's own argument expansion may stop the shell.
+function shellSetting(words) {
+  let i = 0;
+  while (ASSIGNMENT.test(words[i])) i++;
+  let name = literalWord(words[i++]);
+  while (name === 'builtin' || name === 'command') {
+    if (literalWord(words[i]) === '--') i++;
+    name = literalWord(words[i++]);
+  }
+  if (name === 'trap' || name === 'emulate') return 'unknown';
+  if (!['set', 'setopt', 'unsetopt'].includes(name)) return null;
+  let errexit = false;
+  let nounset = false;
+  while (i < words.length) {
+    let option = literalWord(words[i++]);
+    if (name !== 'unsetopt') {
+      if (/^\+[eux]+$/.test(option)) continue;
+      if (/^-(?:[eux]+o?|o)$/.test(option)) {
+        errexit ||= option.includes('e');
+        nounset ||= option.includes('u');
+        if (!option.endsWith('o')) continue;
+        option = literalWord(words[i++]); // -o errexit or a cluster such as -euo pipefail
+      } else if (name === 'set') return 'unknown';
+    }
+    if (/^(?:pipe_?fail|x_?trace)$/i.test(option)) continue;
+    if (name === 'unsetopt') return 'unknown';
+    if (/^err_?exit$/i.test(option)) errexit = true;
+    else if (/^no_?unset$/i.test(option)) nounset = true;
+    else return 'unknown';
+  }
+  return nounset ? 'nounset' : errexit ? 'errexit' : 'safe';
+}
+
 // A remaining inline shell, eval or shell control flow can supply an exit which hides the check.
 // A shell running a named script is an ordinary check, like a Python or Node script.
 function hidesExit(words, inlineInput) {
@@ -115,6 +149,7 @@ function commandParts(command) {
   let wordStart = 0;
   let simple = true;
   let inlineInput = false;
+  let expansion = false;
   let unsupported = false;
   let heredocs = []; // here-documents opened on the current line; their bodies follow its newline
   const endWord = (end) => {
@@ -124,15 +159,17 @@ function commandParts(command) {
     endWord(end);
     if (!words.length) return false;
     if (hidesExit(words, inlineInput)) unsupported = true;
-    segments.push({ command: words.join(' ') + body, simple });
+    segments.push({ command: words.join(' ') + body, simple, expansion, setting: shellSetting(words) });
     words = [];
     simple = true;
     inlineInput = false;
+    expansion = false;
     return true;
   };
   for (let i = 0; i < command.length; i += 1) {
     const c = command[i];
     if (c === '\\' && quote !== "'") { i += 1; continue; }
+    if (quote !== "'" && c === '$') expansion = true;
     if (quote !== "'" && c === '`') return opaque();
     if (quote !== "'" && command.startsWith('$(', i)) {
       // A leading assignment may use a simple substitution, e.g. ESBUILD="$(npm root -g)/esbuild".
@@ -221,7 +258,13 @@ function segmentExitKnown(event, index) {
   if (index !== segments.length - 1) return false;
   // The last command in a sequence supplies its exit. With an AND before it,
   // only success proves it actually ran; failure may have stopped the chain.
-  return exit_code === 0 || operators.every((op) => op === ';' || op === '\n');
+  if (exit_code === 0) return true;
+  if (operators.includes('&&')) return false;
+  const settings = segments.slice(0, index).map(part => part.setting);
+  if (settings.includes('unknown')) return false;
+  if (settings.includes('nounset') && segments.some(part => part.expansion)) return false;
+  // With errexit or nounset, an intervening command could have ended the sequence.
+  return settings.every(Boolean) || !(settings.includes('errexit') || settings.includes('nounset'));
 }
 
 function wholeExitKnown({ segments, operators, unsupported, exit_code }) {

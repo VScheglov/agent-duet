@@ -6,6 +6,10 @@
 
 After a crash, use `status`. For an interrupted start without a round, use `discard`. Otherwise `retry` checks the previous delegate’s process group, start time and command and stops a matching group before resuming. Answers already recorded with the round need no resubmission.
 
+If the runner dies, the group leader stops remaining processes when the delegate exits. To stop the group sooner, use `stop --session <id>`. This keeps the saved round, branch and worktree. If the leader has gone but the group is still present, the runner lists the processes and refuses to signal them. Wait for them to exit before trying `retry`, `finish`, `discard` or a new start in that worktree.
+
+If `git worktree add` fails, check the exit code and `post-checkout` hook. The runner removes its own worktree and branch when it can verify them. If cleanup fails, fix the reported problem and use the printed `discard --session <id>` command before repeating `start`.
+
 ### agy (tested with 1.5.10)
 
 - **No output while starting.** agy waits for all configured MCP servers to connect before working. Check VPN and network access, and run `agy mcp list` with the same agy configuration: one unreachable server can hold up the turn. The queue and the background timeout still apply.

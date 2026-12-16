@@ -180,6 +180,150 @@ export async function recoveryTests(test) {
     return git;
   }
 
+  const build = ['start', '--kind', 'build', '--subject', 'spec'];
+  const implemented = { reply: { summary: 'Added a file', responses: [], checks: [], gaps: [], questions: [],
+    request_check: { status: 'matches', notes: 'Implemented', require: '', accept: '' } }, write: { 'result.txt': 'fresh' } };
+
+  await scenario('post-checkout failure removes only the new branch and registration', ({ cwd, run, script, states }) => {
+    const git = prepareBuild(cwd);
+    const hook = path.join(cwd, '.git', 'hooks', 'post-checkout');
+    const start = () => run(...build, '--branch', 'feature-x');
+    const list = () => git('worktree', 'list', '--porcelain').stdout;
+    const before = list();
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const failed = start();
+    assert.equal(failed.status, 2, failed.stderr);
+    assert.equal(list(), before);
+    assert.equal(git('show-ref', '--verify', '--quiet', 'refs/heads/feature-x').status, 1);
+    assert.deepEqual(states(), []);
+    assert.match(failed.stderr, /worktree.*exit 1.*post-checkout/);
+    fs.unlinkSync(hook);
+    write(script, [implemented]);
+    const next = start();
+    assert.equal(next.status, 0, next.stderr);
+    const [{ id }] = states();
+    const taken = list();
+    const reflog = git('reflog', 'show', 'feature-x').stdout;
+    assert.equal(start().status, 2);
+    assert.equal(list(), taken);
+    assert.equal(git('reflog', 'show', 'feature-x').stdout, reflog);
+    assert.equal(states().length, 1);
+    assert.equal(run('discard', '--session', id).status, 0);
+    assert.equal(list(), before);
+  });
+
+  await scenario('post-checkout failure keeps a locked worktree for discard', ({ cwd, run, states }) => {
+    const git = prepareBuild(cwd);
+    const hook = path.join(cwd, '.git', 'hooks', 'post-checkout');
+    fs.writeFileSync(hook, '#!/bin/sh\ngit worktree lock .\nexit 1\n', { mode: 0o755 });
+    const failed = run(...build);
+    assert.equal(failed.status, 2, failed.stderr);
+    const [st] = states();
+    assert.ok(st && fs.existsSync(st.subject.worktree), failed.stderr);
+    assert.match(failed.stderr, /exit 1.*post-checkout/);
+    assert.ok(failed.stderr.includes('discard --session ' + st.id), failed.stderr);
+    assert.equal(git('worktree', 'unlock', st.subject.worktree).status, 0);
+    const discard = run('discard', '--session', st.id);
+    assert.equal(discard.status, 0, discard.stderr);
+    assert.equal(git('show-ref', '--verify', '--quiet', 'refs/heads/' + st.subject.branch).status, 1);
+    assert.ok(!fs.existsSync(st.subject.worktree));
+  });
+
+  const gone = pid => {
+    try { process.kill(pid, 0); return false; }
+    catch (err) { return err.code === 'ESRCH'; }
+  };
+
+  for (const mode of ['live runner', 'orphaned leader', 'orphaned delegate exits', 'missing leader']) {
+    await scenario(`build writer: ${mode}`, async ({ dir, cwd, env, script, start, run, calls, states, ledger }) => {
+      if (process.env.AGENT_DUET_TEST_PORTABLE !== '1') delete env.AGENT_DUET_TEST_PORTABLE;
+      env.AGENT_DUET_KILL_GRACE_MS = '500';
+      prepareBuild(cwd);
+      write(script, [{ hang: true, started: true, probePid: true, descendant: 'writer' }, implemented]);
+      const child = start(build);
+      await wait(() => fs.existsSync(calls + '.ready') && states()[0]?.pending?.threadId);
+      const [before] = states();
+      const { id, pending, subject } = before;
+      const group = pending.delegate.pgid;
+      const delegate = read(calls).calls[0].pid;
+      const writer = Number(fs.readFileSync(calls + '.pids', 'utf8'));
+      const result = path.join(subject.worktree, 'result.txt');
+      const contents = () => fs.readFileSync(result, 'utf8');
+      fs.writeFileSync(result, 'initial');
+      const command = (name, ...args) => run(name, '--session', id, ...args);
+      try {
+        if (mode !== 'live runner') {
+          child.kill('SIGKILL');
+          await once(child, 'exit');
+        }
+        if (mode === 'missing leader') {
+          process.kill(group, 'SIGKILL');
+          process.kill(delegate, 'SIGTERM');
+          await wait(() => gone(group) && gone(delegate));
+          for (const args of [['stop'], ['retry'], ['finish', '--unreviewed'], ['discard']]) {
+            const refused = command(...args);
+            assert.equal(refused.status, 2, refused.stderr);
+            assert.ok(refused.stderr.includes(`process group ${group}`), refused.stderr);
+            assert.match(refused.stderr, /leader is gone/);
+            assert.doesNotMatch(refused.stderr, /--api-key|duet-test-marker/);
+            assert.doesNotMatch(fs.readFileSync(ledger(id), 'utf8'), /--api-key|duet-test-marker/);
+            assert.match(refused.stderr, new RegExp(`^  ${writer} node(?:js)?$`, 'm'));
+            assert.match(refused.stderr, /retry.*exit/i);
+            assert.deepEqual(states()[0], before);
+          }
+          const nested = spawnSync(process.execPath, [runner, ...plan], { cwd: subject.worktree, env, encoding: 'utf8' });
+          assert.equal(nested.status, 2, nested.stderr);
+          assert.match(nested.stderr, /process group/);
+          assert.doesNotMatch(nested.stderr, /--api-key|duet-test-marker/);
+          // A ps without comm can still identify group members by PID.
+          fs.writeFileSync(path.join(dir, 'ps'), `#!/bin/sh
+[ "$*" = "-axww -o pid= -o pgid=" ] || exit 1
+echo "${writer} ${group}"
+`, { mode: 0o755 });
+          const pidOnly = spawnSync(process.execPath, [runner, 'retry', '--session', id], {
+            cwd, env: { ...env, PATH: dir + path.delimiter + env.PATH }, encoding: 'utf8',
+          });
+          assert.equal(pidOnly.status, 2, pidOnly.stderr);
+          assert.match(pidOnly.stderr, new RegExp(`^  ${writer}$`, 'm'));
+          assert.deepEqual(states()[0], before);
+          assert.equal(read(calls).calls.length, 1);
+          assert.ok(!fs.existsSync(calls + '.term'));
+          fs.writeFileSync(calls + '.release', '');
+        } else if (mode === 'orphaned delegate exits') {
+          process.kill(delegate, 'SIGTERM');
+          await wait(() => fs.existsSync(calls + '.term') || gone(group));
+          assert.ok(fs.existsSync(calls + '.term'), 'leader must signal the writer itself');
+          assert.ok(!gone(group), 'leader stays verifiable during grace');
+        } else {
+          env.AGENT_DUET_STOP_ATTEMPT = 'stale';
+          assert.equal(command('stop').status, 3);
+          env.AGENT_DUET_STOP_ATTEMPT = JSON.stringify([before.owner ?? null, 1, 'startedAt', pending.startedAt]);
+          const stop = command('stop');
+          assert.equal(stop.status, 0, stop.stderr);
+          assert.match(stop.stdout, mode === 'live runner' ? /stopped round 1/ : new RegExp(`process group ${group}`));
+          delete env.AGENT_DUET_STOP_ATTEMPT;
+          assert.match(states()[0].pending.error, /stopped on request/);
+          assert.equal(states()[0].pending.round, 1);
+          assert.equal(states()[0].pending.threadId, pending.threadId);
+          assert.ok(fs.existsSync(calls + '.term'));
+        }
+        await wait(() => gone(-group) && gone(writer));
+        assert.equal(contents(), mode === 'missing leader' ? 'old writer' : 'initial');
+        assert.equal(states()[0].phase, mode === 'missing leader' || mode === 'orphaned delegate exits' ? 'awaiting-codex' : 'codex-failed');
+        assert.equal(read(calls).calls.length, 1);
+        const retry = command('retry');
+        assert.equal(retry.status, 0, retry.stderr);
+        assert.equal(contents(), 'fresh');
+        assert.equal(states()[0].phase, 'awaiting-review');
+      } finally {
+        fs.writeFileSync(calls + '.release', '');
+        if (!gone(delegate) && child.signalCode === 'SIGKILL') process.kill(delegate, 'SIGTERM');
+        await wait(() => gone(-group));
+        command('discard');
+      }
+    });
+  }
+
   for (const command of ['retry', 'start']) {
     await scenario(`native SIGKILL: ${command} reconciles a build worktree before another writer`, async ({ cwd, env, script, start, run, calls, states }) => {
       delete env.AGENT_DUET_TEST_PORTABLE;
@@ -334,6 +478,35 @@ export async function recoveryTests(test) {
     assert.notEqual(token, '0'.repeat(32));
     assert.ok(prompt.includes(`<subject_file path="a&quot;b.md">\n${forged}\n${fakeEnds}\n</subject_file>\nEND DATA ${token}`));
     assert.ok(prompt.includes(`BEGIN INPUT ${token}\n<owner_brief>`));
+  });
+
+  await scenario('a custom provider model outside the Codex cache works on start, reply and retry', ({ dir, cwd, run, calls, script, states }) => {
+    prepareBuild(cwd);
+    const model = 'my-azure-deployment';
+    fs.writeFileSync(path.join(dir, 'config.toml'), `model = "${model}"\nmodel_provider = "azure"\n`);
+    write(path.join(dir, 'models_cache.json'), { models: [{ slug: 'm-good', supported_reasoning_levels: ['high'] }] });
+    const code = ['start', '--kind', 'code'];
+    const effort = ['--effort', 'high'];
+    write(script, [approve, { fail: 'retry me' }, approve, approve]);
+    const first = run(...code);
+    assert.equal(first.status, 0, first.stderr);
+    const [{ id, rounds }] = states();
+    assert.equal(rounds[0].codexModel.model, model);
+    const answers = path.join(dir, 'answers.json');
+    write(answers, { changes: 'Check again.', responses: [] });
+    const reply = run('reply', '--session', id, '--responses', answers, ...effort);
+    assert.equal(reply.status, 1, reply.stderr);
+    assert.match(reply.stderr, /retry me/);
+    const retry = run('retry', '--session', id, ...effort);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(states()[0].rounds[1].codexModel, { model, effort: 'high', fromConfig: ['model'] });
+    const next = run(...code, ...effort);
+    assert.equal(next.status, 0, next.stderr);
+    assert.equal(run(...code, '--model', model).status, 2);
+    const turns = read(calls).calls;
+    assert.equal(turns.length, 4);
+    assert.ok(turns.every(c => !c.args.includes('-m')));
+    assert.ok(turns.slice(1).every(c => c.args.includes('model_reasoning_effort="high"')));
   });
 
   await scenario('Codex catalog, TOML arrays, literal defaults and permission overrides', ({ dir, run, calls, script }) => {

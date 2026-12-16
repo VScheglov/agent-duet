@@ -1,5 +1,6 @@
 // Focused receipt regressions; also run by tests/run.mjs.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -83,7 +84,63 @@ export async function matchingTests(test, dir) {
       assert.equal(verificationLines(receipt).filter((line) => line.startsWith('- ')).length, 2);
     });
   }
+  await test('verification matching: an early shell exit is not a failed final check', async () => {
+    const cases = ['set -e', 'set -eu', 'set -u', 'set -o errexit', 'set -euo pipefail', 'setopt errexit',
+      'builtin set -e', 'emulate -L sh -o errexit', 'trap "exit 3" ZERR'];
+    for (const shell of ['sh', 'zsh']) {
+      const settings = shell === 'sh' ? cases.slice(0, 4) : cases;
+      const failures = settings.map(setting => [
+        setting + '\n' + (setting === 'set -u' ? 'echo "$DUET_UNSET"' : 'false'), 'printf ran', 'unconfirmed',
+      ]);
+      failures.push(['set -u', 'printf ran "$DUET_UNSET"', 'unconfirmed'], ['set -e', 'test -f missing', 'confirmed']);
+      if (shell === 'zsh') failures.push(['set -euo pipefail', 'test -f missing', 'confirmed'],
+        ['setopt errexit nounset', 'test -f missing', 'confirmed']);
+      for (const [prefix, last, expected] of failures) {
+        const command = prefix + '\n' + last;
+        const r = spawnSync(shell, [...(shell === 'zsh' ? ['-f'] : []), '-c', command],
+          { cwd: dir, encoding: 'utf8', env: { ...process.env, DUET_UNSET: undefined } });
+        if (shell === 'zsh' && r.error?.code === 'ENOENT') break;
+        assert.ok(r.status > 0 && !r.stdout.includes('ran'), `${shell} ${command}: ${r.stderr}`);
+        fs.writeFileSync(file, JSON.stringify({ type: 'item.completed', item: {
+          type: 'command_execution', command, exit_code: r.status, status: 'failed',
+        } }));
+        for (const claim of [last, command]) {
+          const receipt = await confirmVerification({ checks: [{ command: claim, outcome: 'failed', note: '' }] }, file);
+          assert.equal(receipt.checks[0].confirmation, claim === last ? expected : 'confirmed', command);
+        }
+      }
+    }
+  });
   for (const { name, claim, events, want, selected, outcome = 'passed' } of [
+    ...['set -e', 'set -eu', 'set -euo pipefail', 'set -uxe', 'set -o errexit -o nounset',
+      'set -x; set -e; set -o pipefail', 'setopt errexit', 'setopt ERR_EXIT NO_UNSET pipe_fail xtrace',
+      'builtin set -e', 'command -- set -u', 'set -e; builtin setopt xtrace'].map(setting => ({
+      name: `known settings alone before a failing check: ${setting}`, claim: 'npm test', outcome: 'failed',
+      events: [[`${setting}${setting === 'set -euo pipefail' ? '\n' : '; '}npm test`, 1]], want: 'confirmed',
+    })),
+    ...['set -e; cd app', 'set -e; set -o unknown', 'set -q', 'setopt unknown', 'trap "exit 3" ZERR',
+      'emulate -L sh -o errexit', 'unsetopt unset'].map(prefix => ({
+      name: `a failure after ${prefix} need not belong to the check`, claim: 'npm test', outcome: 'failed',
+      events: [[`${prefix}; npm test`, 1]], want: 'unconfirmed',
+    })),
+    ...['set -u', 'set -euo pipefail', 'set -o nounset; set -e', 'setopt NO_UNSET'].map(setting => ({
+      name: `expansion after ${setting} can fail before the check runs`, claim: 'npm test "$DUET_UNSET"', outcome: 'failed',
+      events: [[`${setting}; npm test "$DUET_UNSET"`, 1]], want: 'unconfirmed',
+    })),
+    { name: 'a single-quoted dollar after nounset is literal', claim: "npm test '$DUET_UNSET'", outcome: 'failed',
+      events: [["set -u; npm test '$DUET_UNSET'", 1]], want: 'confirmed' },
+    ...['set -u', 'set -xe', 'set -o nounset', 'set -o pipefail -e', 'set -unknown', 'set --errexit',
+      'command set -eu', 'builtin setopt ERR_EXIT', 'unsetopt unset', 'command -- unsetopt NO_ERR_EXIT',
+      'command builtin trap "exit 3" ZERR', 'emulate -L sh', "FOO=a 'set' '-e'"].map(setting => ({
+      name: `a failure after ${setting} may precede the check`, claim: 'npm test', outcome: 'failed',
+      events: [[`${setting}; check; npm test`, 1]], want: 'unconfirmed',
+    })),
+    ...['set -x', 'set +e', 'set -o pipefail', 'builtin set -x', 'printf "set -e"'].map(setting => ({
+      name: `a failure after ${setting} confirms the check failed`, claim: 'npm test', outcome: 'failed',
+      events: [[`${setting}; check; npm test`, 1]], want: 'confirmed',
+    })),
+    { name: 'a successful last segment after set -e is confirmed', claim: 'npm test',
+      events: [['set -e; check; npm test', 0]], want: 'confirmed' },
     { name: 'ls inside tools cannot replace a failing exact event', claim: 'pytest tests/test_tools.py',
       events: [['pytest tests/test_tools.py', 1], ['ls', 0]], want: 'contradicted', selected: 'pytest tests/test_tools.py' },
     { name: 'a bare executable cannot confirm a longer command', claim: 'node tests/check.mjs', events: [['node', 0]], want: 'unconfirmed' },

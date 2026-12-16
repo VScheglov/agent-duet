@@ -87,7 +87,9 @@ Every command and option is in [Usage](#usage).
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.
 
-`node scripts/duet.mjs doctor [--json]` checks Node, Git, Codex and its model cache, agy settings, the default engine, state directory, Git branch and changes, background timeout and delegate language without calling a model. Exit codes: 0 for success or warnings, 1 for a failed check, 2 for invalid usage.
+`node scripts/duet.mjs doctor [--json]` runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, background timeout and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage.
+
+`doctor` shows the model and effort and their sources. The default engine uses `AGENT_DUET_*` before `CODEX_DUET_*`, then its own settings. With a populated Codex cache, an unknown model selected through the environment or an incompatible effort fails the check when Codex is the default. Codex problems give warnings when agy is the default. If a model from `config.toml` is missing from the cache, `doctor` warns that it cannot verify the model. You can still start a turn with your provider. Explicit selections through `--model` or the environment must be in the cache when it is populated. `doctor` never runs agy to validate its model. If only the index differs from HEAD, the working files have nothing to review and `doctor` explains how to review the staged version.
 
 **Who runs what.** You talk to Claude, and Claude drives each session through the runner's subcommands: `start`, `reply`, `review`, `retry`, `verify`, `finish`, `discard` and `status`. Where this guide mentions one of them, Claude runs it for you: just ask, for example “retry the interrupted turn” or “finish the build”.
 
@@ -130,6 +132,8 @@ Rules are checked from top to bottom; the first match wins:
 3. The delegate rejected disputes on the same issue twice → **escalate** (deadlock).
 4. The number of open issues did not decrease for two consecutive rounds → **escalate** (stall).
 5. Otherwise → **continue**.
+
+In a plan, code or file review, you can authorize more rounds without deciding individual issues. With a higher `--max-rounds`, `reply` runs the reviewer before checking the policy again. In a build, `review` checks first. A higher limit alone helps only if the limit itself stopped the build. A deadlock needs your decision on the dispute. Claude sends `withdrawn` to keep the result or `open` to require changes, both with `owner: true`. A stall needs progress or a decision on what to change. Parked issues and a disagreement about the request still need your decision.
 
 The thresholds are the `MAX_DISPUTES` and `STALL_ROUNDS` constants. If you change the rules, update the `policy …` tests in `tests/run.mjs` too.
 

@@ -56,6 +56,7 @@ const decisions = JSON.stringify({ 1: 'continue', 2: 'escalate', 3: 'done' });
 const baseEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT|CODEX)_DUET_/.test(key))),
   AGENT_DUET_ENGINE: 'codex',
+  AGENT_DUET_TEST_PORTABLE: process.env.AGENT_DUET_TEST_PORTABLE,
   AGENT_DUET_HOME: home,
   AGENT_DUET_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'),
   AGENT_DUET_POLICY: path.join(HERE, 'fixture-policy.mjs'),
@@ -1421,12 +1422,31 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGENT_DUET_AGY_HOME: path.join(tmp, 'agy') } });
     response.exitCode = response.status;
     const result = (await engine.command('duet', 'doctor')).text;
-    assert.equal(result.split('\n').length, 9, result);
+    assert.equal(result.split('\n').length, 10, result);
     assert.ok(result.includes(engineLabel));
     assert.match(result, /✗ .*--engine agy/);
     assert.deepEqual(calls[0].argv, ['node', DUET, 'doctor', '--json']);
     assert.equal(calls[0].options.cwd, repo);
     assert.deepEqual(calls[0].options.env, { AGENT_DUET_HOME: stateHome, CLAUDE_CODE_SESSION_ID: 'claude-me' });
+    const data = JSON.parse(response.stdout);
+    const check = id => data.checks.find(c => c.id === id);
+    Object.assign(check('ps'), { status: 'fail', values: { readable: false }, next: { key: 'ps', values: {} } });
+    Object.assign(check('directory'), { status: 'warn', next: { key: 'indexOnly', values: {} } });
+    Object.assign(check('codex').values, { model: 'test', modelSource: 'AGENT_DUET_MODEL', effort: 'low', effortSource: 'config.toml' });
+    check('codex').next = { key: 'effort', values: { efforts: ['high'] } };
+    response.stdout = JSON.stringify(data);
+    const details = (await engine.command('duet', 'doctor')).text;
+    assert.match(details, /✗ ps .*PATH/);
+    assert.match(details, /test \(AGENT_DUET_MODEL\).*low \(config.toml\).*--effort high/);
+    assert.match(details, /⚠ .*HEAD.*git restore --worktree.*--base/);
+    assert.ok(details.includes({ en: 'model not checked', ru: 'модель не проверена', zh: '未检查模型' }[language]));
+    Object.assign(check('codex').values, { listed: false, model: 'custom', modelSource: 'config.toml' });
+    Object.assign(check('codex'), { status: 'warn', next: { key: 'uncachedModel', values: { models: ['other'] } } });
+    response.stdout = JSON.stringify(data);
+    const warning = (await engine.command('duet', 'doctor')).text;
+    assert.match(warning, /⚠ Codex .*custom \(config\.toml\)/);
+    assert.doesNotMatch(warning, /--model other/);
+    assert.ok(warning.includes({ en: 'cannot verify', ru: 'нельзя проверить', zh: '无法验证' }[language]));
     for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
       response = { exitCode, stdout, stderr: 'secret' };
       const failure = (await engine.command('duet', 'doctor')).text;
