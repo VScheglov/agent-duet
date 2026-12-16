@@ -2,6 +2,33 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.18.3 (2026-12-17)
+
+Findings from the audit of 0.18.2: what a newcomer sees first (the demo, the README, `doctor`) and six defects in the runner.
+
+### Fixed
+
+- **`/duet demo` matches a real review.** The demo now stops at the end of round 3, the first round in which the shipped policy can hand C3 to you. After a pick, the receipt, the expanded C3 and Details all show the same decision and phone number. Claude's original position stays as its dispute and is no longer labelled as your decision. Nothing keeps asking for a decision you already made. C3 stays open, 2 of 3 closed, because a real review would close it in round 4. A test replays the same three issues through the real runner, so the two cannot drift apart.
+- **README commands can be copied whole.** One command per block, without trailing comments. In any `/duet` command, a word starting with `#` now begins a comment: `/duet demo # try it` opens the demo instead of the usage text. The introduction says that Medium and Low findings can stay open after approval and that the report lists them.
+- **Old cards cannot answer while the demo is open.** A late click or hotkey from a real task's earlier card saves nothing and sends nothing.
+- **A killed runner leaves no old writer behind.** If the runner was killed and the delegate then exited, a background process it had started could live on and overwrite the files of the next round. The group leader now ends its own group when the delegate exits and the runner is gone. If the leader is gone too but its group is still there, `retry`, `reply`, `review`, `finish`, `discard` and a new `start` in that worktree refuse, name the processes (pid and program only, never arguments) and signal nothing. `stop` now also works after a crash: it ends a verified group and keeps the round, the branch and the worktree.
+- **A test that never ran is not confirmed as failed.** In `set -e; node --check app.js; npm test`, a syntax error ends the shell before the test, yet the failure was credited to `npm test`. When `set -e`, `set -u`, `setopt errexit`, `emulate` or `trap` may have ended the sequence early, the last command stays `unconfirmed`. `set -e; npm test`, with nothing in between, is still confirmed, and so is any successful last command.
+- **Every scope decision you make reaches later rounds.** A second decision used to replace the first in the next prompt, `status` and the report. All of them are now shown in order with their rounds, also after `retry --fresh`. If two conflict, the later one applies. Sessions from 0.18.2 show their earlier decisions too.
+- **`doctor` agrees with `start`.** It resolves model and effort as `start` does, including `AGENT_DUET_MODEL` and `AGENT_DUET_EFFORT`, and shows where each value comes from. It fails on a model or an effort that `start` would refuse, and on a missing `ps`. It warns when only the index differs from HEAD, because a review would find nothing. A model from `config.toml` that is not in Codex's cache stays a warning: it may belong to your own provider, and `start` accepts it.
+- **A failing `post-checkout` hook leaves nothing behind.** A build that could not start kept its branch and a worktree registration, so the next `start` with the same `--branch` failed. The runner now removes exactly what this session created. If it cannot, it keeps the session and prints the `discard` command. The error names Git's exit code and the likely cause.
+- **At the round limit, the next step is the real one.** In a build deadlock the summary suggested raising the limit, which was accepted and started nothing. It now says that the dispute needs your decision. More rounds without a decision are offered only where they really start a round. The stop policy is unchanged.
+
+### Changed
+
+- `doctor` runs ten checks instead of nine: the new one reads the runner's own process identity with `ps`.
+- `/duet` commands with extra or unknown words, such as `/duet stop now` or `/duet sound typo`, return the usage text. They used to act on the first word.
+
+### Not verified
+
+- The native Linux path runs only in CI on Ubuntu.
+- The demo and the new `doctor` lines were checked in rendered frames and tests, not in the live app.
+- Known and left for later: a queue ticket whose pid now belongs to another live process, a state directory inside `--separate-git-dir` within the project, and the pane showing a runner started by a relative path as failed.
+
 ## 0.18.2 (2026-12-14)
 
 The last group of findings from the first audit of 0.13.0 (package 6): queue slots on Linux, a delegate left behind by a killed runner, a polite Stop, data boundaries in the prompts, and Codex settings.
