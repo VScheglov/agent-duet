@@ -9,8 +9,8 @@ flowchart LR
     you(["You"]) -->|"/agent-duet code"| review["Delegate reviews:<br/>issues C1…Cn"]
     review --> answer["Claude answers each issue:<br/>fixed · disputed · needs you"]
     answer --> recheck{"Delegate<br/>re-checks"}
-    recheck -->|"still open"| answer
-    recheck -->|"all settled"| done(["Done: outcome and report"])
+    recheck -->|"another round needed"| answer
+    recheck -->|"approved"| done(["Done: outcome and report"])
     recheck -->|"deadlock or round limit"| decide["You decide"]
     decide --> answer
 ```
@@ -24,13 +24,13 @@ The plugin has two parts. The **runner** (`scripts/duet.mjs`) runs the delegate'
 Another model catches what the first one missed. Getting that second opinion usually means copying a diff into another chat, pasting the answer back, and refereeing the argument yourself. agent-duet runs the whole loop inside Claude Code:
 
 - **No copy-paste.** Claude hands your plan, diff or files to the delegate (Codex or agy) and gets structured issues back.
-- **Every issue ends in a verdict.** Claude fixes it, disputes it with evidence, or parks it for you, and the delegate checks the answer. Nothing is dropped silently.
+- **Every issue is tracked.** Claude can fix it, dispute it with evidence or leave it for you to decide. The report includes issues that stay open.
 - **You decide only what they cannot.** A deadlock, a stalled loop, a decision that is yours to make, a narrowed request or the round limit comes to you with both positions side by side.
 - **A second allowance.** In build mode the delegate explores, codes and tests, while Claude writes the specification and reviews. The heavy work runs on the other subscription.
 
 ## First run in a minute
 
-Try the built-in review with `/duet demo`. Choose between two phone numbers without a second account, tokens or project changes. Run `/duet doctor` to check your setup.
+Run `/duet demo` to try a review at the end of round 3. Choose the phone number from the CSV or keep the saved one. The example needs no second account, uses no tokens and leaves your project untouched. Run `/duet doctor` to check your setup.
 
 1. Change something in a git repository, then tell Claude Code:
 
@@ -40,8 +40,8 @@ Try the built-in review with `/duet demo`. Choose between two phone numbers with
 
    Plain language works too: “have Codex review this”.
 2. Claude says what goes to the delegate and starts the round in the background. `/duet` opens the live pane.
-3. When the round ends, Claude answers every issue and sends the answers back. This repeats until the two agree. A deadlock comes to you with both positions and two buttons.
-4. You get the outcome: what changed, what the delegate conceded, what stays open, and a report file.
+3. If another round is needed, Claude answers the open issues and sends the replies back for review. A deadlock comes to you with both positions and two buttons.
+4. The report lists what changed, what the delegate withdrew and any Medium or Low findings still open after approval.
 
 More to try:
 
@@ -80,7 +80,9 @@ Every command and option is in [Usage](#usage).
 /agent-duet code -- check migrations  text after `--` sets the review focus
 /agent-duet code --engine agy         choose agy when starting a session
 /agent-duet status                    current progress, also after context compaction
-/duet                                 open the live pane
+/duet                                 # Open the live pane
+/duet demo                            # Try the built-in example
+/duet doctor                          # Check your setup
 ```
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.

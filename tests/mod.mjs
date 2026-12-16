@@ -1280,6 +1280,37 @@ const paneText = (tree) => lines(tree).join('\n');
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
 
+await test('/duet accepts whole lines copied from every README, including the original comments', async () => {
+  for (const [language, file] of [['en', 'README.md'], ['ru', 'README.ru.md'], ['zh', 'README.zh-CN.md']]) {
+    const { engine } = await languageEngine({ language });
+    const run = async args => (await engine.command('duet', args)).text;
+    const usage = await run('help');
+    const readme = fs.readFileSync(path.join(HERE, '..', file), 'utf8');
+    const commands = [...readme.matchAll(/^```[^\n]*\n([^]*?)^```/gm)]
+      .flatMap(([, block]) => block.split('\n')).map(line => line.trimStart()).filter(line => /^\/duet(?:\s|$)/.test(line));
+    assert.ok(commands.length >= 2, file);
+    for (const line of commands) assert.notEqual(await run(line.slice('/duet'.length)), usage, line);
+
+    const opened = await run('');
+    assert.equal(await run('demo          # Try a decision without spending tokens'), opened);
+    assert.ok(byKey(await engine.render('Pane'), 'pick-codex-C3'));
+    assert.equal(await run('#comment demo'), opened);
+    assert.ok(byKey(await engine.render('Pane'), 'demo'));
+    const calls = engine.procs.length;
+    assert.notEqual(await run('doctor        # Check your setup'), usage);
+    assert.deepEqual(engine.procs.slice(calls), [`node ${DUET} doctor --json`]);
+    await run('sound on # text');
+    assert.equal(engine.stored.get('prefs').sound, true);
+    await run('sound off\t#mute on');
+    assert.equal(engine.stored.get('prefs').sound, false);
+    for (const args of ['demo#comment', 'demo extra # text', 'doctor extra', 'unknown # text',
+      'stop now', 'sound typo', 'sound on extra', 'band off#typo', 'toasts test']) {
+      assert.equal(await run(args), usage, args);
+    }
+    assert.deepEqual(engine.stored.get('prefs'), { band: true, toasts: true, sound: false });
+  }
+});
+
 for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], ['ru', 'Демо', 'Движок по умолчанию'], ['zh', '演示', '默认引擎']]) {
   await test(`${language}: demo choices are pane-only, including fallback and widget`, async () => {
     for (const rejectRich of [false, 'validation', true]) {
@@ -1298,7 +1329,7 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         for (const surface of ['desktop', 'mobile', 'terminal']) {
           const first = await engine.render('Pane', { surface, bodyColumns: 44 });
           const history = paneText(first);
-          assert.match(history, /2 .*10[\s\S]*C1 · .*Claude.*Codex[\s\S]*C2 · .*Codex[\s\S]*anna@example.com/);
+          assert.match(history, /3 .*10[\s\S]*C1 · .*Claude.*Codex[\s\S]*C2 · .*Codex[\s\S]*anna@example.com/);
           assert.match(history, /twice|дважды|两次/);
           for (const key of ['round-limit', 'picks-left', 'send-decisions', 'round-receipt']) assert.equal(byKey(first, key), undefined);
           assert.ok(byKey(first, 'pick-codex-C3') && byKey(first, 'pick-claude-C3'));
@@ -1310,6 +1341,7 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         else await engine.press(pane, digit === '1' ? 'pick-codex-C3' : 'pick-claude-C3');
         const result = await draw();
         assert.equal(byKey(result, 'pick-codex-C3'), undefined);
+        assert.equal(byKey(result, 'pick-claude-C3'), undefined);
         assert.equal(byKey(result, 'send-decisions'), undefined);
         const agent = digit === '1' ? 'Codex' : 'Claude';
         assert.ok(paneText(result).includes(`${chip} · ${agent} ·`));
@@ -1318,11 +1350,39 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         assert.match(text, /C2 · .*Codex/);
         assert.match(text, new RegExp(`C3 · .*020 7946 ${phone}`));
         assert.match(text, /\/agent-duet code[\s\S]*\/duet doctor/);
+        const outcome = {
+          en: ['Use the phone from the CSV', 'Keep the saved phone'],
+          ru: ['Взять новый из CSV', 'Сохранить старый телефон'],
+          zh: ['使用 CSV 中的电话', '保留已保存的电话'],
+        }[language][digit - 1];
+        const ruling = lines(result).find(line => line.startsWith('C3 ·') && line.includes(`${outcome} · 020 7946 ${phone}`));
+        assert.ok(ruling, text);
+        assert.match(ruling, /Your decision|Твоё решение|你的决定/);
+        assert.match(text, /round 4|раунде 4|第 4 轮/);
+        assert.match(text, /2 of 3|2 из 3|2 \/ 3/);
         if (!rejectRich) {
           await engine.press(result, 'fold-:demo::C1');
           assert.match(paneText(await draw()), /test_empty_csv.*1[\s\S]*test_empty_csv.*0/);
-          await engine.press(result, 'details');
+          await engine.press(result, 'fold-:demo::C3');
         }
+        const expanded = await engine.render('Pane', { surface: 'terminal', bodyColumns: 44 });
+        const c3 = paneText(byKey(expanded, rejectRich ? 'esc-C3' : 'issue-C3'));
+        assert.match(c3, /Codex: .*020 7946 0123/);
+        assert.match(c3, /Claude(?: \([^)]+\))?: .*020 7946 0456/);
+        assert.ok(c3.includes(ruling), c3);
+        await engine.press(expanded, 'details');
+        const opened = await engine.render('Pane', { surface: 'terminal', bodyColumns: 44 });
+        const details = paneText(opened);
+        const labels = lines(opened);
+        const [heading] = lines(byKey(opened, 'details'));
+        assert.ok(labels.slice(labels.indexOf(heading) + 1).includes(ruling), details);
+        assert.match(details, /3 → 1 → 1/);
+        if (!rejectRich) assert.match(details, /owner decisions: 1|решений владельца: 1|所有者决定：1/);
+        assert.doesNotMatch(details, /escalate|You decide|Решать тебе|请你决定|[?？]|Claude \((?:owner decision|решение владельца|所有者已决定)\)/);
+        const other = digit === '1' ? '0456' : '0123';
+        const positions = labels.filter(line => line.includes(`020 7946 ${other}`));
+        assert.equal(positions.length, 1, details);
+        assert.match(positions[0], digit === '1' ? /^Claude(?: \([^)]+\))?: / : /^Codex: /);
       }
       await engine.press(await draw(), 'leave-demo');
       assert.ok(byKey(await draw(), 'demo'));
@@ -2303,6 +2363,43 @@ const sideLabels = {
 const wideOutcome = '**保留原始名称**'.repeat(5);
 const choice = (text) => ({ text, round: 1 });
 const quoted = (language, text) => language === 'ru' ? `«${text}»` : `“${text}”`;
+
+await test('the demo ignores pending picks, sends and request hotkeys from earlier cards', async () => {
+  for (const rejectRich of [false, true]) {
+    const { engine, sid, write } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    const draw = () => engine.render('Pane', { surface: 'terminal' });
+    const snapshot = () => structuredClone([engine.atoms.get('agent-duet:escalations'), engine.submitted, engine.toasts]);
+    write(escalation('C1', 'C2'));
+    await engine.tick();
+    await engine.press(await draw(), 'pick-codex-C1');
+    const old = await draw();
+    const pending = snapshot();
+    await engine.command('duet', 'demo');
+    await engine.press(old, 'pick-claude-C2');
+    assert.deepEqual(snapshot(), pending);
+    await engine.press(old, 'send-decisions');
+    assert.deepEqual(snapshot(), pending);
+    const demo = await draw();
+    await Promise.all([engine.press(old, 'pick-claude-C2'), engine.press(demo, `task-${sid}`)]);
+    assert.deepEqual(snapshot(), pending, 'leaving the demo during a late press cannot revive it');
+    await engine.press(await draw(), 'pick-claude-C2');
+    await engine.press(await draw(), 'send-decisions');
+    assert.equal(engine.submitted.length, 1);
+    assert.deepEqual(engine.atoms.get('agent-duet:escalations')[sid].sent, { C1: 'codex', C2: 'claude' });
+
+    write(requestEscalation);
+    await engine.tick();
+    const card = await draw();
+    const request = snapshot();
+    await engine.command('duet', 'demo');
+    if (rejectRich) await engine.press(card, 'request-require');
+    else await engine.hotkey(card, '1');
+    assert.deepEqual(snapshot(), request);
+    await engine.press(await draw(), 'leave-demo');
+    await engine.press(await draw(), 'request-require');
+    assert.equal(engine.submitted.length, 2);
+  }
+});
 
 await test('a same-round review without an outcome drops a pending pick even if the outcome returns', async () => {
   const { engine, write, sid } = await languageEngine({ language: 'en' });
@@ -3758,6 +3855,64 @@ await test('locale tables have exactly the English keys and matching value types
     .map(([key, value]) => [key, value && typeof value === 'object' ? contract(value) : typeof value]));
   assert.deepEqual(contract(tables.ru), contract(tables.en));
   assert.deepEqual(contract(tables.zh), contract(tables.en));
+});
+
+await test('the demo matches a three-round code review under the shipped policy and isolates its card', async () => {
+  const { engine, stateHome } = await languageEngine({ language: 'en' });
+  const { en } = localeTables;
+  const d = en.demo;
+  const crash = issue('C1', 'open', 'high', { title: d.empty, body: d.repro });
+  const bom = issue('C2', 'open', 'medium', { title: d.bom });
+  const phone = issue('C3', 'open', 'medium', { title: d.phone, body: d.reviewer('020 7946 0123'), choice: d.codex });
+  const dispute = { id: 'C3', action: 'disputed', note: d.author('020 7946 0456'), choice: d.claude };
+  scriptCodex([
+    turn('revise', [crash, bom, phone]),
+    turn('revise', [{ ...crash, status: 'resolved', reply: d.rerun }, { ...bom, status: 'withdrawn' }, phone]),
+    turn('revise', [phone]),
+  ]);
+  const env = { AGENT_DUET_HOME: stateHome, AGENT_DUET_POLICY: path.join(HERE, '..', 'scripts', 'policy.mjs') };
+  fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 6;\n');
+  const start = duet(['start', '--kind', 'code'], '', env);
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const ledger = () => JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json'), 'utf8'));
+  const rounds = [ledger()];
+  for (const answers of [[{ id: 'C1', action: 'fixed', note: d.fix }, { id: 'C2', action: 'disputed', note: d.quote }, dispute], [dispute]]) {
+    const reply = duet(['reply', '--session', sid, '--responses', '-'], responses(answers), env);
+    assert.equal(reply.code, 0, reply.err);
+    rounds.push(ledger());
+  }
+  assert.deepEqual(rounds.map(st => [st.round, st.decision.action, st.issues.C3.disputes]),
+    [[1, 'continue', 0], [2, 'continue', 1], [3, 'escalate', 2]]);
+  const state = rounds.at(-1);
+  assert.match(state.decision.reason, /deadlock/);
+  assert.deepEqual(state.decision.issues, ['C3']);
+  await engine.tick();
+  const real = await engine.render('Pane');
+  const pending = structuredClone(engine.atoms.get('agent-duet:escalations'));
+  await engine.command('duet', 'demo');
+  await engine.hotkey(real, '1');
+  await engine.press(real, 'pick-claude-C3');
+  assert.deepEqual(engine.submitted, []);
+  assert.deepEqual(engine.atoms.get('agent-duet:escalations'), pending);
+
+  await engine.press(await openDetails(engine), 'fold-closed');
+  const demo = await engine.render('Pane');
+  assert.equal(engine.atoms.get('agent-duet:demo').round, state.round);
+  assert.ok(paneText(demo).includes(en.roundOf(state.round, state.maxRounds)));
+  assert.deepEqual(nodes(demo).filter(n => /^round-\d+$/.test(n.props.key)).map(paneText),
+    state.rounds.map(r => en.roundSummary(r.n, '1:00', r.verdict, r.open, '')));
+  const marks = { open: '●', resolved: '✓', withdrawn: '↩' };
+  for (const { id, title, status } of Object.values(state.issues)) {
+    const row = lines(byKey(demo, `issue-${id}`));
+    assert.ok(row.includes(marks[status]) && row.some(line => line.includes(title)), id);
+  }
+  assert.ok(lines(byKey(demo, 'esc-C3')).includes(en.disputedTimes(state.issues.C3.disputes)));
+  await engine.press(demo, `task-${sid}`);
+  assert.equal(paneText(await engine.render('Pane')), paneText(real));
+  await engine.hotkey(await engine.render('Pane'), '1');
+  assert.equal(engine.submitted.length, 1);
+  assert.ok(engine.submitted[0].includes(d.codex));
 });
 
 await test('English uses singular and plural, Russian one/few/many, and Chinese unchanged nouns', async () => {

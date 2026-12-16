@@ -1180,13 +1180,29 @@ for (const language of LANGUAGES) {
       expect(await ui.find({ type: 'Text', text: /Demo|Демо|演示/ })).toMatchObject({ props: { color: 'inverseText' } })
       expect(await ui.find({ type: 'Text', text: /anna@example.com/ })).toBeDefined()
       expect(await ui.find({ key: 'pick-codex-C3' })).toMatchObject({ props: { hotkey: '1' } })
-      await ui.press({ key: 'pick-claude-C3' })
-      expect(await ui.find({ type: 'Text', text: /· Claude ·/ })).toBeDefined()
-      expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
-      expect(await ui.find({ type: 'Text', text: /C3 .*020 7946 0456/ })).toBeDefined()
-      expect(await ui.find({ type: 'Text', text: /\/duet doctor/ })).toBeDefined()
-      await ui.press({ key: 'leave-demo' })
-      expect(await ui.find({ key: 'demo' })).toBeDefined()
+      expect(await ui.find({ key: 'pick-claude-C3' })).toMatchObject({ props: { hotkey: '2' } })
+      for (const [key, side, phone] of [
+        ['pick-claude-C3', /· Claude ·/, /C3 .*020 7946 0456/],
+        ['pick-codex-C3', /· Codex ·/, /C3 .*020 7946 0123/],
+      ] as const) {
+        if (key === 'pick-codex-C3') await ui.press({ key: 'demo' })
+        await ui.press({ key })
+        expect(await ui.find({ type: 'Text', text: side })).toBeDefined()
+        expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
+        const receipt = await ui.find({ type: 'Text', text: phone })
+        expect(receipt).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /\/duet doctor/ })).toBeDefined()
+        await ui.press({ key: 'fold-:demo::C3' })
+        const history = (await ui.find({ key: 'issue-C3' }))?.text
+        expect(history).toContain(receipt?.text)
+        expect(history).toMatch(/Codex: .*020 7946 0123/)
+        expect(history).toMatch(/Claude \([^)]+\): .*020 7946 0456/)
+        await ui.press({ key: 'details' })
+        expect(await ui.findAll({ type: 'Text', text: phone })).toHaveLength(3)
+        expect(await labels()).not.toMatch(/escalate|[?？]/)
+        await ui.press({ key: 'leave-demo' })
+        expect(await ui.find({ key: 'demo' })).toBeDefined()
+      }
       expect(submissions).toHaveLength(0)
       await ui.unmount()
     })

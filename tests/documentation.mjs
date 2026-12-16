@@ -82,8 +82,13 @@ export function documentation() {
     ['Try it', 'Three ways to use it', 'Why you can trust the result', 'Learn more']);
   for (const file of readmes) {
     assert.deepEqual(headings(file).map(h => h[1]), ['##', '##', '##', '##'], file);
-    const [, start, modes, trust, more] = read(file).split(/^## .+$/m);
+    const [intro, start, modes, trust, more] = read(file).split(/^## .+$/m);
+    assert.match(intro, /Medium.*Low/);
     assert.match(start, /\/plugin install[^]*\/duet demo[^]*\/duet doctor[^]*\/agent-duet code/);
+    assert.deepEqual([...start.matchAll(/^```[^\n]*\n([^]*?)\n^```/gm)].map(([, block]) => block), [
+      '/plugin install agent-duet --marketplace VScheglov/agent-duet',
+      '/duet demo', '/duet doctor', '/agent-duet code',
+    ], file);
     assert.equal(modes.match(/\]\(docs\/guide[^)]*#/g)?.length, 3, file);
     assert.equal(trust.match(/^- /gm)?.length, 5, file);
     for (const page of pages) assert.ok(more.includes(`(docs/${page}${file.slice(6)})`), file);

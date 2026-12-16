@@ -3,9 +3,10 @@
 <h3 align="center">Claude 修复，Codex 复核。只有双方无法达成一致时，才需要你来决定。</h3>
 
 <p align="center">
-agent-duet 让你在 Claude Code 里直接听到第二种意见。Codex 或 agy 审查改动，
-Claude 逐条回应，双方反复讨论，直到达成一致。审查方会复核修复结果，或撤回原来的意见。
-需要你权衡时，两个按钮会分别说明选择的后果。
+有了 agent-duet，你可以在 Claude Code 里直接请 Codex 或 agy 审查改动。
+Claude 会修复问题，或在有异议时给出依据。审查方会复核修复结果，也可以撤回意见。
+需要你决定时，两个按钮会分别说明每种选择的结果。
+即使审查通过，Medium 和 Low 级别的问题也可能尚未解决。报告会列出这些问题。
 </p>
 
 <p align="center">
@@ -23,14 +24,31 @@ Claude 逐条回应，双方反复讨论，直到达成一致。审查方会复�
 
 ## 试一试
 
+在 Claude Code 中安装插件。
+
 ```
-/plugin install agent-duet --marketplace VScheglov/agent-duet    # 在 Claude Code 中安装
-/duet demo          # 体验一次决策，不消耗令牌
-/duet doctor        # 检查配置
-/agent-duet code    # 审查未提交的改动
+/plugin install agent-duet --marketplace VScheglov/agent-duet
 ```
 
-需要 macOS 或 Linux、Claude Code 2.1.300+、Node.js 22+、git，以及已登录的 Codex CLI 或 agy。[允许后台命令运行 12 小时](docs/configuration.zh-CN.md#将后台命令时限设为-12-小时推荐)。
+在演示中选择要保留的电话号码。无需第二个账号，也不消耗令牌。
+
+```
+/duet demo
+```
+
+要在 macOS 或 Linux 上进行实际审查，需要 Claude Code 2.1.300+、Node.js 22+ 和 git。请先登录 Codex CLI 或 agy，并[允许后台命令运行 12 小时](docs/configuration.zh-CN.md#将后台命令时限设为-12-小时推荐)。
+
+检查配置。
+
+```
+/duet doctor
+```
+
+审查尚未提交的改动。
+
+```
+/agent-duet code
+```
 
 ## 三种用法
 

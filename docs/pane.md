@@ -57,7 +57,11 @@ Your messages in the reviewed project get a session summary attached, so Claude 
 
 ### Pane commands
 
-`/duet demo` restarts the local example at the decision. Click a choice or press `1` or `2` to see the result immediately. Nothing is sent. `/duet doctor` runs the setup checks in the current directory and shows the results in your interface language.
+`/duet demo` opens the local example at the end of round 3. Click a choice or press `1` for the CSV number or `2` for the saved number. Expand C3 to see both positions and your decision. Two issues are closed. The demo stops before round 4 and sends nothing.
+
+While the demo is open, the pane ignores clicks and hotkeys from earlier decision cards. Select a task in the list or leave the demo to answer a real card.
+
+`/duet doctor` checks your setup in the current directory and shows the results in your interface language. In any `/duet` command, a word starting with `#` begins a comment. For example, `/duet demo # try it` opens the demo.
 
 `/duet` opens the pane. The Stop button and `/duet stop` check the selected task, Claude session and runner identity with `ps`. They call `stop --session <id>` for the selected running or queued attempt. The command waits up to 15 seconds. Exit 0 confirms the stop, 3 means nothing to stop and 4 means no acknowledgement. Check `status` after a timeout. Only older runners receive TERM directly after verification, with a small risk of PID reuse. Resume with `retry`.
 

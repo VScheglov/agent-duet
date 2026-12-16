@@ -3,10 +3,10 @@
 <h3 align="center">Claude fixes. Codex rechecks. You make only the calls they can't.</h3>
 
 <p align="center">
-agent-duet runs a second-opinion loop inside Claude Code. Codex or agy reviews your changes,
-Claude answers every finding, and the two argue until they agree. A finding ends as a fix the
-reviewer rechecked or a claim it withdrew. The real trade-offs come to you as two buttons that
-say what each choice does.
+With agent-duet, Codex or agy reviews your changes in Claude Code. Claude fixes problems or
+challenges findings with evidence. The reviewer rechecks fixes and can withdraw a claim.
+When you need to decide, two buttons show what each choice does. Medium and Low findings
+can stay open after approval. The report lists them.
 </p>
 
 <p align="center">
@@ -24,14 +24,31 @@ say what each choice does.
 
 ## Try it
 
+Install the plugin in Claude Code.
+
 ```
-/plugin install agent-duet --marketplace VScheglov/agent-duet    # Install in Claude Code
-/duet demo          # Try a decision without spending tokens
-/duet doctor        # Check your setup
-/agent-duet code    # Review uncommitted changes
+/plugin install agent-duet --marketplace VScheglov/agent-duet
 ```
 
-Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy on macOS or Linux. [Allow 12-hour background commands](docs/configuration.md#allow-12-hour-background-commands-recommended).
+Choose a phone number in the demo. It needs no second account and uses no tokens.
+
+```
+/duet demo
+```
+
+For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy. [Allow 12-hour background commands](docs/configuration.md#allow-12-hour-background-commands-recommended).
+
+Check your setup.
+
+```
+/duet doctor
+```
+
+Review your uncommitted changes.
+
+```
+/agent-duet code
+```
 
 ## Three ways to use it
 

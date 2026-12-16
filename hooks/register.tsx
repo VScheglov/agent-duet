@@ -1129,6 +1129,12 @@ function sameEscalation(current: DuetEscalation | undefined, shown: DuetEscalati
     && current.atLimit === shown.atLimit && !!current.request === !!shown.request
 }
 
+// Check the demo both when a press arrives and after reading the ledger or focus.
+// Opening or leaving it during those reads must not activate a stale card.
+async function canAnswer($: EngineInterface, view: DuetView) {
+  return (await focusedView($))?.id === view.id && !(await read($, demoAtom))
+}
+
 function changeEscalation($: EngineInterface, id: string, shown: DuetEscalation, change: (current: DuetEscalation) => DuetEscalation) {
   return update($, escalationsAtom, (all) => {
     const current = all[id]
@@ -1167,6 +1173,7 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
   if (sendingDecisions.has(view.id)) return
   sendingDecisions.add(view.id)
   try {
+    if (await read($, demoAtom)) return
     // A click can arrive from an old drawing between polls. Check the owner and displayed ledger
     // revision before delivering its message, and consult the current receipts even for a hotkey.
     const ledger = await $.fs.read(`${cache.root}/${view.id}/state.json`).then(parseLedger).catch(() => null)
@@ -1175,7 +1182,7 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
       || ledger.kind !== view.kind || (ledger.maxRounds ?? 10) !== view.maxRounds
       || ledger.decision?.cause !== view.decision?.cause || isRequestDecision(ledger) !== ('request' in answer)) return
     const current = (await read($, escalationsAtom))[view.id]
-    if (!current || !sameEscalation(current, shown) || (await focusedView($))?.id !== view.id) return
+    if (!current || !sameEscalation(current, shown) || !await canAnswer($, view)) return
     if ('request' in answer) {
       if (current.request !== 'pending' || ledger.decision.action !== 'escalate') return
       const checks = requestChecksFor(ledger)
@@ -1628,9 +1635,9 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
     const onPress = async () => {
       if (view.id === DEMO) return update($, demoAtom, current => !current || current.sent.C3 ? current
-        : { ...current, sent: { C3: side }, sentOutcomes: { C3: locale.demo[side] } })
+        : { ...current, sent: { C3: side } })
       if (direct) return sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
-      if ((await focusedView($))?.id !== view.id) return
+      if (await read($, demoAtom) || !await canAnswer($, view)) return
       return changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
         : { ...current, picked: { ...current.picked, [issue.id]: pick } })
     }
@@ -1650,7 +1657,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
       {issues.map((issue) => {
         const side = escalation?.sent[issue.id]
         const outcome = escalation?.sentOutcomes?.[issue.id]
-        const choicesRow = side ? <Text wrap="wrap">{outcome ? `${view.id === DEMO ? locale.demo.chip : locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
+        const choicesRow = side ? <Text wrap="wrap">{outcome ? `${locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
           : escalation ? decisionButtons(atLimit || !!issue.choices, choiceButton(issue, 'codex', escalation), choiceButton(issue, 'claude', escalation))
           : null
         const fullChoice = (key: DuetChoice) => {
@@ -1775,8 +1782,9 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
   const parked = view.issues.filter((issue) => issue.status === 'open' && issue.parked)
   const closed = view.issues.filter((issue) => issue.status !== 'open')
   const closedKey = `${view.id}:closed`
-  const allClosed = closed.length === view.issues.length
-  const showClosed = expanded[closedKey] ?? allClosed
+  const ruling = view.id === DEMO && view.decision?.action === 'owner-decided' ? view.decision.reason : ''
+  const expandClosed = closed.length === view.issues.length || !!ruling
+  const showClosed = expanded[closedKey] ?? expandClosed
   const fraction = locale.closedFraction(closed.length, view.issues.length)
 
   const issueRow = (issue: DuetIssue) => {
@@ -1792,6 +1800,7 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
       issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
       issue.lastAction || issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote || '—'}` : '',
       view.id === DEMO && issue.id === 'C1' ? `Codex: ${locale.demo.rerun}` : '',
+      issue.id === 'C3' ? ruling : '',
       [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
         .filter(Boolean).join(' · '),
     ].filter(Boolean)
@@ -1830,14 +1839,14 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
         : <Text size="caption" color="subtle" wrap="wrap">{`${progress(closed.length, view.issues.length)} ${locale.closedLabel} · ${fraction}`}</Text>}
       {[...open, ...parked].map(issueRow)}
       {closed.length > 0 ? (
-        <Button key="fold-closed" label={locale.closedIssues(showClosed, closed.length)} plain dimColor onPress={toggle(closedKey, allClosed)} />
+        <Button key="fold-closed" label={locale.closedIssues(showClosed, closed.length)} plain dimColor onPress={toggle(closedKey, expandClosed)} />
       ) : null}
       {showClosed ? closed.map(issueRow) : null}
     </Box>
   )
 }
 
-async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold, root: string) {
+async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold, root: string, plain = false) {
   const { Box, Button, Text } = kit
   const key = `${view.id}:details`
   const shown = expanded[key] ?? false
@@ -1847,16 +1856,26 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
   const report = `${root}/${view.id}/report.md`
   const hasReport = shown && root && (await $.fs.stat(report).catch(() => null))?.kind === 'file'
   const counts = view.rounds.map((r) => r.open)
+  const decision = view.decision && (view.id === DEMO ? view.decision.reason : locale.decision(view.decision.action, view.decision.reason))
+  const history = shown && counts.length ? locale.openByRound(sparkline(counts), counts.join(' → ')) : ''
+  const button = <Button key="details" label={locale.details(shown, view.rounds.length, elapsed)} plain dimColor onPress={toggle(key)} />
+  if (plain) return (
+    <Box flexDirection="column">
+      {button}
+      {shown ? <Text wrap="wrap">{decision}</Text> : null}
+      {shown ? <Text wrap="wrap">{history}</Text> : null}
+    </Box>
+  )
   return (
     <Box flexDirection="column" gap="sm">
-      <Button key="details" label={locale.details(shown, view.rounds.length, elapsed)} plain dimColor onPress={toggle(key)} />
+      {button}
       {shown ? (
         <Box flexDirection="column" gap="sm" paddingLeft="sm">
           <Text size="caption" mono wrap="wrap">{locale.sessionId(view.id)}</Text>
           {view.subject && paneSubject(view) !== view.subject ? <Text size="caption" wrap="wrap">{view.subject}</Text> : null}
           <Text size="caption" wrap="wrap">{locale.model(modelText(view.codexModel, engineName(view)))}</Text>
           {view.isProcessGone && view.runningRound ? turnActivity(kit, view) : null}
-          {view.decision ? <Text wrap="wrap">{locale.decision(view.decision.action, view.decision.reason)}</Text> : null}
+          {decision ? <Text wrap="wrap">{decision}</Text> : null}
           {hasReport ? <Text size="caption" color="subtle" mono wrap="wrap">{locale.reportPath(report)}</Text> : null}
           {showScore ? (
             <Box flexDirection="column" gap="xs">
@@ -1866,7 +1885,7 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
             </Box>
           ) : null}
           {view.kind !== 'audit' && counts.length > 0 ? (
-            <Text size="caption" color="subtle" wrap="wrap">{locale.openByRound(sparkline(counts), counts.join(' → '))}</Text>
+            <Text size="caption" color="subtle" wrap="wrap">{history}</Text>
           ) : null}
           {view.rounds.map((round) => (
             <Box key={`round-${round.n}`}>
@@ -1978,7 +1997,7 @@ const leaveDemo = ($: EngineInterface) => update($, demoAtom, () => null)
 async function startDemo($: EngineInterface) {
   await update($, expandedAtom, folds => Object.fromEntries(Object.entries(folds).filter(([key]) => !key.startsWith(DEMO + ':'))))
   await update($, demoAtom, () => ({
-    round: 2, openedAt: '2026-01-01T00:02:00Z', picked: {}, sent: {},
+    round: 3, openedAt: '2026-01-01T00:03:00Z', picked: {}, sent: {},
   }))
 }
 
@@ -1987,23 +2006,30 @@ function demoView(shown: DuetEscalation) {
   const side = shown.sent.C3
   const fixed = { by: 'claude', action: 'fixed', note: d.fix }
   const disputed = { by: 'claude', action: 'disputed', note: d.quote }
-  const owner = { by: 'claude', action: side ? 'owner-decided' : 'needs-user', note: d.author(demoPhones.claude) }
-  return buildView({
-    id: DEMO, cwd: 'acme/contacts-import', kind: 'code', phase: 'escalated', round: shown.round, maxRounds: 10,
-    updatedAt: shown.openedAt, decision: { action: 'escalate', cause: 'deadlock', reason: d.deadlock, issues: ['C3'] },
+  const author = { by: 'claude', action: 'disputed', note: d.author(demoPhones.claude), choice: d.claude }
+  // A pick settles the question for the owner. C3 stays open until the next round.
+  const view = buildView({
+    id: DEMO, cwd: 'acme/contacts-import', kind: 'code', phase: side ? 'awaiting-author' : 'escalated',
+    round: shown.round, maxRounds: 10, updatedAt: shown.openedAt,
+    decision: side ? { action: 'owner-decided', reason: `${d.decided} · ${d[side]} · ${demoPhones[side]}`, issues: [] }
+      : { action: 'escalate', cause: 'deadlock', reason: d.deadlock, issues: ['C3'] },
     rounds: [
       { n: 1, verdict: 'revise', open: 3, startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z' },
-      { n: 2, verdict: 'revise', open: 1, startedAt: '2026-01-01T00:01:00Z', finishedAt: shown.openedAt },
+      { n: 2, verdict: 'revise', open: 1, startedAt: '2026-01-01T00:01:00Z', finishedAt: '2026-01-01T00:02:00Z' },
+      { n: 3, verdict: 'revise', open: 1, startedAt: '2026-01-01T00:02:00Z', finishedAt: shown.openedAt },
     ],
     issues: {
       C1: { id: 'C1', severity: 'high', title: d.empty, status: 'resolved', author: fixed,
         codexReply: d.repro, history: [{ by: 'codex', body: d.repro }, fixed, { by: 'codex', body: d.rerun }] },
       C2: { id: 'C2', severity: 'medium', title: d.bom, status: 'withdrawn', author: disputed, history: [disputed] },
-      C3: { id: 'C3', severity: 'medium', title: d.phone, disputes: 2, status: side ? 'resolved' : 'open', author: owner,
+      C3: { id: 'C3', severity: 'medium', title: side ? d.contact : d.phone, disputes: 2, status: 'open', author,
         codexReply: d.reviewer(demoPhones.codex), choices: { codex: { text: d.codex }, claude: { text: d.claude } },
-        history: [{ ...owner, choice: d.claude }] },
+        history: [{ ...author, round: 1 }, { ...author, round: 2 }] },
     },
   }, Date.parse(shown.openedAt), null, null, null)
+  // Count the ruling separately from Claude's two disputes.
+  if (side) view.score.ownerDecided = 1
+  return view
 }
 
 async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: DuetEscalation,
@@ -2015,6 +2041,8 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
   const badge = plain ? <Text>{d.chip}</Text> : chip(kit, d.chip, 'suggestion', 'demo-chip')
   if (widget) return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{badge}</Box>
   const { expanded, toggle } = await paneFolds($)
+  const phone = view.issues.find(issue => issue.id === 'C3')
+  const closed = view.issues.filter(issue => issue.status !== 'open').length
   return (
     <Box width={width} flexDirection="column" gap={plain ? 0 : 1}>
       {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task), width)}
@@ -2032,15 +2060,19 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
         <Text wrap="wrap">{d.withdrawn}</Text>
         {!side ? <Text wrap="wrap">{view.decision?.reason}</Text> : null}
       </Box>
-      {decisionBlock($, kit, view, width, shown, plain)}
-      {side ? <Box flexDirection="column">
-        <Text wrap="wrap">{`${d.decided} · ${d[side]} · ${demoPhones[side]}`}</Text>
+      {side ? <Box key="esc-C3" flexDirection="column">
+        <Text wrap="wrap">{`${d.chip} · ${side === 'codex' ? 'Codex' : 'Claude'} · ${d[side]}`}</Text>
+        {plain ? <Text wrap="wrap">{`Codex: ${phone?.codexReply}`}</Text> : null}
+        {plain ? <Text wrap="wrap">{`Claude: ${phone?.authorNote}`}</Text> : null}
+        <Text wrap="wrap">{view.decision?.reason}</Text>
         <Text wrap="wrap">{side === 'codex' ? d.change : d.keep}</Text>
-      </Box> : null}
+      </Box> : decisionBlock($, kit, view, width, shown, plain)}
       {plain ? <Box flexDirection="column">
+        {side ? <Text>{`${locale.closedLabel} · ${locale.closedFraction(closed, view.issues.length)}`}</Text> : null}
         <Text>{`C1 · ${d.empty} · ${d.repro} ${d.fix} ${d.rerun}`}</Text>
         <Text>{`C2 · ${d.bom} · ${d.quote}`}</Text>
-      </Box> : [issuesBlock(kit, view, expanded, toggle), await detailsBlock($, kit, view, expanded, toggle, '')]}
+      </Box> : issuesBlock(kit, view, expanded, toggle)}
+      {plain && !side ? null : await detailsBlock($, kit, view, expanded, toggle, '', plain)}
       {side ? <Box flexDirection="column">
         <Text wrap="wrap">{`${d.start} · /agent-duet code`}</Text>
         <Text wrap="wrap">{`${d.check} · /duet doctor`}</Text>
@@ -2162,7 +2194,8 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'duet' }, async ($, e) => {
-    const [what = '', value = ''] = e.args.trim().split(/\s+/)
+    const [what = '', value = '', extra] = e.args.replace(/(?:^|\s)#.*/s, '').trim().split(/\s+/)
+    if (extra) return { text: locale.commandUsage }
     if (what === 'doctor' && !value) return { text: await doctor($) }
     if (!what || (what === 'demo' && !value)) {
       if (what) await startDemo($)
@@ -2170,11 +2203,12 @@ export const register: Register = (on, options) => {
       const opened = await showPane($)
       return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
-    if (what === 'stop') return { text: await stopRound($) }
+    if (what === 'stop' && !value) return { text: await stopRound($) }
     if (what === 'sound' && value === 'test') {
       void playAll($)
       return { text: locale.soundPreview }
     }
+    if (value && value !== 'on' && value !== 'off') return { text: locale.commandUsage }
     if (what === 'score') return { text: locale.scoreAlways }
     if (what === 'band' || what === 'toasts' || what === 'sound') {
       const isOn = await setPref($, what, value === 'on' ? true : value === 'off' ? false : undefined)
