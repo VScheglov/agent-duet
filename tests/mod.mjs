@@ -59,6 +59,8 @@ const baseEnv = {
   AGENT_DUET_TEST_PORTABLE: process.env.AGENT_DUET_TEST_PORTABLE,
   AGENT_DUET_HOME: home,
   AGENT_DUET_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'),
+  AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'),
+  AGENT_DUET_AGY_HOME: path.join(tmp, 'agy-home'),
   AGENT_DUET_POLICY: path.join(HERE, 'fixture-policy.mjs'),
   FAKE_CODEX_SCRIPT: scriptFile,
   FAKE_CODEX_STATE: fakeState,
@@ -362,6 +364,7 @@ await test('the Pane button, the footer button and /duet show a pane the engine 
   assert.equal(E.toasts.at(-1), 'Панель agent-duet открыта, но не показана: needs 144 columns, has 100');
   assert.equal((await E.command('duet')).text, 'Панель agent-duet открыта, но не показана: needs 144 columns, has 100');
   assert.equal(E.toasts.length, toasts + 1, 'the command answers in its reply, without a toast');
+  assert.ok(E.openArgs.every(args => !Object.hasOwn(args, 'focus')));
   E.setOpenResult({ isPlaced: true });
 
   // An engine without $.ui.panes() keeps the plain open.
@@ -1319,18 +1322,34 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
       const draw = (placement = 'dock') => engine.render('Pane', { bodyColumns: 44, placement });
       const effects = () => [engine.procs, engine.writes, engine.toasts, engine.sounds, engine.submitted, engine.statuses].map(a => a.length);
       const before = effects();
+      await engine.command('duet');
+      assert.equal(engine.openArgs.at(-1).focus, undefined);
       assert.match(paneText(await draw()), /\/duet doctor/);
       await engine.press(await draw(), 'demo');
       assert.ok(paneText(await draw('widget')).includes(chip));
       for (const [digit, phone] of [['1', '0123'], ['2', '0456']]) {
         await engine.command('duet', 'demo');
         assert.equal(engine.opened.at(-1), 'agent-duet');
+        assert.equal(engine.openArgs.at(-1).focus, true);
         const pane = await draw();
         assert.ok(paneText(pane).includes(chip));
-        for (const surface of ['desktop', 'mobile', 'terminal']) {
-          const first = await engine.render('Pane', { surface, bodyColumns: 44 });
+        for (const surface of ['desktop', 'mobile', 'terminal']) for (const bodyColumns of [32, 44, 100]) {
+          const first = await engine.render('Pane', { surface, bodyColumns });
           const history = paneText(first);
-          assert.match(history, /3 .*10[\s\S]*C1 · .*Claude.*Codex[\s\S]*C2 · .*Codex[\s\S]*anna@example.com/);
+          const choice = paneText(byKey(first, 'pick-codex-C3'));
+          const other = paneText(byKey(first, 'pick-claude-C3'));
+          const order = [chip, 'acme/contacts-import', paneText(byKey(first, 'demo-notice')), 'anna@example.com',
+            choice, other, paneText(byKey(first, 'demo-hint')), 'C1 · Claude', 'C2 · Codex'];
+          let previous = -1;
+          for (const item of order) {
+            const at = history.indexOf(item);
+            assert.ok(at > previous, `${item} out of order in ${history}`);
+            previous = at;
+          }
+          assert.match(history, /3 .*10/);
+          const [choose, exit] = lines(byKey(first, 'demo-hint'));
+          assert.match(choose, /1.*2.*(click the pane|щёлкни по панели|点击面板)/);
+          assert.match(exit, /\/duet,? .*(leave the demo|выйти из демо|退出演示)/);
           assert.match(history, /twice|дважды|两次/);
           for (const key of ['round-limit', 'picks-left', 'send-decisions', 'round-receipt']) assert.equal(byKey(first, key), undefined);
           assert.ok(byKey(first, 'pick-codex-C3') && byKey(first, 'pick-claude-C3'));
@@ -1338,7 +1357,7 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         }
         assert.equal(await engine.render('AbovePrompt'), BELOW);
         assert.equal(await engine.render('SessionMode'), BELOW);
-        if (!rejectRich) await engine.hotkey(pane, digit);
+        if (digit === '1' || !rejectRich) await engine.hotkey(pane, digit);
         else await engine.press(pane, digit === '1' ? 'pick-codex-C3' : 'pick-claude-C3');
         const result = await draw();
         assert.equal(byKey(result, 'pick-codex-C3'), undefined);
@@ -1347,6 +1366,8 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         const agent = digit === '1' ? 'Codex' : 'Claude';
         assert.ok(paneText(result).includes(`${chip} · ${agent} ·`));
         const text = paneText(result);
+        assert.equal(lines(byKey(result, 'demo-hint')).length, 1);
+        assert.match(text, /C3 · .*020 7946[\s\S]*\/duet,? [\s\S]*C1 · Claude[\s\S]*C2 · Codex/);
         assert.match(text, /C1 · .*Claude.*Codex/);
         assert.match(text, /C2 · .*Codex/);
         assert.match(text, new RegExp(`C3 · .*020 7946 ${phone}`));
@@ -1387,22 +1408,35 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
       }
       await engine.press(await draw(), 'leave-demo');
       assert.ok(byKey(await draw(), 'demo'));
+      await engine.command('duet', 'demo');
+      await engine.command('duet');
+      assert.ok(byKey(await draw(), 'demo'));
+      assert.equal(engine.openArgs.at(-1).focus, undefined);
       assert.deepEqual(effects(), before);
       assert.equal((await engine.prompt('hello')).context, undefined);
       assert.deepEqual(await engine.stop(), {});
+      await engine.command('duet', 'demo');
+      write(escalation('C1'));
+      await engine.tick();
+      assert.equal(engine.atoms.get('agent-duet:list').length, 1);
+      const taskOrder = ['esc-C3', 'demo-hint', `task-${sid}`, 'demo-history'];
+      const checkTask = async () => {
+        const pane = await engine.render('Pane', { surface: 'terminal', bodyColumns: 81 });
+        assert.deepEqual(nodes(pane).map(n => n.props.key).filter(key => taskOrder.includes(key)), taskOrder);
+      };
+      await checkTask();
+      await engine.press(await draw(), 'pick-codex-C3');
+      await checkTask();
       if (!rejectRich) {
-        await engine.command('duet', 'demo');
-        write(escalation('C1'));
-        await engine.tick();
         assert.match(paneText(await engine.render('AbovePrompt')), /C1/);
         assert.match(paneText(await engine.render('SessionMode')), /Duet/);
-        assert.equal(engine.atoms.get('agent-duet:list').length, 1);
         await engine.press(await draw(), `task-${sid}`);
         assert.ok(byKey(await draw(), 'pick-codex-C1'));
         assert.equal(byKey(await draw(), 'demo-chip'), undefined);
         await engine.command('duet', 'demo');
         await engine.press(await engine.render('AbovePrompt'), 'open-pane');
         assert.ok(byKey(await draw(), 'pick-codex-C1'));
+        assert.equal(engine.openArgs.at(-1).focus, undefined);
       }
     }
   });
@@ -1447,6 +1481,33 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
     assert.match(warning, /⚠ Codex .*custom \(config\.toml\)/);
     assert.doesNotMatch(warning, /--model other/);
     assert.ok(warning.includes({ en: 'cannot verify', ru: 'нельзя проверить', zh: '无法验证' }[language]));
+    const render = async () => {
+      response.stdout = JSON.stringify(data);
+      return (await engine.command('duet', 'doctor')).text;
+    };
+    Object.assign(check('agy'), { status: 'info', next: null });
+    check('agy').values.found = false;
+    Object.assign(check('engine').values, { sandbox: 'bogus', sandboxSource: 'AGENT_DUET_SANDBOX' });
+    Object.assign(check('engine'), { status: 'fail', next: { key: 'sandbox', values: { sandboxes: ['inherit', 'read-only'] } } });
+    Object.assign(check('timeout').values, { timeoutMin: 'abc', timeoutSource: 'AGENT_DUET_TIMEOUT_MIN' });
+    Object.assign(check('timeout'), { status: 'fail', next: { key: 'timeoutMin', values: {} } });
+    check('directory').next = { key: 'review', values: { base: 'main' } };
+    const settings = await render();
+    assert.match(settings, /^– agy .*(not installed, optional|не установлен, необязателен|未安装，可选)/m);
+    assert.match(settings, /✗ .*bogus \(AGENT_DUET_SANDBOX\).*inherit.*read-only/);
+    assert.match(settings, /✗ BASH_MAX_TIMEOUT_MS=.*abc \(AGENT_DUET_TIMEOUT_MIN\).*0/);
+    assert.match(settings, /--base main.*--kind file --subject <path>[.。].*Claude Code.*\/duet demo/);
+    check('engine').next = { key: 'permissions', values: { permissions: 'default_permissions' } };
+    Object.assign(check('agy'), { status: 'fail', next: { key: 'agy', values: {} } });
+    const missing = await render();
+    assert.match(missing, /✗ .*default_permissions.*--sandbox inherit.*default_permissions/);
+    assert.match(missing, /✗ agy .*AGENT_DUET_AGY_BIN/);
+    Object.assign(check('codex'), { status: 'info', next: null });
+    Object.assign(check('agy').values, { found: true, effort: 'turbo', effortSource: 'AGENT_DUET_EFFORT' });
+    check('agy').next = { key: 'agyEffort', values: { efforts: ['low', 'medium', 'high'] } };
+    const levels = await render();
+    assert.match(levels, /^– Codex /m);
+    assert.match(levels, /✗ agy .*turbo \(AGENT_DUET_EFFORT\).*low.*medium.*high/);
     for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
       response = { exitCode, stdout, stderr: 'secret' };
       const failure = (await engine.command('duet', 'doctor')).text;
@@ -2232,16 +2293,97 @@ await test('each live Claude session imports its own pane choices once across a 
 await test('Stop refuses a live unrelated PID and a stale button without sending TERM', async () => {
   const { engine, sid, write, stateHome } = await languageEngine({ language: 'en' });
   const lock = path.join(stateHome, sid, 'lock');
-  write({ phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000) } });
+  write({ phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000), stopRequests: true } });
   fs.writeFileSync(lock, String(process.pid)); // the test process is alive but owns no runner lock
   await engine.tick();
   const pane = await engine.render('Pane');
   const result = await engine.command('duet', 'stop');
   assert.doesNotMatch(result.text, /Stopping/);
   assert.match(result.text, /verify|belongs|ownership/i);
+  assert.ok(result.text.includes(`node "${DUET}" stop --session ${sid}`));
   fs.writeFileSync(lock, '0');
   if (nodes(pane).some((n) => n.props.key === 'stop')) await engine.press(pane, 'stop');
-  assert.ok(!engine.procs.some((cmd) => cmd.startsWith('kill -TERM')));
+  assert.ok(!engine.procs.some((cmd) => cmd.startsWith('kill') || cmd.includes(' stop --session ')));
+});
+
+await test('Stop with an empty lock verifies the attempt and shows the CLI refusal and manual command', async () => {
+  for (const language of ['en', 'ru', 'zh']) {
+    let exitCode = 2;
+    const calls = [];
+    const reason = 'cannot safely stop process group 456: its leader is gone\n  789 node';
+    const { engine, sid, write, stateHome } = await languageEngine({ language }, {}, undefined, {
+      onProcess(argv, options) {
+        if (argv[2] !== 'stop') return;
+        calls.push(options.env.AGENT_DUET_STOP_ATTEMPT);
+        return { exitCode, stdout: '', stderr: reason };
+      },
+    });
+    const pending = { round: 2, startedAt: ago(1000), stopRequests: true };
+    write({ phase: 'awaiting-codex', pending });
+    fs.writeFileSync(path.join(stateHome, sid, 'lock'), '');
+    await engine.tick();
+    const stop = async () => (await engine.command('duet', 'stop')).text;
+    const refusal = await stop();
+    assert.match(refusal, /remaining processes|оставшиеся процессы|剩余进程/);
+    assert.ok(refusal.includes(reason) && refusal.includes(`node "${DUET}" stop --session ${sid}`), refusal);
+    assert.deepEqual(calls, [JSON.stringify(['claude-me', 2, 'startedAt', pending.startedAt])]);
+    exitCode = 4;
+    assert.match(await stop(), /in time|отведённое время|未及时/);
+    for (const change of [{ owner: 'other' }, { phase: 'queued' }, { pending: { ...pending, round: 3 } },
+      { pending: { ...pending, startedAt: ago(100) } }, { pending: { ...pending, stopRequests: false } }]) {
+      write({ phase: 'awaiting-codex', pending, ...change });
+      assert.ok((await stop()).includes(`stop --session ${sid}`));
+    }
+    assert.equal(calls.length, 2);
+    assert.ok(!engine.procs.some(cmd => cmd.startsWith('kill')));
+  }
+});
+
+await test('/duet stop after SIGKILL verifies the surviving group and keeps the round for retry', async () => {
+  const stateHome = path.join(tmp, 'crashed-runner');
+  const script = path.join(tmp, 'crash-script.json');
+  const calls = path.join(tmp, 'crash-calls.json');
+  const env = { ...baseEnv, AGENT_DUET_HOME: stateHome, FAKE_CODEX_SCRIPT: script,
+    FAKE_CODEX_STATE: calls, AGENT_DUET_KILL_GRACE_MS: '150', AGENT_DUET_TIMEOUT_MS: '15000' };
+  fs.writeFileSync(script, JSON.stringify([{ hang: true, started: true, probePid: true }, turn('approve', [])]));
+  const runner = spawn(process.execPath, [DUET, 'start', '--kind', 'code'], { cwd: repo, env, stdio: 'ignore' });
+  const active = pid => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  };
+  let delegate, leader;
+  try {
+    await waitFor(() => fs.existsSync(calls) && fs.statSync(calls).size > 0, 5000);
+    const id = fs.readdirSync(stateHome).find(entry => fs.existsSync(path.join(stateHome, entry, 'state.json')));
+    const state = () => JSON.parse(fs.readFileSync(path.join(stateHome, id, 'state.json'), 'utf8'));
+    await waitFor(() => state().pending?.promptDelivered);
+    delegate = JSON.parse(fs.readFileSync(calls, 'utf8')).calls[0].pid;
+    const { pending } = state();
+    leader = pending.delegate.pid;
+    runner.kill('SIGKILL');
+    await waitFor(() => runner.signalCode === 'SIGKILL');
+    assert.ok(active(delegate));
+    let expected;
+    const engine = await boot(compiled, { env, cwd: repo, options: { language: 'en' },
+      onProcess(argv, options) { if (argv[2] === 'stop') expected = options.env.AGENT_DUET_STOP_ATTEMPT; },
+    });
+    assert.ok(byKey(await engine.render('Pane'), 'stop'));
+    const stopped = await engine.command('duet', 'stop');
+    assert.match(stopped.text, /Stopped round 1/);
+    assert.equal(expected, JSON.stringify(['claude-me', 1, 'startedAt', pending.startedAt]));
+    assert.ok(!engine.procs.some(cmd => cmd.startsWith('kill')));
+    assert.ok(!active(delegate) && !active(-leader));
+    assert.equal(state().phase, 'codex-failed');
+    assert.equal(state().pending.round, 1);
+    assert.equal(state().pending.threadId, pending.threadId);
+    const retry = duet(['retry', '--session', id], '', env);
+    assert.equal(retry.code, 0, retry.err);
+    assert.equal(state().round, 1);
+    assert.equal(state().rounds.length, 1);
+  } finally {
+    if (runner.exitCode === null && runner.signalCode === null) runner.kill();
+    await waitFor(() => runner.exitCode !== null || runner.signalCode !== null, 5000);
+    for (const pid of [delegate, leader]) if (pid && active(pid)) process.kill(pid, 'SIGKILL');
+  }
 });
 
 await test('Stop selects the focused queued runner and revalidates the running pane button', async () => {

@@ -12,6 +12,8 @@ export const ru: Locale = {
     open: 'Попробовать /duet demo',
     leave: 'Выйти из демо',
     notice: 'Встроенный пример. Ничего не отправляется в Claude или Codex.',
+    choose: 'Выбери вариант мышью или нажми 1 или 2. Если цифры попадают в строку ввода, сначала щёлкни по панели.',
+    exit: 'Введи /duet, чтобы выйти из демо и следить за настоящим ревью.',
     empty: 'Пустой CSV вызывает сбой parse_rows()',
     repro: 'test_empty_csv упал с IndexError (код 1).',
     fix: 'Если заголовка нет, возвращаю пустой список.',
@@ -37,6 +39,9 @@ export const ru: Locale = {
     identity: 'Данные процесса',
     error: 'Не удалось запустить диагностику или прочитать результат. Запусти вручную',
     missing: 'не установлен',
+    optional: 'не установлен, необязателен',
+    sandbox: 'песочница',
+    turnLimit: 'лимит хода (мин)',
     fallback: 'по умолчанию',
     model: 'модель',
     effort: 'усилие',
@@ -59,6 +64,15 @@ export const ru: Locale = {
     node: 'Установи Node 22 или новее.',
     git: 'Установи Git для ревью и сборок.',
     codex: 'Установи Codex или задай AGENT_DUET_CODEX_BIN.',
+    agy: 'Установи agy или задай AGENT_DUET_AGY_BIN.',
+    agyEffort: ({ effortSource }, { efforts }) =>
+      `Выбери для ${effortSource} один из уровней ${efforts.join(', ')}. Укажи семейство модели без уровня или выбери уровень из её имени.`,
+    sandbox: ({ sandboxSource }, { sandboxes }) =>
+      `Выбери для ${sandboxSource} один из режимов ${sandboxes.join(', ')}.`,
+    permissions: (_, { permissions }) =>
+      `У Codex sandbox_mode конфликтует с ${permissions} в config.toml. Запусти с --sandbox inherit или убери ${permissions} из config.toml.`,
+    timeoutMin: ({ timeoutSource }) =>
+      `Задай ${timeoutSource} целым числом минут (0 снимает лимит).`,
     version: 'Проверь codex --version.',
     cache: 'Обнови кеш моделей Codex.',
     uncachedModel: 'Эту модель нельзя проверить локально. Уточни её имя у провайдера.',
@@ -69,7 +83,8 @@ export const ru: Locale = {
     state: 'Задай доступный для записи AGENT_DUET_HOME.',
     visible: 'Git видит каталог сессий. Вынеси AGENT_DUET_HOME за пределы проекта.',
     status: 'Проверь git status.',
-    review: 'Попробуй',
+    review: (_, { base }) =>
+      `Попробуй ${base ? `--base ${base} или ` : ''}--kind file --subject <path>. В Claude Code попробуй /duet demo.`,
     timeout: 'Claude Code прерывает фоновые команды по лимиту. См. docs/configuration.ru.md «12 часов на фоновую команду».',
     language: 'Задай AGENT_DUET_LANGUAGE равным en, ru или zh.',
   },
@@ -143,6 +158,7 @@ export const ru: Locale = {
   toastFailed: (tag: string, failure: string) => `${tag}agent-duet: раунд не завершился — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `Сейчас нет раунда ${engine}, который можно остановить.`,
   stopUnverified: 'Не удалось подтвердить, что процесс относится к выбранному раунду.',
+  stopRemaining: 'Не удалось проверить оставшиеся процессы. Проверь их перед запуском команды вручную.',
   stopForeign: 'Этот раунд ведёт другая сессия Claude.',
   stoppedRound: (round: number) => `Раунд ${round} остановлен. Продолжить можно через retry.`,
   stopTimeout: 'Раннер не подтвердил остановку за отведённое время.',

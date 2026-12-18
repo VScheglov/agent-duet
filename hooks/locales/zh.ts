@@ -6,6 +6,8 @@ export const zh: Locale = {
     open: '试用 /duet demo',
     leave: '退出演示',
     notice: '内置示例。不会向 Claude 或 Codex 发送任何内容。',
+    choose: '点击选项或按 1 或 2。如果数字出现在输入框里，请先点击面板。',
+    exit: '输入 /duet 退出演示，跟进实际审查。',
     empty: '空 CSV 导致 parse_rows() 崩溃',
     repro: 'test_empty_csv 触发 IndexError（退出码 1）。',
     fix: '没有表头时返回空列表。',
@@ -31,6 +33,9 @@ export const zh: Locale = {
     identity: '进程标识',
     error: '无法运行诊断或读取结果。请手动运行',
     missing: '未安装',
+    optional: '未安装，可选',
+    sandbox: '沙盒',
+    turnLimit: '每轮时限（分钟）',
     fallback: '默认',
     model: '模型',
     effort: '推理强度',
@@ -53,6 +58,15 @@ export const zh: Locale = {
     node: '请使用 Node 22 或更高版本。',
     git: '请安装 Git 以审查和构建。',
     codex: '请安装 Codex 或设置 AGENT_DUET_CODEX_BIN。',
+    agy: '请安装 agy 或设置 AGENT_DUET_AGY_BIN。',
+    agyEffort: ({ effortSource }, { efforts }) =>
+      `请将 ${effortSource} 设为 ${efforts.join('、')} 之一。请使用不带固定级别的模型系列名，或选择与模型名一致的级别。`,
+    sandbox: ({ sandboxSource }, { sandboxes }) =>
+      `请将 ${sandboxSource} 设为 ${sandboxes.join('、')} 之一。`,
+    permissions: (_, { permissions }) =>
+      `Codex 的 sandbox_mode 与 config.toml 中的 ${permissions} 冲突。请用 --sandbox inherit 启动，或从 config.toml 中删除 ${permissions}。`,
+    timeoutMin: ({ timeoutSource }) =>
+      `请将 ${timeoutSource} 设为整数分钟数（0 表示不限时）。`,
     version: '请检查 codex --version。',
     cache: '请刷新 Codex 模型缓存。',
     uncachedModel: '无法验证此模型。请向提供商确认模型名称。',
@@ -63,7 +77,8 @@ export const zh: Locale = {
     state: '请将 AGENT_DUET_HOME 设为可写目录。',
     visible: 'Git 可见状态目录。请将 AGENT_DUET_HOME 移到项目外。',
     status: '请检查 git status。',
-    review: '请尝试',
+    review: (_, { base }) =>
+      `请尝试 ${base ? `--base ${base} 或 ` : ''}--kind file --subject <path>。在 Claude Code 中可以试用 /duet demo。`,
     timeout: 'Claude Code 达到上限会停止后台命令。参见 docs/configuration.zh-CN.md「将后台命令时限设为 12 小时」。',
     language: '请将 AGENT_DUET_LANGUAGE 设为 en、ru 或 zh。',
   },
@@ -137,6 +152,7 @@ export const zh: Locale = {
   toastFailed: (tag: string, failure: string) => `${tag}agent-duet: 本轮未完成 — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `当前没有可停止的 ${engine} 轮次。`,
   stopUnverified: '无法确认该进程属于所选轮次。',
+  stopRemaining: '无法验证剩余进程。请先核对这些进程，再手动运行以下命令。',
   stopForeign: '本轮由另一个 Claude 会话负责。',
   stoppedRound: (round: number) => `第 ${round} 轮已停止。可使用 retry 继续。`,
   stopTimeout: '运行器未及时确认停止请求。',

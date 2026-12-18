@@ -6,7 +6,9 @@
 
 After a crash, use `status`. For an interrupted start without a round, use `discard`. Otherwise `retry` checks the previous delegate’s process group, start time and command and stops a matching group before resuming. Answers already recorded with the round need no resubmission.
 
-If the runner dies, the group leader stops remaining processes when the delegate exits. To stop the group sooner, use `stop --session <id>`. This keeps the saved round, branch and worktree. If the leader has gone but the group is still present, the runner lists the processes and refuses to signal them. Wait for them to exit before trying `retry`, `finish`, `discard` or a new start in that worktree.
+If the runner dies, the group leader stops the other members of its group when the delegate exits. To stop the group sooner, use `/duet stop` or `stop --session <id>`. This keeps the saved round, branch and worktree. If the leader has gone but the group is still present, the runner lists the processes and refuses to signal them. Wait for them to exit before trying `retry`, `finish`, `discard` or a new start in that worktree.
+
+The runner stops the delegate’s own process group. When asked to exit, Codex also stops its command groups. A detached process or a command left behind when the delegate was killed can outlive the turn and change files after the snapshot. In a build, the runner warns about processes still working in the worktree or its subdirectories. It does not stop them. Wait for them to exit or stop them yourself before continuing. `finish` still compares the worktree with the approved tree.
 
 If `git worktree add` fails, check the exit code and `post-checkout` hook. The runner removes its own worktree and branch when it can verify them. If cleanup fails, fix the reported problem and use the printed `discard --session <id>` command before repeating `start`.
 

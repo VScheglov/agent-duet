@@ -36,6 +36,8 @@ Choose a phone number in the demo. It needs no second account and uses no tokens
 /duet demo
 ```
 
+Click a choice or press `1` or `2`, then type `/duet` to leave the demo.
+
 For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy. [Allow 12-hour background commands](docs/configuration.md#allow-12-hour-background-commands-recommended).
 
 Check your setup.

@@ -71,8 +71,22 @@ function shellSetting(words) {
     if (literalWord(words[i]) === '--') i++;
     name = literalWord(words[i++]);
   }
-  if (name === 'trap' || name === 'emulate') return 'unknown';
+  if (name === 'trap') return 'masked';
+  if (name === 'emulate') return 'unknown';
   if (!['set', 'setopt', 'unsetopt'].includes(name)) return null;
+  // Look past unfamiliar flags too: noexec can skip the check and still exit 0.
+  for (let j = i; j < words.length; j++) {
+    let option = literalWord(words[j]);
+    if (name === 'set') {
+      if (!/^[-+][a-zA-Z]+$/.test(option)) break;
+      if (/^-[a-zA-Z]*n/.test(option)) return 'masked';
+      if (!option.endsWith('o')) continue;
+      const enable = option.startsWith('-');
+      option = literalWord(words[++j]);
+      if (!enable) continue;
+    }
+    if (option?.replaceAll('_', '').toLowerCase() === (name === 'unsetopt' ? 'exec' : 'noexec')) return 'masked';
+  }
   let errexit = false;
   let nounset = false;
   while (i < words.length) {
@@ -158,8 +172,9 @@ function commandParts(command) {
   const addSegment = (end, body = '') => {
     endWord(end);
     if (!words.length) return false;
-    if (hidesExit(words, inlineInput)) unsupported = true;
-    segments.push({ command: words.join(' ') + body, simple, expansion, setting: shellSetting(words) });
+    const setting = shellSetting(words);
+    if (setting === 'masked' || hidesExit(words, inlineInput)) unsupported = true;
+    segments.push({ command: words.join(' ') + body, simple, expansion, setting });
     words = [];
     simple = true;
     inlineInput = false;

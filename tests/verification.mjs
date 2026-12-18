@@ -106,12 +106,38 @@ export async function matchingTests(test, dir) {
         } }));
         for (const claim of [last, command]) {
           const receipt = await confirmVerification({ checks: [{ command: claim, outcome: 'failed', note: '' }] }, file);
-          assert.equal(receipt.checks[0].confirmation, claim === last ? expected : 'confirmed', command);
+          assert.equal(receipt.checks[0].confirmation, claim === last || prefix.startsWith('trap ') ? expected : 'confirmed', command);
+        }
+      }
+    }
+  });
+  await test('verification matching: traps and noexec invalidate the entire event', async () => {
+    const masked = ['trap "exit 0" EXIT', 'builtin trap "exit 0" EXIT', 'command trap "exit 0" EXIT',
+      'FOO=1 command -- builtin "trap" "" EXIT', 'set -n', 'set -en', 'set -fxn', 'set -o noexec',
+      "builtin set '-o' NO_EXEC", 'setopt noexec', 'setopt NO_EXEC', 'setopt errexit n_oExEc', 'unsetopt exec'];
+    const commands = [
+      ['set -e; trap "exit 0" EXIT; node --check app.js; node --test smoke.js', 'node --test smoke.js'],
+      ['npm test && trap "exit 0" EXIT', 'npm test'],
+      ...masked.flatMap(setting => [' && ', '; '].map(op => [setting + op + 'npm test', 'npm test'])),
+    ];
+    for (const [command, segment] of commands) {
+      for (const exit_code of [0, 1]) {
+        fs.writeFileSync(file, JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command, exit_code } }));
+        for (const claim of [segment, command]) {
+          const outcome = exit_code ? 'failed' : 'passed';
+          const receipt = await confirmVerification({ checks: [{ command: claim, outcome, note: '' }] }, file);
+          assert.equal(receipt.checks[0].confirmation, 'unconfirmed', `${command} (${outcome}, ${claim})`);
         }
       }
     }
   });
   for (const { name, claim, events, want, selected, outcome = 'passed' } of [
+    ...['emulate -L sh', 'set -q', 'set -f', 'set +n', 'set +o noexec', 'setopt exec', 'set -- -n'].map(setting => ({
+      name: `success after ${setting} still proves the check ran`, claim: 'npm test',
+      events: [[`${setting}; npm test`, 0]], want: 'confirmed',
+    })),
+    { name: 'traps inside a named script are outside the event', claim: 'sh test.sh', events: [['sh test.sh', 0]], want: 'confirmed' },
+    { name: 'bash syntax check keeps its prior result', claim: 'bash -n script.sh', events: [['bash -n script.sh', 0]], want: 'unconfirmed' },
     ...['set -e', 'set -eu', 'set -euo pipefail', 'set -uxe', 'set -o errexit -o nounset',
       'set -x; set -e; set -o pipefail', 'setopt errexit', 'setopt ERR_EXIT NO_UNSET pipe_fail xtrace',
       'builtin set -e', 'command -- set -u', 'set -e; builtin setopt xtrace'].map(setting => ({

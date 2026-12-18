@@ -8,6 +8,7 @@
 //                        {"fail": "message"}                exit 1 with the message on stderr
 //                      any entry may add "descendant": "stdout" | "quiet" | "writer": a child that ignores
 //                      SIGTERM and either keeps our stdout open or holds no pipe at all,
+//                      "descendant": "detached": a child in a separate group and a nested directory,
 //                      "write": {"file": "text"}: files the implementer writes (build mode),
 //                      "commands": [{"command": "node --test", "exit_code": 0, "status": "completed"}]:
 //                      shell events only (never executed); completed: false emits just the start,
@@ -45,7 +46,7 @@ if (step?.probeEnv) call.gitSelectors = step.probeEnv.filter((key) => key in pro
 state.calls.push(call);
 fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
 
-// Like a stuck MCP server: ignores SIGTERM, outlives us.
+// Like a stuck MCP server: ignores SIGTERM or detaches and outlives us.
 function stubbornDescendant(kind) {
   const writer = `
     const fs = require('node:fs');
@@ -58,9 +59,13 @@ function stubbornDescendant(kind) {
       process.exit(0);
     }, 20);
     setTimeout(() => process.exit(1), 20000);`;
-  const args = kind === 'writer' ? ['-e', writer, '--', '--api-key=duet-test-marker']
+  const detached = kind === 'detached';
+  if (detached) fs.mkdirSync('nested', { recursive: true });
+  const args = detached ? ['-e', 'setTimeout(() => {}, 60000)', '--', '--api-key=duet-test-marker']
+    : kind === 'writer' ? ['-e', writer, '--', '--api-key=duet-test-marker']
     : ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"];
   const child = spawn(process.execPath, args, {
+    detached, cwd: detached ? 'nested' : undefined,
     stdio: kind === 'stdout' ? ['ignore', 'inherit', 'inherit'] : 'ignore',
   });
   child.unref();

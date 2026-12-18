@@ -7,6 +7,8 @@ export const en = {
     open: 'Try /duet demo',
     leave: 'Leave demo',
     notice: 'Built-in example. Nothing is sent to Claude or Codex.',
+    choose: 'Click a choice or press 1 or 2. If the keys go to the prompt, click the pane first.',
+    exit: 'Type /duet to leave the demo and follow a real review.',
     empty: 'Empty CSV crashes parse_rows()',
     repro: 'test_empty_csv failed with IndexError (exit 1).',
     fix: 'Return an empty list when there is no header.',
@@ -32,6 +34,9 @@ export const en = {
     identity: 'Process identity',
     error: 'Could not run or read diagnostics. Run manually',
     missing: 'not installed',
+    optional: 'not installed, optional',
+    sandbox: 'sandbox',
+    turnLimit: 'turn limit (min)',
     fallback: 'default',
     model: 'model',
     effort: 'effort',
@@ -54,6 +59,15 @@ export const en = {
     node: 'Use Node 22 or later.',
     git: 'Install Git for reviews and builds.',
     codex: 'Install Codex or set AGENT_DUET_CODEX_BIN.',
+    agy: 'Install agy or set AGENT_DUET_AGY_BIN.',
+    agyEffort: ({ effortSource }: { effortSource: string }, { efforts }: { efforts: string[] }) =>
+      `Set ${effortSource} to ${efforts.join(', ')}. Use a model family without a fixed level or match its level.`,
+    sandbox: ({ sandboxSource }: { sandboxSource: string }, { sandboxes }: { sandboxes: string[] }) =>
+      `Set ${sandboxSource} to ${sandboxes.join(', ')}.`,
+    permissions: (_: unknown, { permissions }: { permissions: string }) =>
+      `Codex sandbox_mode conflicts with ${permissions} in config.toml. Start with --sandbox inherit or remove ${permissions} from config.toml.`,
+    timeoutMin: ({ timeoutSource }: { timeoutSource: string }) =>
+      `Set ${timeoutSource} to a whole number of minutes (0: no limit).`,
     version: 'Check codex --version.',
     cache: 'Refresh the Codex model cache.',
     uncachedModel: 'The runner cannot verify this model. Check it with your provider.',
@@ -64,7 +78,8 @@ export const en = {
     state: 'Set AGENT_DUET_HOME to a writable directory.',
     visible: 'Git sees the state directory. Move AGENT_DUET_HOME outside the project.',
     status: 'Check git status.',
-    review: 'Try',
+    review: (_: unknown, { base }: { base?: string }) =>
+      `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /duet demo.`,
     timeout: 'Claude Code stops background calls at the cap. See docs/configuration.md “Allow 12-hour background commands”.',
     language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
   },
@@ -138,6 +153,7 @@ export const en = {
   toastFailed: (tag: string, failure: string) => `${tag}agent-duet: round did not finish — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `There is no ${engine} round to stop right now.`,
   stopUnverified: 'Could not verify that this process belongs to the selected round.',
+  stopRemaining: 'Could not verify the remaining processes. Check them before running the command manually.',
   stopForeign: 'This round belongs to another Claude session.',
   stoppedRound: (round: number) => `Stopped round ${round}. Resume with retry.`,
   stopTimeout: 'The runner did not acknowledge the stop request in time.',

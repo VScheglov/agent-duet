@@ -36,6 +36,8 @@ Claude 会修复问题，或在有异议时给出依据。审查方会复核修�
 /duet demo
 ```
 
+点击选项或按 `1` 或 `2`，输入 `/duet` 退出演示。
+
 要在 macOS 或 Linux 上进行实际审查，需要 Claude Code 2.1.300+、Node.js 22+ 和 git。请先登录 Codex CLI 或 agy，并[允许后台命令运行 12 小时](docs/configuration.zh-CN.md#将后台命令时限设为-12-小时推荐)。
 
 检查配置。

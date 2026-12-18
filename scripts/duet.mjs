@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { confirmVerification, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
 import { checkQuotes, quoteCheckLine, recitesQuote } from './quotes.mjs';
 import { claimSessionDir, duetEnv, stateRoot } from './config.mjs';
-import { AGY_BIN, AGY_READ_ONLY, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
+import { AGY_BIN, AGY_READ_ONLY, EFFORTS as AGY_EFFORTS, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '..');
@@ -227,6 +227,11 @@ function checkSandbox(value) {
   if (!SANDBOXES.includes(value)) throw new UsageError(`--sandbox must be one of: ${SANDBOXES.join(', ')}`);
   return value;
 }
+
+const defaultSandbox = () => duetEnv('SANDBOX') || 'inherit';
+const sandboxConflict = (engine, sandbox, catalog) =>
+  engine === 'codex' && sandbox !== 'inherit' ? (catalog ?? codexCatalog()).permissions : null;
+const startTimeout = option => toCount(option ?? duetEnv('TIMEOUT_MIN') ?? 0, 'timeout-min');
 
 function checkToken(value, name, re) {
   if (value == null || value === '') return null;
@@ -606,6 +611,11 @@ function lockHolder(st) {
   }
 }
 
+function programName(name) {
+  const safe = path.basename(name).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
+  return [...safe].slice(0, 48).join('');
+}
+
 function groupError(pgid, reason) {
   // Descendants may have credentials in their arguments. Request executable names only.
   const list = (...fields) => spawnSync('ps', ['-axww', '-o', 'pid=', '-o', 'pgid=', ...fields],
@@ -616,11 +626,78 @@ function groupError(pgid, reason) {
   for (const line of (ps.stdout ?? '').split('\n')) {
     const match = /^(\d+)\s+(\d+)(?:\s+(.+))?$/.exec(line.trim());
     if (Number(match?.[2]) !== pgid) continue;
-    const name = path.basename(match[3] ?? '');
+    const name = programName(match[3] ?? '');
     members.push(`  ${match[1]}${name && name !== '?' && name !== '-' ? ' ' + name : ''}`);
   }
   return new UsageError(`cannot safely stop process group ${pgid}: ${reason}. Retry once its processes exit:\n`
     + (members.join('\n') || '  cannot list processes; check ps'));
+}
+
+// A cwd is evidence of a possible writer, never authority to signal it.
+function worktreeProcesses(worktree) {
+  const found = new Map();
+  const uid = process.getuid();
+  const options = { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 };
+  const root = realPath(worktree);
+  const inside = dir => path.isAbsolute(dir) && containsPath(root, dir);
+  if (process.platform === 'linux') {
+    let readable = false;
+    for (const id of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(id)) continue;
+      const dir = '/proc/' + id;
+      try {
+        if (fs.statSync(dir).uid !== uid) continue;
+        const cwd = fs.readlinkSync(dir + '/cwd');
+        readable = true;
+        if (inside(cwd)) found.set(Number(id), fs.readFileSync(dir + '/comm', 'utf8'));
+      } catch {} // Processes can exit or deny access between reads.
+    }
+    if (!readable) return null;
+  } else {
+    const list = spawnSync('lsof', ['-a', '-d', 'cwd', '-u', String(uid), '-Fpcn'], options);
+    if (list.error || ![0, 1].includes(list.status) || !/^p\d+$/m.test(list.stdout) || !/^n\//m.test(list.stdout)) return null;
+    let pid, name;
+    for (const field of list.stdout.split('\n')) {
+      if (field[0] === 'p') { pid = Number(field.slice(1)); name = ''; }
+      if (field[0] === 'c') name = field.slice(1);
+      if (field[0] === 'n' && pid > 0 && inside(field.slice(1))) found.set(pid, name);
+    }
+  }
+  if (!found.size) return found;
+  const ps = spawnSync('ps', ['-ax', '-o', 'pid=', '-o', 'ppid='], options);
+  if (ps.error || ps.status !== 0) return null;
+  const parents = new Map();
+  for (const line of ps.stdout.trim().split('\n')) {
+    const [pid, parent] = line.trim().split(/\s+/).map(Number);
+    parents.set(pid, parent);
+    if (parent === process.pid) found.delete(pid);
+  }
+  if (!parents.has(process.pid)) return null;
+  for (let pid = process.pid; pid; pid = parents.get(pid)) found.delete(pid);
+  return found;
+}
+
+async function worktreeWarnings(st) {
+  if (st.kind !== 'build') return [];
+  const unavailable = ['Warning: could not list processes in the worktree.'];
+  try {
+    const first = worktreeProcesses(st.subject.worktree);
+    if (!first) return unavailable;
+    if (!first.size) return [];
+    await sleep(500);
+    const second = worktreeProcesses(st.subject.worktree);
+    if (!second) return unavailable;
+    const lines = [];
+    for (const [pid, name] of second) {
+      if (!first.has(pid)) continue;
+      lines.push(`  ${pid} ${programName(name) || '?'}`);
+    }
+    return lines.length ? [
+      'Warning: these processes are still running in the worktree and can change files after the snapshot.',
+      'The runner did not stop them. Wait for them to exit or stop them before continuing.',
+      ...lines,
+    ] : [];
+  } catch { return unavailable; }
 }
 
 function verifiedLeader(old) {
@@ -803,6 +880,7 @@ async function cmdStop(o) {
       current.pending.error = STOPPED;
       current.phase = 'codex-failed';
       saveState(current);
+      for (const line of await worktreeWarnings(current)) console.log(line);
       return;
     } finally { release(); }
   }
@@ -818,6 +896,7 @@ async function cmdStop(o) {
     const same = current.pending?.round === p.round && current.pending[key] === p[key];
     if (same && current.phase === 'codex-failed' && current.pending.error === STOPPED) {
       console.log(`agent-duet ${st.id}: stopped round ${p.round} on request`);
+      for (const line of await worktreeWarnings(current)) console.log(line);
       return;
     }
     if (!same || !['queued', 'awaiting-codex'].includes(current.phase)) {
@@ -1477,8 +1556,7 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
         tierTimer = setTimeout(lookForTier, TIER_POLL_MS);
       }
     };
-    // A process group of its own: timeout and cancel take down the whole tree (the codex
-    // wrapper, its native binary, MCP servers, shell commands), not only the wrapper.
+    // Timeout and cancel target the delegate's group. Commands can have groups of their own.
     const bin = agy ? AGY_BIN : CODEX_BIN;
     // The branch can change while waiting for a slot. Check at launch, including on retries.
     if (st.kind === 'build') {
@@ -1775,7 +1853,7 @@ function normalizeReply(raw) {
 
 // ---------------------------------------------------------------- ledger
 
-const sameRuling = (a, b) => b && a.notes === b.notes && a.status === b.status;
+const sameRuling = (a, b) => b && a.round === b.round && a.notes === b.notes && a.status === b.status;
 
 function recordRequestRuling(st, { status, notes }) {
   st.requestRuling = { status, notes: notes.trim(), round: st.round };
@@ -2566,6 +2644,19 @@ function issuesForAuthor(activeIssues) {
 // One implementation turn of Codex. The caller holds the session lock.
 async function runBuildTurn(st, round, review) {
   boundary = newBoundary();
+  try {
+    await submitBuildTurn(st, round, review);
+  } catch (err) {
+    // failTurn and queue cancellation persist the failure before this scan.
+    const warnings = await worktreeWarnings(st);
+    if (warnings.length) console.error(data(warnings.join('\n')));
+    throw err;
+  }
+  const warnings = await worktreeWarnings(st);
+  process.stdout.write(`${renderBuildSummary(st, null, warnings)}\n`);
+}
+
+async function submitBuildTurn(st, round, review) {
   clearApproval(st);
   const conversation = await roundConversation(st, round);
   const activeIssues = openIssues(st);
@@ -2586,11 +2677,16 @@ async function runBuildTurn(st, round, review) {
         REQUEST_RULING: requestRulingBlock(st),
       });
   if (round > 1 && !conversation.threadId) prompt = restoreContext(st, round, initial(), prompt);
+  const retry = !!st.pending;
   const release = await beginAttempt(st, round, { ...conversation, review });
   const { startedAt } = st.pending;
 
   let res;
   try {
+    if (retry || round > 1) {
+      const before = await worktreeWarnings(st);
+      if (before.length) console.log(data(before.join('\n')));
+    }
     res = await runCodex(st, round, prompt, conversation.threadId, BUILD_SCHEMA);
   } finally {
     release();
@@ -2629,10 +2725,9 @@ async function runBuildTurn(st, round, review) {
   delete st.pending;
   st.phase = 'awaiting-review';
   saveState(st);
-  process.stdout.write(`${renderBuildSummary(st)}\n`);
 }
 
-function renderBuildSummary(st, approvalCheck = null) {
+function renderBuildSummary(st, approvalCheck = null, warnings = []) {
   boundary = newBoundary();
   const last = st.rounds.at(-1);
   const requestDecision = st.decision?.cause === 'request-check';
@@ -2641,6 +2736,7 @@ function renderBuildSummary(st, approvalCheck = null) {
     `## agent-duet ${st.id} · build · round ${st.round}/${st.maxRounds} (${duration(last.startedAt, last.finishedAt)})`,
     ...(requestDecision ? requestQuestionLines(st) : []),
     `Worktree: ${worktree} (branch ${branch})`,
+    ...warnings,
     modelLine(st),
     ...engineWarnings(st),
     ...(requestDecision ? [] : requestCheckLines(st)),
@@ -3661,7 +3757,7 @@ function reviewBase(cwd) {
 }
 
 function reviewHint(base) {
-  return `Try ${base ? `--base ${base}, ` : ''}--kind file --subject <path>, or /duet demo in Claude Code.`;
+  return `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /duet demo.`;
 }
 
 function versionOf(bin) {
@@ -3699,23 +3795,39 @@ function cmdDoctor(o) {
     const { selected, choice, listed, problem } = localChoice(id, id === engine ? engineOverrides() : {}, catalog);
     const file = id === 'codex' ? 'config.toml' : 'settings.json';
     const origin = key => choice[key] ? envSource(key.toUpperCase()) : selected[key] ? file : 'default';
-    return { values: { ...selected, modelSource: origin('model'), effortSource: origin('effort') }, listed, problem };
+    const values = { ...selected, modelSource: origin('model'), effortSource: origin('effort') };
+    if (id === 'agy' && id === engine && (!problem || problem.key === 'effort')) {
+      try { checkAgyChoice(choice.model, choice.effort, { offline: true }); }
+      catch { return { values, problem: { key: 'agyEffort', values: { efforts: AGY_EFFORTS } } }; }
+    }
+    return { values, listed, problem };
   };
+  function addEngine(id, bin, values, problem, warning, hints) {
+    const selected = id === engine;
+    if (!bin) return add(id, { ...values, found: false }, selected ? 'fail' : 'info', selected ? id : null);
+    const key = problem?.key ?? warning;
+    add(id, { ...values, found: true }, selected && problem ? 'fail' : key ? 'warn' : 'ok', key, problem?.values ?? hints);
+  }
   const codex = executable(CODEX_BIN);
   const version = versionOf(codex);
   const catalog = codexCatalog();
   const { values, listed, problem } = settings('codex', catalog);
   const cached = !!catalog.models?.length;
-  const key = problem?.key ?? (!codex ? 'codex' : listed === false ? 'uncachedModel' : !version ? 'version' : !cached ? 'cache' : null);
-  const hints = key === 'uncachedModel' ? { models: listedModels(catalog.models) } : problem?.values;
-  add('codex', { bin: codex ?? CODEX_BIN, found: !!codex, version, ...values, listed, permissions: catalog.permissions, cached },
-    engine === 'codex' && (!codex || problem) ? 'fail' : key ? 'warn' : 'ok', key, hints);
+  const key = listed === false ? 'uncachedModel' : !version ? 'version' : !cached ? 'cache' : null;
+  addEngine('codex', codex, { bin: codex ?? CODEX_BIN, version, ...values, listed, permissions: catalog.permissions, cached },
+    problem, key, key === 'uncachedModel' ? { models: listedModels(catalog.models) } : undefined);
   const agy = executable(AGY_BIN);
   const alternate = settings('agy');
-  add('agy', { bin: agy ?? AGY_BIN, found: !!agy, ...alternate.values, checked: false },
-    alternate.problem ? 'fail' : 'ok', alternate.problem?.key);
+  addEngine('agy', agy, { bin: agy ?? AGY_BIN, ...alternate.values, checked: false }, alternate.problem);
   const found = engine === 'codex' ? codex : engine === 'agy' ? agy : null;
-  add('engine', { engine, source }, found ? 'ok' : 'fail', found ? null : 'engine', { other: alternative(engine) });
+  const sandbox = defaultSandbox();
+  const sandboxSource = duetEnv('SANDBOX') ? envSource('SANDBOX') : 'default';
+  const selection = { engine, source, sandbox, sandboxSource };
+  try {
+    const permissions = sandboxConflict(engine, checkSandbox(sandbox), catalog);
+    if (permissions) add('engine', selection, 'fail', 'permissions', { permissions });
+    else add('engine', selection, found ? 'ok' : 'fail', found ? null : 'engine', { other: alternative(engine) });
+  } catch { add('engine', selection, 'fail', 'sandbox', { sandboxes: SANDBOXES }); }
 
   const cwd = process.cwd();
   const access = stateAccess();
@@ -3750,7 +3862,10 @@ function cmdDoctor(o) {
   const raw = process.env.BASH_MAX_TIMEOUT_MS;
   const ms = raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
   const short = !ms || ms < 7200000;
-  add('timeout', { ms }, short ? 'warn' : 'ok', short ? 'timeout' : null);
+  const timeoutSource = duetEnv('TIMEOUT_MIN') != null ? envSource('TIMEOUT_MIN') : 'default';
+  try {
+    add('timeout', { ms, timeoutMin: startTimeout(), timeoutSource }, short ? 'warn' : 'ok', short ? 'timeout' : null);
+  } catch { add('timeout', { ms, timeoutMin: duetEnv('TIMEOUT_MIN'), timeoutSource }, 'fail', 'timeoutMin'); }
   try {
     const choice = startLanguage(undefined, true);
     add('language', { language: choice.language ?? null, source: choice.source });
@@ -3762,6 +3877,7 @@ function cmdDoctor(o) {
 }
 
 function doctorLine({ id, status, values: v, next }) {
+  if (status === 'info') return `info ${id === 'agy' ? 'agy' : 'Codex'} ${v.bin} (not installed, optional)`;
   const selection = `model ${v.model ?? 'default'}, effort ${v.effort ?? 'default'} (model from ${v.modelSource}, effort from ${v.effortSource})`;
   const cache = !v.cached ? 'cache unavailable, cannot verify model' : v.listed === null ? 'cache present'
     : v.listed ? 'model in the cache' : 'model not in the cache';
@@ -3771,10 +3887,10 @@ function doctorLine({ id, status, values: v, next }) {
     ps: `ps: process identity ${v.readable ? 'readable' : 'unavailable'}`,
     codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : 'missing'}), ${selection}, ${cache}${v.permissions ? ', ' + v.permissions + ' (use --sandbox inherit)' : ''}`,
     agy: `agy ${v.bin} (${v.found ? 'found' : 'not installed'}), ${selection}, model not checked`,
-    engine: `Engine ${v.engine} (${v.source})`,
+    engine: `Engine ${v.engine} (${v.source}), sandbox ${v.sandbox} (${v.sandboxSource})`,
     state: `State ${v.path} (${v.access})`,
     directory: v.branch ? `Git ${v.branch}, changed files: ${v.changed ?? '?'}` : 'No Git work tree',
-    timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? 'unset or invalid'}`,
+    timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? 'unset or invalid'}, turn limit ${v.timeoutMin} min (${v.timeoutSource})`,
     language: `Language ${v.language ?? 'auto'} (${v.source})`,
   }[id];
   const args = next?.values ?? {};
@@ -3782,6 +3898,11 @@ function doctorLine({ id, status, values: v, next }) {
     node: 'Use Node 22 or later.', git: 'Install Git for reviews and builds.',
     ps: 'Make ps available in PATH and allow it to read the process group, start time and command.',
     codex: 'Install Codex or set AGENT_DUET_CODEX_BIN.', version: 'Check codex --version.',
+    agy: 'Install agy or set AGENT_DUET_AGY_BIN.',
+    agyEffort: `Set ${v.effortSource} to ${AGY_EFFORTS.join(', ')}. Use a model family without a fixed level or match its level.`,
+    sandbox: `Set ${v.sandboxSource} to ${SANDBOXES.join(', ')}.`,
+    permissions: permissionConflict(args.permissions),
+    timeoutMin: `Set ${v.timeoutSource} to a whole number of minutes (0: no limit).`,
     cache: 'Refresh the Codex model cache.',
     uncachedModel: 'The runner cannot verify this model. Check it with your provider.',
     model: `Choose a valid model${args.models?.length ? ' with --model ' + args.models.join(' or --model ') : ''}.`,
@@ -3820,16 +3941,14 @@ async function cmdStart(o) {
     }
     if (!hasOwnerRequest(brief)) throw new UsageError("the brief needs a non-empty `## Owner's request` section (ASCII apostrophe), quoting the owner's own words");
   }
-  const sandbox = o.kind === 'audit' ? 'read-only' : checkSandbox(o.sandbox ?? (duetEnv('SANDBOX') || 'inherit'));
-  if (engine === 'codex' && sandbox !== 'inherit') {
-    const { permissions } = codexCatalog();
-    if (permissions) throw new UsageError(o.kind === 'audit'
-      ? `Codex audits require read-only sandbox_mode. Remove ${permissions} from config.toml or choose --engine agy.`
-      : permissionConflict(permissions));
-  }
+  const sandbox = o.kind === 'audit' ? 'read-only' : checkSandbox(o.sandbox ?? defaultSandbox());
+  const permissions = sandboxConflict(engine, sandbox);
+  if (permissions) throw new UsageError(o.kind === 'audit'
+    ? `Codex audits require read-only sandbox_mode. Remove ${permissions} from config.toml or choose --engine agy.`
+    : permissionConflict(permissions));
   // Every option is checked before the session's directory exists: a refusal leaves nothing behind.
   const maxRounds = o.kind === 'audit' ? 1 : o['max-rounds'] ? toInt(o['max-rounds'], 'max-rounds') : 10;
-  const timeoutMin = toCount(o['timeout-min'] ?? duetEnv('TIMEOUT_MIN') ?? 0, 'timeout-min');
+  const timeoutMin = startTimeout(o['timeout-min']);
   const choice = codexChoice(o, engineOverrides(), engine);
   const here = fs.realpathSync(process.cwd());
   if (containsPath(realPath(STATE_HOME), here)) {

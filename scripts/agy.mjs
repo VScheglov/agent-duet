@@ -10,7 +10,7 @@ import { confirmVerification } from './verification.mjs';
 
 export const AGY_BIN = duetEnv('AGY_BIN') || 'agy';
 export const AGY_HOME = duetEnv('AGY_HOME') || path.join(os.homedir(), '.gemini', 'antigravity-cli');
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const LEVEL_SUFFIX = /-(low|medium|high|xhigh|max)$/i;
 const CATALOG_UNAVAILABLE = 'agy models unavailable; model check skipped (check the network or VPN)';
 let catalog; // undefined: not fetched; null: unavailable. One fetch per runner invocation.
@@ -119,9 +119,9 @@ function catalogModel(available, name) {
 
 // Keep CLI choices separate from the effective slug and its sources. A settings model
 // fixes its default level, but an explicit --effort overrides that level within its family.
-export function checkAgyChoice(model, effort, { switchEffort = false } = {}) {
+export function checkAgyChoice(model, effort, { switchEffort = false, offline = false } = {}) {
   if (effort && !EFFORTS.includes(effort)) throw new Error(`unknown agy effort: ${effort}; known: ${EFFORTS.join(', ')}`);
-  const available = agyCatalog();
+  const available = offline ? null : agyCatalog();
   const choice = resolveAgyChoice(model, effort, agyDefaults(), available, switchEffort);
   // Keep the catalog with the session. Subsequent processes can display observed
   // slugs without a network or keychain operation, even after settings change.

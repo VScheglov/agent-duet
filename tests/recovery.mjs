@@ -43,8 +43,8 @@ export async function recoveryTests(test) {
       FAKE_CODEX_STATE: calls, FAKE_CODEX_SCRIPT: script,
     };
     const children = [];
-    const start = args => {
-      const child = spawn(process.execPath, [runner, ...args], { cwd, env, stdio: 'ignore' });
+    const start = (args, stdio = 'ignore') => {
+      const child = spawn(process.execPath, [runner, ...args], { cwd, env, stdio });
       children.push(child);
       return child;
     };
@@ -233,6 +233,102 @@ export async function recoveryTests(test) {
     try { process.kill(pid, 0); return false; }
     catch (err) { return err.code === 'ESRCH'; }
   };
+
+  await scenario('build warns about a detached writer after submission, before another turn, on failure and on stop',
+    async ({ dir, cwd, run, start, calls, script, states, ledger }) => {
+      prepareBuild(cwd);
+      write(script, [{ ...implemented, descendant: 'detached' }, { fail: 'fixture' }, { hang: true, started: true }, implemented]);
+      const first = run(...build);
+      const pid = Number(fs.readFileSync(calls + '.pids', 'utf8'));
+      assert.ok(Number.isSafeInteger(pid) && pid > 1);
+      const warned = text => {
+        assert.match(text, /still running in the worktree.*change files after the snapshot/);
+        assert.match(text, /did not stop them.*Wait.*or stop them/);
+        assert.match(text, new RegExp(`^  ${pid} node(?:js)?$`, 'm'));
+        assert.doesNotMatch(text, /--api-key|duet-test-marker/);
+        assert.ok(!gone(pid));
+      };
+      try {
+        assert.equal(first.status, 0, first.stderr);
+        const [{ id }] = states();
+        const evidence = /BEGIN DATA ([a-f0-9]{32})\n(Worktree: [\s\S]*?)\nEND DATA \1/.exec(first.stdout);
+        assert.ok(evidence, first.stdout);
+        warned(evidence[2]);
+        const review = path.join(dir, 'review');
+        write(review, { verdict: 'revise', summary: 'Fix', issues: [{
+          id: 'C1', status: 'open', severity: 'high', title: 'Bug', body: 'Bug', location: 'result.txt:1',
+          recommendation: 'Fix', confidence: 1, reply: '', choice: '',
+        }] });
+        const next = run('review', '--session', id, '--issues', review);
+        assert.equal(next.status, 1, next.stderr);
+        warned(next.stdout);
+        warned(next.stderr);
+        assert.equal(states()[0].phase, 'codex-failed');
+        const retry = ['retry', '--session', id];
+        const child = start(retry);
+        await wait(() => states()[0]?.pending?.promptDelivered);
+        const stopped = run('stop', '--session', id);
+        assert.equal(stopped.status, 0, stopped.stderr);
+        warned(stopped.stdout);
+        await wait(() => child.exitCode !== null);
+        assert.match(states()[0].pending.error, /stopped on request/);
+        const again = run(...retry);
+        assert.equal(again.status, 0, again.stderr);
+        warned(again.stdout.split('## agent-duet')[0]);
+        assert.equal(states()[0].phase, 'awaiting-review');
+        assert.doesNotMatch(fs.readFileSync(ledger(id), 'utf8'), new RegExp(`${pid} node|duet-test-marker|still running in the worktree`));
+      } finally {
+        if (!gone(pid)) process.kill(pid, 'SIGKILL');
+        await wait(() => gone(pid));
+      }
+    });
+
+  await scenario('a first-round retry warns about a writer that appeared while queued', async ({ cwd, home, run, start, script, states }) => {
+    prepareBuild(cwd);
+    write(script, [{ fail: 'fixture' }, implemented]);
+    assert.equal(run(...build).status, 1);
+    const [{ id, subject }] = states();
+    const slot = path.join(home, '.slots', 'slot-1');
+    fs.writeFileSync(slot, String(process.pid));
+    const retry = start(['retry', '--session', id], ['ignore', 'pipe', 'ignore']);
+    let output = '';
+    retry.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+    await wait(() => states()[0].phase === 'queued');
+    const writer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { cwd: subject.worktree, stdio: 'ignore' });
+    const exited = once(writer, 'exit');
+    try {
+      fs.unlinkSync(slot);
+      const [code] = await once(retry, 'close');
+      assert.equal(code, 0);
+      assert.match(output.split('## agent-duet')[0], new RegExp(`^  ${writer.pid} node(?:js)?$`, 'm'));
+    } finally {
+      writer.kill();
+      await exited;
+    }
+  });
+
+  await scenario('an unreadable process list warns without failing a build', ({ dir, cwd, run, script, env, states }) => {
+    prepareBuild(cwd);
+    write(script, [implemented]);
+    if (process.platform === 'linux') {
+      const hook = path.join(dir, 'no-proc.mjs');
+      fs.writeFileSync(hook, `import fs from 'node:fs';
+        const read = fs.readdirSync;
+        fs.readdirSync = (dir, ...args) => {
+          if (dir === '/proc') throw new Error('unavailable');
+          return read(dir, ...args);
+        };`);
+      env.NODE_OPTIONS = '--import=' + new URL('file://' + hook).href;
+    } else {
+      fs.writeFileSync(path.join(dir, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      env.PATH = dir + path.delimiter + env.PATH;
+    }
+    const result = run(...build);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout.split('## agent-duet')[0], /could not list processes/);
+    assert.match(result.stdout, /^Warning: could not list processes in the worktree\.$/m);
+    assert.equal(states()[0].phase, 'awaiting-review');
+  });
 
   for (const mode of ['live runner', 'orphaned leader', 'orphaned delegate exits', 'missing leader']) {
     await scenario(`build writer: ${mode}`, async ({ dir, cwd, env, script, start, run, calls, states, ledger }) => {

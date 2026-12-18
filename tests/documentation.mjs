@@ -77,14 +77,17 @@ export function documentation() {
   for (const title of reference) assert.equal(inventory.filter(t => t === title).length, 1, title);
 
   const readmes = ['README.md', 'README.ru.md', 'README.zh-CN.md'];
-  assert.ok(read('README.md').trim().split(/\s+/).length <= 600);
+  assert.ok(read('README.md').trim().split(/\s+/).length < 600);
   assert.deepEqual(headings('README.md').map(h => h[2]),
     ['Try it', 'Three ways to use it', 'Why you can trust the result', 'Learn more']);
   for (const file of readmes) {
     assert.deepEqual(headings(file).map(h => h[1]), ['##', '##', '##', '##'], file);
     const [intro, start, modes, trust, more] = read(file).split(/^## .+$/m);
     assert.match(intro, /Medium.*Low/);
-    assert.match(start, /\/plugin install[^]*\/duet demo[^]*\/duet doctor[^]*\/agent-duet code/);
+    assert.match(start, /\/plugin install[^]*\/duet demo[^]*`1`.*`2`.*`\/duet`[^]*\/duet doctor[^]*\/agent-duet code/);
+    const card = read(/src="(assets\/decision-card[^"]*\.svg)"/.exec(intro)[1]);
+    assert.match(card, /C3 · [^]*>1:<[^]*>2:<[^]*C1 · Claude[^]*C2 · Codex/);
+    assert.doesNotMatch(card, /\/duet/);
     assert.deepEqual([...start.matchAll(/^```[^\n]*\n([^]*?)\n^```/gm)].map(([, block]) => block), [
       '/plugin install agent-duet --marketplace VScheglov/agent-duet',
       '/duet demo', '/duet doctor', '/agent-duet code',

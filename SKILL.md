@@ -27,6 +27,8 @@ Read the Markdown summary for the next command. At the round limit, follow the o
 
 To stop a running or queued round at the user’s request, run `stop --session <id>` in the foreground. Do not kill processes. After a crash the command can also stop a verified delegate group and preserve the interrupted round. If it lists processes whose leader has gone, wait for them to exit before proceeding.
 
+If a build warns about processes still running in its worktree, pass their names and PIDs to the owner before the next `retry` or `review`. They can change files after the snapshot. Ask the owner to wait for them to exit or stop them. Do not kill them yourself.
+
 ## Start
 
 Offer `/duet demo` to an owner who wants to try the decision card first. If `start` cannot find the engine executable or reports nothing to review, run `doctor` in the foreground from the same directory and relay its next steps to the owner. It checks process identity with `ps` and the selected Codex model and effort against the local cache. It never runs agy to check a model.

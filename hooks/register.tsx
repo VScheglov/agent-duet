@@ -404,11 +404,11 @@ async function publishLanguage($: EngineInterface, code: string) {
 // The engine keeps one pane per id, and opening an id it already holds only retitles it: a pane the
 // surface keeps out of sight (a hidden side area, a tab behind another) would stay there. When the
 // person asks for the pane, one that is held open is closed first and opened anew.
-async function showPane($: EngineInterface) {
+async function showPane($: EngineInterface, focus = false) {
   // An engine without panes() gets the plain open.
   const held = await Promise.resolve().then(() => $.ui.panes()).catch(() => [])
   if (held.some((pane) => pane.id === PANE)) await $.ui.close({ id: PANE }).catch(() => {})
-  return $.ui.open({ id: PANE, title: TITLE })
+  return $.ui.open({ id: PANE, title: TITLE, ...(focus ? { focus: true } : {}) })
 }
 
 // A press has no reply to carry the answer: say why the pane is not on screen.
@@ -612,6 +612,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     queuedAhead: isQueued ? queuedAhead : null,
     elapsedMs: since ? now - Date.parse(since) : 0, // Codex's time on the turn, or the wait in the queue
     pid: live?.pid ?? 0,
+    stopRequests: !!st.pending?.stopRequests,
     isProcessGone: Boolean(live?.gone && (st.phase === 'awaiting-codex' || isQueued)),
     failureAction: st.phase === 'codex-failed' && isMine(st) && live?.gone
       ? (st.kind === 'build' ? 'hide' : 'dismiss') : null,
@@ -968,6 +969,8 @@ async function setPref($: EngineInterface, name: keyof DuetPrefs, value?: boolea
 async function matchesRunner($: EngineInterface, pid: string, sessionId: string, latestStart: number) {
   const ps = await $.process.run(['ps', '-ww', '-o', 'lstart=', '-o', 'command=', '-p', pid],
     { env: { LC_ALL: 'C', TZ: 'UTC0' } })
+  // Only an empty "no processes selected" result distinguishes a dead PID from a foreign one.
+  if (ps.exitCode === 1 && !ps.stdout.trim() && !ps.stderr.trim() && !ps.isStdoutTruncated) return null
   if (ps.exitCode !== 0 || ps.isStdoutTruncated) return false
   const [, weekday, month, day, time, year, command] =
     /^(\w{3}) (\w{3}) +(\d{1,2}) (\d{2}:\d{2}:\d{2}) (\d{4})\s+(.+)$/.exec(ps.stdout.trim()) ?? []
@@ -999,43 +1002,59 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
   const round = view?.runningRound ?? (view?.isQueued ? view.round + 1 : null)
   if (!view || !round) return locale.noRoundToStop(engineName(view))
   if (!drives(view, await canonical($, await $.session.cwd()))) return locale.stopForeign
-  if (!view.attemptAt || !Number.isSafeInteger(view.pid) || view.pid <= 1) return locale.stopUnverified
+  const script = `${$.plugin.root}/scripts/duet.mjs`
+  const manual = `node "${script}" stop --session ${view.id}`
+  const refused = view.stopRequests ? `${locale.stopUnverified}\n${manual}` : locale.stopUnverified
+  if (!view.attemptAt) return refused
   try {
     const root = await stateRoot($)
     const dir = `${root}/${view.id}`
     const lock = `${dir}/lock`
-    const pid = String(await $.fs.read(lock)).trim()
-    if (pid !== String(view.pid)) return locale.stopUnverified
-    // Two concurrent starts can have the very same command line. A second claim
-    // on this PID anywhere in the active store makes the selected lock ambiguous.
-    const { seen } = await scanSessions($, root)
-    for (const other of seen) {
-      if (other.id === view.id || !['queued', 'awaiting-codex'].includes(other.st.phase)) continue
-      const holder = await $.fs.read(`${root}/${other.id}/lock`).catch(() => '')
-      if (String(holder).trim() === pid) return locale.stopUnverified
+    const readLock = () => $.fs.read(lock).catch(err => {
+      if (String(err).includes('ENOENT')) return ''
+      throw err
+    })
+    const pid = String(await readLock()).trim()
+    let live = false
+    if (pid) {
+      if (!Number.isSafeInteger(view.pid) || view.pid <= 1 || pid !== String(view.pid)) return refused
+      const latestStart = Math.min((await $.fs.stat(lock)).mtimeMs, Date.parse(view.attemptAt))
+      const match = await matchesRunner($, pid, view.id, latestStart)
+      if (match === false) return refused
+      live = match === true
     }
-    const latestStart = Math.min((await $.fs.stat(lock)).mtimeMs, Date.parse(view.attemptAt))
-    if (!await matchesRunner($, pid, view.id, latestStart)) return locale.stopUnverified
+    if (live) {
+      // Two concurrent starts can have the very same command line. A second claim
+      // on this PID anywhere in the active store makes the selected lock ambiguous.
+      const { seen } = await scanSessions($, root)
+      for (const other of seen) {
+        if (other.id === view.id || !['queued', 'awaiting-codex'].includes(other.st.phase)) continue
+        const holder = await $.fs.read(`${root}/${other.id}/lock`).catch(() => '')
+        if (String(holder).trim() === pid) return refused
+      }
+    }
 
     // Model and delivery updates can rewrite this file during ps. Recheck just
     // the attempt's identity and the lock immediately before signalling.
-    const [ledger, holder] = await Promise.all([$.fs.read(`${dir}/state.json`), $.fs.read(lock)])
+    const [ledger, holder] = await Promise.all([$.fs.read(`${dir}/state.json`), readLock()])
     const state = JSON.parse(String(ledger))
     if (state.id !== view.id || (state.owner ?? null) !== view.owner || state.phase !== view.phase
       || state.pending?.round !== round || (view.isQueued ? state.pending.queuedAt : state.pending.startedAt) !== view.attemptAt
-      || String(holder).trim() !== pid) return locale.stopUnverified
+      || String(holder).trim() !== pid) return refused
     if (state.pending.stopRequests) {
       const expected = JSON.stringify([view.owner, round, view.isQueued ? 'queuedAt' : 'startedAt', view.attemptAt])
-      const result = await $.process.run(['node', `${$.plugin.root}/scripts/duet.mjs`, 'stop', '--session', view.id], {
+      const result = await $.process.run(['node', script, 'stop', '--session', view.id], {
         timeoutMs: 20000,
         env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId, AGENT_DUET_STOP_ATTEMPT: expected },
       })
+      if (result.exitCode === 2) return `${locale.stopRemaining}\n${result.stderr.trim()}\n${manual}`
       return result.exitCode === 0 ? locale.stoppedRound(round) : result.exitCode === 3 ? locale.noRoundToStop(engineName(view)) : locale.stopTimeout
     }
+    if (!live) return refused
     const signal = await $.process.run(['kill', '-TERM', pid]).catch(() => null)
     return signal?.exitCode === 0 ? locale.stoppingRound(round, view.isQueued) : locale.stopFailed(view.pid)
   } catch {} // gone, stale, or the host cannot prove ownership
-  return locale.stopUnverified
+  return refused
 }
 
 async function closeFailure($: EngineInterface, view: DuetView) {
@@ -1493,7 +1512,7 @@ function paneHeader($: EngineInterface, kit: PaneKit, view: DuetView, escalation
       <Box gap="sm" flexWrap="wrap" alignItems="center">
         <Text size="heading" weight="semibold" wrap="wrap">{paneTitle(view)}</Text>
         {chip(kit, status.text, status.tone, 'status')}
-        {(view.runningRound || view.isQueued) && view.isMine && view.pid > 0 && !view.isProcessGone
+        {(view.runningRound || view.isQueued) && view.isMine && (view.stopRequests || (view.pid > 0 && !view.isProcessGone))
           ? <Button key="stop" label={locale.stopButton} onPress={() => { void stopRound($, view).then((text) => $.ui.toast(text)) }} />
           : null}
         {view.failureAction ? <Button key={view.failureAction} label={view.failureAction === 'hide' ? locale.hideButton : locale.dismissButton}
@@ -1562,14 +1581,14 @@ function requestLabels(options: Record<DuetRequestChoice, string> | undefined, w
   }
 }
 
-// Use the same buttons and owner messages in the plain fallback. Only the rich view needs styling and hotkeys.
+// The plain demo keeps its advertised hotkeys even without card styling.
 function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: number, escalation?: DuetEscalation, plain = false) {
   const { Box, Button, Text } = kit
   const issues = (view.decision?.issues ?? []).flatMap((id) => view.issues.find((issue) => issue.id === id) ?? [])
   // Reserve the card edges, the gap and the button's brackets and hotkey.
   // On narrow surfaces the buttons can stack and use the whole row.
   const inner = width - (plain ? 0 : 4)
-  const padding = plain ? 2 : 5
+  const padding = plain && view.id !== DEMO ? 2 : 5
   const labelWidth = (inner >= 68 ? Math.floor((inner - 1) / 2) : inner) - padding
   const decisionButtons = (hasOutcomes: boolean, first: RenderChildren, second: RenderChildren) => {
     const row = <Box flexWrap="wrap" gap={1}>{first}{second}</Box>
@@ -1642,10 +1661,11 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
         : { ...current, picked: { ...current.picked, [issue.id]: pick } })
     }
     const buttonKey = `pick-${side}-${issue.id}`
-    if (plain) return <Button key={buttonKey} label={label} onPress={onPress} />
+    const hotkey = single ? (side === 'codex' ? '1' : '2') : undefined
+    if (plain) return <Button key={buttonKey} label={label} onPress={onPress} hotkey={view.id === DEMO ? hotkey : undefined} />
     return (
       <Button key={buttonKey} label={label} onPress={onPress} variant={selected ? 'primary' : 'secondary'}
-        hotkey={single ? (side === 'codex' ? '1' : '2') : undefined} />
+        hotkey={hotkey} />
     )
   }
   const send = () => escalation && sendDecisions($, view, escalation, { issues: remaining })
@@ -2045,9 +2065,6 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
   const closed = view.issues.filter(issue => issue.status !== 'open').length
   return (
     <Box width={width} flexDirection="column" gap={plain ? 0 : 1}>
-      {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task), width)}
-        onPress={() => selectTask($, task.id)} />)
-        : list.length ? taskList($, kit, list, width, await read($, escalationsAtom), null) : null}
       <Box flexWrap="wrap" gap={1}>
         {badge}
         <Text>{paneTitle(view)}</Text>
@@ -2056,8 +2073,6 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
       <Box flexDirection="column">
         <Text wrap="wrap">{`${paneSubject(view)} · ${locale.roundOf(view.round, view.maxRounds)}`}</Text>
         <Text key="demo-notice" wrap="wrap">{d.notice}</Text>
-        <Text wrap="wrap">{d.fixed}</Text>
-        <Text wrap="wrap">{d.withdrawn}</Text>
         {!side ? <Text wrap="wrap">{view.decision?.reason}</Text> : null}
       </Box>
       {side ? <Box key="esc-C3" flexDirection="column">
@@ -2067,6 +2082,17 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
         <Text wrap="wrap">{view.decision?.reason}</Text>
         <Text wrap="wrap">{side === 'codex' ? d.change : d.keep}</Text>
       </Box> : decisionBlock($, kit, view, width, shown, plain)}
+      <Box key="demo-hint" flexDirection="column">
+        {!side ? <Text wrap="wrap">{d.choose}</Text> : null}
+        <Text wrap="wrap">{d.exit}</Text>
+      </Box>
+      {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task), width)}
+        onPress={() => selectTask($, task.id)} />)
+        : list.length ? taskList($, kit, list, width, await read($, escalationsAtom), null) : null}
+      <Box key="demo-history" flexDirection="column">
+        <Text wrap="wrap">{d.fixed}</Text>
+        <Text wrap="wrap">{d.withdrawn}</Text>
+      </Box>
       {plain ? <Box flexDirection="column">
         {side ? <Text>{`${locale.closedLabel} · ${locale.closedFraction(closed, view.issues.length)}`}</Text> : null}
         <Text>{`C1 · ${d.empty} · ${d.repro} ${d.fix} ${d.rerun}`}</Text>
@@ -2095,39 +2121,43 @@ async function doctor($: EngineInterface) {
       node: ['version'], git: ['version'], ps: ['readable'],
       codex: ['bin', 'found', 'version', 'model', 'effort', 'modelSource', 'effortSource', 'listed'],
       agy: ['bin', 'found', 'model', 'effort', 'modelSource', 'effortSource', 'checked'],
-      engine: ['engine', 'source'], state: ['path', 'access'],
-      directory: ['branch', 'changed'], timeout: ['ms'], language: ['language', 'source'],
+      engine: ['engine', 'source', 'sandbox', 'sandboxSource'], state: ['path', 'access'],
+      directory: ['branch', 'changed'], timeout: ['ms', 'timeoutMin', 'timeoutSource'], language: ['language', 'source'],
     }
     if (!Array.isArray(checks) || checks.length !== Object.keys(fields).length
       || new Set(checks.map(c => c.id)).size !== checks.length) throw new Error()
     return checks.map(({ id, status, values: v, next }) => {
       if (!Object.hasOwn(fields, id) || !v || !fields[id]!.every(field => Object.hasOwn(v, field))
-        || !['ok', 'warn', 'fail'].includes(status) || (!next && status !== 'ok')) throw new Error()
+        || !['ok', 'info', 'warn', 'fail'].includes(status) || (!next && !['ok', 'info'].includes(status))) throw new Error()
+      if (status === 'info') {
+        if (!['agy', 'codex'].includes(id) || v.found || next) throw new Error()
+        return oneLine(`– ${id === 'agy' ? 'agy' : 'Codex'} ${v.bin} (${d.optional})`)
+      }
       const mark = ({ ok: '✓', warn: '⚠', fail: '✗' } as Record<string, string>)[status]
-      const setting = (value: string | null, source: string) => value == null ? d.fallback : `${value} (${source})`
+      const setting = (value: string | number | null, source: string) => value == null ? d.fallback
+        : `${value} (${source === 'default' ? d.fallback : source})`
       const model = `${d.model} ${setting(v.model, v.modelSource)} · ${d.effort} ${setting(v.effort, v.effortSource)}`
       const values: Record<string, string> = {
         node: `Node ${v.version}`, git: `Git ${v.version ?? d.missing}`,
         ps: `ps · ${d.identity}`,
         codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
         agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model} · ${d.unknown}`,
-        engine: `${d.engine} · ${v.engine} (${v.source === 'default' ? d.fallback : v.source})`,
+        engine: `${d.engine} · ${setting(v.engine, v.source)} · ${d.sandbox} ${setting(v.sandbox, v.sandboxSource)}`,
         state: `${d.state} · ${v.path} · ${d[v.access as 'writable' | 'creatable' | 'blocked']}`,
         directory: v.branch ? `Git ${v.branch} · ${d.files} · ${v.changed ?? '?'}` : d.outside,
-        timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? d.unset}`,
+        timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? d.unset} · ${d.turnLimit} ${setting(v.timeoutMin, v.timeoutSource)}`,
         language: `${d.language} · ${v.source === 'prompt' ? d.prompt : `${v.language ?? '?'} (${v.source})`}`,
       }
       const parts = [mark, values[id]]
       if (next) {
         const hint = locale.doctorHints[next.key as keyof Locale['doctorHints']]
-        if (typeof hint !== 'string') throw new Error()
-        parts.push(hint)
         const args = next.values
+        if (typeof hint === 'function') parts.push(hint(v, args))
+        else if (typeof hint === 'string') parts.push(hint)
+        else throw new Error()
         if (args.other) parts.push(`--engine ${args.other}`)
         if (args.models && next.key === 'model') parts.push(...args.models.map((m: string) => `--model ${m}`))
-        if (args.efforts) parts.push(...args.efforts.map((level: string) => `--effort ${level}`))
-        if (args.base) parts.push(`--base ${args.base}`)
-        if (next.key === 'review') parts.push('--kind file --subject <path>', '/duet demo')
+        if (args.efforts && next.key === 'effort') parts.push(...args.efforts.map((level: string) => `--effort ${level}`))
       }
       return oneLine(parts.join(' '))
     }).join('\n')
@@ -2205,7 +2235,7 @@ export const register: Register = (on, options) => {
     if (!what || (what === 'demo' && !value)) {
       if (what) await startDemo($)
       else await leaveDemo($)
-      const opened = await showPane($)
+      const opened = await showPane($, what === 'demo')
       return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
     if (what === 'stop' && !value) return { text: await stopRound($) }

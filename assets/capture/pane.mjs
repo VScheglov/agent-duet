@@ -455,14 +455,13 @@ async function decisionCard(compiled, tmp, language) {
   await engine.command('duet', 'demo');
   const pane = await engine.render('Pane', { surface: 'desktop', bodyColumns: columns, placement: 'dock' });
   const keys = new Set(nodes(pane).map(n => n.props.key));
-  const omit = new Set(['leave-demo', 'demo-notice']);
-  for (const key of [...omit, 'demo-chip', 'pick-codex-C3', 'pick-claude-C3']) {
+  const omit = new Set(['leave-demo', 'demo-notice', 'demo-hint']);
+  for (const key of [...omit, 'demo-chip', 'pick-codex-C3', 'pick-claude-C3', 'demo-history']) {
     if (!keys.has(key)) throw new Error(`Missing demo control: ${key}`);
   }
-  // End the frame at the decision, before the issue list and details.
-  const last = pane.children.findIndex(child => nodes(child).some(n => n.props.key === 'pick-claude-C3'));
-  // Only the interactive demo needs an exit button and a notice about its local data.
-  const children = pane.children.slice(0, last + 1).filter(Boolean).map(row => ({
+  // Keep the decision and the two closed issues, without the interactive demo controls.
+  const last = pane.children.findIndex(child => child?.props?.key === 'demo-history');
+  const children = pane.children.slice(0, last + 1).filter(row => row && !omit.has(row.props.key)).map(row => ({
     ...row, children: row.children.filter(child => !omit.has(child?.props?.key)),
   }));
   const visible = new Set(nodes(children).map(n => n.props.key));

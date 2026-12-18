@@ -741,6 +741,30 @@ export async function agyTests(test, parent) {
     assert.equal(x.calls().length, 2, 'an approving review needs no agy process');
   });
 
+  await test('agy: a build timeout and retry warn about another process in the worktree', async () => {
+    const x = setup([{ reply: build }, { hang: true }, { reply: build }]);
+    const first = x.run(start('build'), "# Build\n## Owner's request\n> Change a\n");
+    assert.equal(first.code, 0, first.err);
+    const { id, cwd } = x.state();
+    const writer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', '--', 'private-arg'], { cwd, stdio: 'ignore' });
+    const exited = new Promise(resolve => writer.once('exit', resolve));
+    try {
+      const line = new RegExp(`^  ${writer.pid} node(?:js)?$`, 'm');
+      const failed = x.run(['review', '--session', id, '--issues', '-'], JSON.stringify(review()), { AGENT_DUET_TIMEOUT_MS: '500' });
+      assert.equal(failed.code, 1, failed.err);
+      assert.match(failed.err, line);
+      assert.match(x.state().pending.error, /500 ms/);
+      const retried = x.run(['retry', '--session', id]);
+      assert.equal(retried.code, 0, retried.err);
+      assert.match(retried.out, line);
+      assert.doesNotMatch(failed.err + retried.out, /private-arg/);
+      process.kill(writer.pid, 0);
+    } finally {
+      writer.kill();
+      await exited;
+    }
+  });
+
   await test('agy: later-round fresh retry creates and keeps a new conversation', () => {
     const x = setup([{ reply: review() }, { hang: true }, { reply: review() }, { reply: review({ verdict: 'approve', issues: [] }) }]);
     assert.equal(x.run(start('plan', ['--brief', '-']), "## Owner's request\n> Keep every input\n").code, 0);

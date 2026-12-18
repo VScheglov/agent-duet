@@ -59,7 +59,7 @@ Your messages in the reviewed project get a session summary attached, so Claude 
 
 `/duet demo` opens the local example at the end of round 3. Click a choice or press `1` for the CSV number or `2` for the saved number. Expand C3 to see both positions and your decision. Two issues are closed. The demo stops before round 4 and sends nothing.
 
-While the demo is open, the pane ignores clicks and hotkeys from earlier decision cards. Select a task in the list or leave the demo to answer a real card.
+Only `/duet demo` asks for keyboard focus. If the interface keeps focus on the prompt, click the pane first. In a small terminal, scroll inside the pane to see the rest of the review. Type `/duet` to leave the demo and follow a real review, or select a task in the list. While the demo is open, the pane ignores clicks and hotkeys from earlier decision cards.
 
 `/duet doctor` checks your setup in the current directory and shows the results in your interface language. In any `/duet` command, a word starting with `#` begins a comment. For example, `/duet demo # try it` opens the demo.
 

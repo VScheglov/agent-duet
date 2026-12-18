@@ -26,4 +26,6 @@
 
 每个事件只能确认一项检查。运行器去掉 `/bin/zsh -c` 等可识别的 shell 包装后，匹配整条命令，或匹配退出状态可由事件确定的一条完整子命令。参数、引号和重定向必须一致，分隔 shell 词的空格和制表符可以不同。`cd pkg && npm test` 这样的复合命令需要一个记录了整条命令的事件。`env` 的 `-i`、`--ignore-environment`、`-u NAME` 和 `--unset=NAME` 选项只改变环境。它们必须与日志中的记录一致，但不影响确认。使用其他 `env` 选项（包括 `-S` 和 `--split-string`）的检查仍标为未确认，管道、`eval` 和掩盖退出状态的命令也一样。已保存的验证记录不会重新计算。验证记录和报告会显示匹配到的命令及其退出码。
 
-在 `set -e; npm test` 中，失败的退出码可以确认 `npm test` 失败。在 `set -e; cd app; npm test` 中，shell 可能在 `cd` 处就退出了，因此测试结果仍为 `unconfirmed`。使用 `setopt errexit`、`trap` 或未知 shell 选项时也需要谨慎。启用 `set -u` 后，展开未设置的变量也可能导致 shell 在测试启动前退出。最后一条命令成功时仍可确认。要单独验证测试，请把它作为独立命令运行。
+在 `set -e; npm test` 中，失败的退出码可以确认 `npm test` 失败。在 `set -e; cd app; npm test` 中，shell 可能在 `cd` 处就退出了，因此测试结果仍为 `unconfirmed`。使用 `setopt errexit` 或未知 shell 选项时也需要谨慎。启用 `set -u` 后，展开未设置的变量也可能导致 shell 在测试启动前退出。这些情况下，最后一条命令成功时仍可确认。
+
+如果顶层命令使用 `trap` 或启用 `noexec`（如 `set -n`），即使退出码为 0，整条命令及其各部分也都保持 `unconfirmed`。要单独验证测试，请把它作为独立命令运行。

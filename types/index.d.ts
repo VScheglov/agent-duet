@@ -85,6 +85,7 @@ export type DuetView = {
   attemptAt: string | null // queuedAt or startedAt identifies the displayed attempt across retries
   elapsedMs: number
   pid: number
+  stopRequests: boolean // the CLI can verify a surviving delegate group after a crash
   isProcessGone: boolean
   failureAction: 'hide' | 'dismiss' | null // a failed turn whose runner has exited, in this Claude session or without an owner
   failure: string

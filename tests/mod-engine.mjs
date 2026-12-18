@@ -96,7 +96,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
   const stored = store;
   const timers = [];
   // sounds: an afplay'd file by its name, an engine-played clip by its asset path
-  const seen = { toasts: [], sounds: [], statuses: [], opened: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [], writes: [] };
+  const seen = { toasts: [], sounds: [], statuses: [], opened: [], openArgs: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [], writes: [] };
   // The engine's record of open panes: one per id, and opening an id it holds only retitles it.
   const held = new Set();
   let openResult = { isPlaced: true };
@@ -226,6 +226,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       status: (text) => void seen.statuses.push(text),
       open: async (pane) => {
         seen.opened.push(pane.id);
+        seen.openArgs.push(pane);
         seen.paneCalls.push(held.has(pane.id) ? 'retitle' : 'open');
         held.add(pane.id);
         return openResult;
