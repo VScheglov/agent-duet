@@ -2,6 +2,29 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.18.4 (2026-12-18)
+
+Findings from the audit of 0.18.3: a test result that a shell trap could fake, `doctor` settings that `start` refused, processes that outlive a build turn, and a demo that is easier to use on a small terminal.
+
+### Fixed
+
+- **A trap or noexec never confirms a test.** In `set -e; trap "exit 0" EXIT; node --check app.js; node --test smoke.js`, a syntax error ends the shell and the trap turns the exit into 0, so the test never ran and was still confirmed as passed. `set -n; npm test` runs nothing and exits 0. When a top-level part of a command sets a trap or turns on noexec (`set -n`, `set -o noexec`, `setopt noexec`, `unsetopt exec`), every check matched to that command stays `unconfirmed`, passed or failed. A script that sets a trap inside itself, such as `sh test.sh`, is still an ordinary check.
+- **`doctor` refuses what `start` refuses.** It now uses the same rules for an agy effort that does not exist or conflicts with a model's fixed level, an invalid `AGENT_DUET_SANDBOX`, a sandbox mode that conflicts with `default_permissions` or `permission_profile` in Codex's `config.toml`, and an invalid `AGENT_DUET_TIMEOUT_MIN`. `doctor` still never runs agy and never uses the network. An engine that is neither installed nor selected is shown as `info`, not installed and optional, instead of a green check, and does not change the exit code. In a directory with nothing to review, `/duet demo` is suggested in a sentence of its own.
+- **Two decisions with the same words stay two decisions.** The same scope decision recorded in two rounds used to collapse into the later one in `status`, the report and the prompt after `retry --fresh`. Each round's decision is now kept.
+- **`/duet stop` works after a crash.** When the runner was killed and its delegate was still running, the pane said it could not verify the process, while `stop --session <id>` could stop it. The pane now hands the stop to that command, which verifies the group itself and keeps the round for `retry`. If the remaining processes cannot be verified, the pane shows the runner's explanation and the command to run by hand. A PID that now belongs to another process is still refused.
+
+### Changed
+
+- **Builds warn about processes left in the worktree.** Codex runs every shell command in a process group of its own. It ends those groups when it is asked to exit and at the end of a turn, so an ordinary Stop and a killed runner leave nothing behind. A process that detaches itself, or a command left running when Codex itself was killed, can outlive the turn and change files after the snapshot. After every build turn, before a `retry` or the next round starts the delegate, and after `stop`, the runner now lists the processes still working in the worktree, by PID and program name only. It never signals them. Wait for them to exit or stop them yourself. This narrows what 0.18.3 promised: the runner stops the delegate's own process group, not every process started from it. `review` and `finish` still compare the worktree with the reviewed tree, so such a change cannot reach the commit unnoticed. The build prompts now ask the delegate to stop its servers, watchers and daemons and never to detach a process.
+- **The demo starts with the question.** `/duet demo` asks for keyboard focus, so `1` and `2` can work at once. The C3 question and both buttons now come before the C1 and C2 history, as in a real review, so a small terminal shows them first. A short hint explains the keys and that `/duet` leaves the demo. A real task started during the demo appears right below the hint. The README cards were redrawn.
+- `doctor` shows the sandbox mode and the per-turn limit with their sources.
+
+### Not verified
+
+- The native Linux path runs only in CI on Ubuntu.
+- The demo's keyboard focus was checked in tests, not in the live app.
+- The leftover-process warning was checked with the real Codex 0.177.4 against a local mock model and with test delegates; agy only with a test delegate.
+
 ## 0.18.3 (2026-12-17)
 
 Findings from the audit of 0.18.2: what a newcomer sees first (the demo, the README, `doctor`) and six defects in the runner.
