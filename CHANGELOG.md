@@ -2,6 +2,18 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.18.5 (2026-12-21)
+
+A smaller prompt when a plan or file review has to start a new conversation.
+
+### Fixed
+
+- **A restored plan or file review sends each document once.** When a later round ran in a new conversation, after `retry --fresh` or because the engine's log of the thread was gone, the prompt carried every reviewed document twice: once in the restored first-round context and once in the current round. Both copies came from the same snapshot. The document now appears once, after the changes since the previous round. In a test with a 41 KB file the prompt went from 98,791 to 57,699 characters. The first round, ordinary later rounds, code reviews and builds send the same prompts as before.
+
+### Not verified
+
+- The sizes were measured in characters with a test delegate. The effect on billed tokens was not measured with the real Codex or agy.
+
 ## 0.18.4 (2026-12-18)
 
 Findings from the audit of 0.18.3: a test result that a shell trap could fake, `doctor` settings that `start` refused, processes that outlive a build turn, and a demo that is easier to use on a small terminal.
