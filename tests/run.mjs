@@ -893,10 +893,15 @@ await test('file review: the second round carries a unified diff of the edits', 
     cwd: tmp, env: { ...env, AGENT_DUET_LANGUAGE: 'zh' }, input: responses('added line two', [{ id: 'C1', action: 'fixed', note: 'added' }]),
   });
   assert.equal(r2.code, 0, r2.err);
-  assert.doesNotMatch(calls()[1].prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
-  assertCheckDirectoryRule(calls()[1].prompt);
+  const second = calls()[1];
+  assert.equal(second.args[1], 'resume');
+  assert.equal(promptHash(second.prompt.replaceAll(tmp, '<tmp>')), '0cda1ae805adb58dfdbd78a3b74c966ae3e801ce78a3aace93aeb7563dc1fba4',
+    'a resumed file review keeps the default round-2 prompt');
+  assert.equal(second.prompt.match(/<subject_file\b/g)?.length, 1);
+  assert.doesNotMatch(second.prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
+  assertCheckDirectoryRule(second.prompt);
   for (const { prompt } of calls()) assert.match(prompt, /set issue to its id.*hypothesis, expected result and actual result/);
-  assert.match(calls()[1].prompt, /\+line two/);
+  assert.match(second.prompt, /\+line two/);
   assert.match(r2.out, /Decision: DONE/);
 });
 
@@ -3630,6 +3635,78 @@ await test("retry: without Codex's log of the cut-off thread, or with --fresh, t
   assert.deepEqual(calls()[2].args.slice(0, 2), ['exec', '-C']);
   assert.match(calls()[2].prompt, /over\.md/);
   for (const call of calls()) assertPromptLanguage(call.prompt, 'Russian');
+});
+
+for (const [kind, files, recovery] of [
+  ['file', ['exports.md'], 'retry --fresh'],
+  ['file', ['exports.md', 'examples.md'], 'retry --fresh'],
+  ['plan', ['plan.md'], 'retry --fresh'],
+  ['file', ['exports.md'], 'missing log'],
+]) {
+  await test(`${recovery}: round 2 of ${kind} sends each current document once (${files.join(', ')})`, () => {
+    const fresh = recovery === 'retry --fresh';
+    const cwd = fs.mkdtempSync(path.join(tmp, 'restore-'));
+    const env = { CODEX_HOME: cutHome };
+    // Keep each marker outside the three context lines of the unified diff.
+    const marker = file => `# Export checklist for ${file}`;
+    const document = (file, formats) => `${marker(file)}\n\nSelect rows.\nCheck headers.\nExport formats:\n${formats}\n`;
+    for (const file of files) fs.writeFileSync(path.join(cwd, file), document(file, 'CSV only'));
+    scriptCodex([
+      turn('revise', [issue('C1', 'open')], matchingRequest),
+      ...(fresh ? [{ hang: true, started: true }] : []),
+      turn('approve', [issue('C1', 'resolved')], matchingRequest),
+    ]);
+    const subjects = files.flatMap(file => ['--subject', file]);
+    const start = duet(['start', '--kind', kind, ...subjects, '--brief', '-', '--focus', 'Export formats'], { cwd, env, input: ownerBrief });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    for (const file of files) fs.writeFileSync(path.join(cwd, file), document(file, 'CSV and JSON'));
+    if (!fresh) fs.unlinkSync(state(sid).codex.rollout);
+    const input = responses('Updated formats', [{ id: 'C1', action: 'fixed', note: 'Added JSON support' }]);
+    let result = duet(['reply', '--session', sid, '--responses', '-'], { cwd, input, env: fresh ? cutOff : env });
+    if (fresh) {
+      assert.equal(result.code, 1, result.err);
+      assert.equal(state(sid).pending.promptDelivered, true);
+      result = duet(['retry', '--fresh', '--session', sid], { cwd, env });
+    }
+    assert.equal(result.code, 0, result.err);
+    const { args, prompt } = calls().at(-1);
+    assert.deepEqual(args.slice(0, 2), ['exec', '-C']);
+    assert.match(prompt, /This is a new conversation for round 2/);
+    const [context, current] = prompt.split('<existing_issue_ledger>');
+    assert.ok(current, 'the restored prompt includes the issue ledger');
+    const boundary = /^BEGIN DATA ([a-f0-9]{32})$/m.exec(context)[1];
+    assert.match(context, /<owner_focus>\nExport formats\n<\/owner_focus>/);
+    assert.ok(context.includes(`<owner_brief>\n${ownerBrief}</owner_brief>`));
+    assert.match(current, /<author_responses>\n- C1 [^\n]*\n  action: fixed\n  note: Added JSON support/);
+    assert.match(current, /<changes_since_previous_round>[\s\S]*-CSV only\n\+CSV and JSON/);
+    assert.doesNotMatch(prompt, /^CSV only$/m, 'the old line belongs only in the diff');
+    assert.equal(prompt.match(/<subject_file\b/g)?.length, files.length);
+    const afterDelta = prompt.slice(prompt.indexOf('</changes_since_previous_round>'));
+    for (const file of files) {
+      assert.ok(context.includes(`- ${path.join(cwd, file)}\n`), file);
+      assert.equal(prompt.split(marker(file)).length - 1, 1, file);
+      const block = `<subject_file path="${file}">\n${document(file, 'CSV and JSON')}</subject_file>`;
+      assert.ok(afterDelta.includes(`BEGIN DATA ${boundary}\n${block}\nEND DATA ${boundary}`), file);
+    }
+  });
+}
+
+await test('retry --fresh: round 2 of code keeps the full diff from the base once', () => {
+  const cwd = approvalRepo();
+  fs.writeFileSync(path.join(cwd, 'reviewed.txt'), 'first change\n');
+  scriptCodex([turn('revise', [issue('C1', 'open')]), { interrupt: true }, turn('approve', [issue('C1', 'resolved')])]);
+  const start = duet(['start', '--kind', 'code'], { cwd });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  fs.writeFileSync(path.join(cwd, 'covered.txt'), 'second change\n');
+  const input = responses('Updated both files', [{ id: 'C1', action: 'fixed', note: 'Updated coverage' }]);
+  assert.equal(duet(['reply', '--session', sid, '--responses', '-'], { cwd, input }).code, 1);
+  const retry = duet(['retry', '--fresh', '--session', sid], { cwd });
+  assert.equal(retry.code, 0, retry.err);
+  const { prompt } = calls()[2];
+  assert.equal(prompt.match(/<diff>/g)?.length, 1);
+  assert.ok(prompt.includes(`<diff>\n${git(['diff', '--no-color', '--no-ext-diff', 'HEAD'], cwd)}</diff>`));
 });
 
 await test('retry: a build cut off in its first turn goes on in its own thread', () => {

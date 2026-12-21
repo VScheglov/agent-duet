@@ -784,6 +784,23 @@ export async function agyTests(test, parent) {
     assert.equal(x.calls()[3].args[x.calls()[3].args.indexOf('--conversation') + 1], fresh);
   });
 
+  await test('agy: retry --fresh sends each current file once in round 2', () => {
+    const x = setup([{ reply: review() }, { noResult: true, exitCode: 1 }, { reply: review({ verdict: 'approve', issues: [] }) }]);
+    const first = x.run(start('file', ['--subject', 'a.js']));
+    assert.equal(first.code, 0, first.err);
+    const sid = x.state().id;
+    fs.writeFileSync(path.join(x.cwd, 'a.js'), 'export const a = 3;\n');
+    assert.equal(x.run(['reply', '--session', sid, '--responses', '-'], feedback).code, 1);
+    const retry = x.run(['retry', '--session', sid, '--fresh']);
+    assert.equal(retry.code, 0, retry.err);
+    const { args, prompt } = x.calls()[2];
+    assert.equal(args.includes('--conversation'), false);
+    assert.deepEqual(prompt.match(/<subject_file [^>]+>[\s\S]*?<\/subject_file>/g), [
+      '<subject_file path="plan.md">\n# Plan\nRead the inputs.\n</subject_file>',
+      '<subject_file path="a.js">\nexport const a = 3;\n</subject_file>',
+    ]);
+  });
+
   await test('agy: fresh or deleted-DB build recovery restores the spec and the current review', () => {
     for (const fresh of [true, false]) {
       const x = setup([{ reply: build }, { hang: true }, { reply: build }]);

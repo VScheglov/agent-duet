@@ -1321,7 +1321,7 @@ function largeDocInstructions(snap) {
   ].join('\n');
 }
 
-function docSubject(st, snap, prev, copies) {
+function docSubject(st, snap, prev, copies, contextOnly) {
   const label = (file) => {
     const rel = path.relative(st.cwd, file);
     return rel.startsWith('..') ? file : rel;
@@ -1331,7 +1331,8 @@ function docSubject(st, snap, prev, copies) {
     `${st.kind === 'plan' ? 'Plan file' : 'Files'} under review:`,
     ...(copies ? [] : snap.docs.map((d) => `- ${d.path}${d.exists ? '' : ' (DELETED)'}`)),
   ].join('\n');
-  const body = copies ? '' : snap.docs.filter((d) => d.exists)
+  // When restoring context, the current round already includes these files after its delta.
+  const body = copies || contextOnly ? '' : snap.docs.filter((d) => d.exists)
     .map((d) => tag('subject_file', ` path="${attribute(label(d.path))}"`, fs.readFileSync(d.snap, 'utf8')))
     .join('\n\n');
   let delta = '';
@@ -1384,7 +1385,7 @@ function toolingNote(st, largeDocs) {
 }
 
 function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false) {
-  const subject = st.kind === 'code' ? codeSubject(st, snap, prev) : docSubject(st, snap, prev, copies);
+  const subject = st.kind === 'code' ? codeSubject(st, snap, prev) : docSubject(st, snap, prev, copies, contextOnly);
   if (round === 1) {
     if (subject.empty && !contextOnly) {
       if (snap.stagedDifferences) {
