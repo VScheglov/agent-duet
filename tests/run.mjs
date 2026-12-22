@@ -61,6 +61,14 @@ const descendants = () => (fs.existsSync(`${fakeState}.pids`)
   ? fs.readFileSync(`${fakeState}.pids`, 'utf8').split('\n').filter(Boolean).map(Number)
   : []);
 const state = (id) => JSON.parse(fs.readFileSync(path.join(home, id, 'state.json'), 'utf8'));
+function assertCodexUsage(id) {
+  for (const round of state(id).rounds) {
+    const events = fs.readFileSync(path.join(home, id, `round-${round.n}.events.jsonl`), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(round.threadId, events.find(e => e.type === 'thread.started').thread_id);
+    assert.deepEqual(round.usage, events.find(e => e.type === 'turn.completed').usage);
+    assert.ok(round.usage.cached_input_tokens > 0);
+  }
+}
 // The lock file stays between calls; while held it carries the holder's pid.
 const lockHolderPid = (id) => {
   const file = path.join(home, id, 'lock');
@@ -806,6 +814,8 @@ await test('round 2: resume inherits the sandbox too, interdiff is sent, dispute
   assert.equal(r.code, 0, r.err);
   const call = calls()[1];
   assert.deepEqual(call.args.slice(0, 3), ['exec', 'resume', state(id).codex.threadId]);
+  assertCodexUsage(id);
+  assert.ok(state(id).rounds[1].usage.input_tokens > state(id).rounds[0].usage.input_tokens);
   assert.ok(!call.args.includes('-s'), 'exec resume has no --sandbox flag');
   assert.ok(!call.args.some((a) => a.startsWith('sandbox_mode')), 'inherit on resume too');
   assert.match(call.prompt, /-export const a = 2;\n\+export const a = 3;/);
@@ -1436,6 +1446,7 @@ await test('build: the review reaches Codex, its fixes come back as the round di
   assert.equal(r.code, 0, r.err);
   const [call] = calls();
   assert.deepEqual(call.args.slice(0, 3), ['exec', 'resume', state(buildId).codex.threadId]);
+  assertCodexUsage(buildId);
   assert.match(call.prompt, /C1 \[high\] Issue C1/);
   assert.match(call.prompt, /Stop any servers, watchers and daemons.*Never detach.*setsid.*nohup.*detached: true.*after submission/);
   assert.match(call.prompt, /BEGIN INPUT ([a-f0-9]{32})\n<review_issues>[\s\S]*<\/review_issues>\nEND INPUT \1/);
@@ -3828,6 +3839,7 @@ for (const recovery of ['missing', 'fresh', 'compressed']) {
     assert.equal(r.code, 0, r.err);
     const current = state(sid).codex.threadId;
     const call = calls()[2];
+    assert.deepEqual(state(sid).rounds.map(r => r.threadId), [old.threadId, current]);
     if (recovery === 'compressed') {
       assert.deepEqual(call.args.slice(0, 3), ['exec', 'resume', old.threadId]);
       assert.match(call.prompt, /<interrupted_turn>/);
@@ -4742,6 +4754,7 @@ await test('audit: one read-only turn in the current directory, a summary and a 
   assert.match(call.prompt, /sandbox is read-only/);
   assert.equal(state(sid).phase, 'done');
   assert.equal(state(sid).findings.length, 2);
+  assertCodexUsage(sid);
   const report = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
   assert.match(report, /### A1 \[high\] Stale outcome\nLocation: ledger\.py:40\nConfidence: 0\.8\n\nEvidence for Stale outcome\n\nRecommendation: Fix Stale outcome/);
   for (const [cmd, input] of [[['reply', '--responses', '-'], responses('x', [])], [['review', '--issues', '-'], reviewJSON('approve', [])]]) {

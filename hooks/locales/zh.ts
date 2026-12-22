@@ -314,6 +314,9 @@ export const zh: Locale = {
   authorScore: (author: string, fixed: number, disputed: number, parked: number) => `${author}：修复 ${fixed} · 争议 ${disputed} · 待决定 ${parked}`,
   reviewerScore: (reviewer: string, conceded: number, owner: number) => `${reviewer} 撤回：${conceded} · 所有者决定：${owner}`,
   openByRound: (spark: string, counts: string) => `各轮未解决问题：${spark}  ${counts}`,
+  roundTokens: (n: string) => `${n} 令牌`,
+  cachedTokens: (n: string) => `${n} 缓存读取`,
+  tokenTotals: (counts: string) => `令牌：${counts}`,
   roundSummary: (round: number, elapsed: string, verdict: string, open: number | null, tokens: string) =>
-    [`r${round}`, elapsed, verdict, open !== null && `${open} 个未解决`, tokens && `${tokens} tokens`].filter(Boolean).join(' · '),
+    [`r${round}`, elapsed, verdict, open !== null && `${open} 个未解决`, tokens].filter(Boolean).join(' · '),
 }

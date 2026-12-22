@@ -108,6 +108,11 @@ if (step.hang) {
 } else {
   if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
   if (step.stderr) process.stderr.write(step.stderr);
-  if (!step.noResult) emit({ event: 'result', result: { conversation_id: conversation, status: step.status ?? 'SUCCESS', response: step.response ?? JSON.stringify(step.reply ?? ''), ...(step.reply === undefined ? {} : { structured_output: step.reply }), error: step.error, finished_reason: step.finished_reason, denied_actions: step.denied_actions, usage: { input_tokens: 100, output_tokens: 10 } } });
+  const turns = previous.filter(record => record.type === 'USER_INPUT').length + 1;
+  const usage = {
+    input_tokens: turns * 22_000, output_tokens: turns * 6400, thinking_tokens: turns * 3100,
+    cache_read_tokens: turns * 160_000, total_tokens: turns * 28_400,
+  };
+  if (!step.noResult) emit({ event: 'result', result: { conversation_id: conversation, status: step.status ?? 'SUCCESS', response: step.response ?? JSON.stringify(step.reply ?? ''), ...(step.reply === undefined ? {} : { structured_output: step.reply }), error: step.error, finished_reason: step.finished_reason, denied_actions: step.denied_actions, usage } });
   process.exitCode = step.exitCode ?? 0;
 }

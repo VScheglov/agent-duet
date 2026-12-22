@@ -2304,11 +2304,13 @@ function resumePrompt(st) {
 }
 
 function engineRoundResult(st, res) {
+  const turn = { threadId: res.threadId, usage: res.usage };
   return engineOf(st) === 'agy' ? {
+    ...turn,
     readOnlyViolations: res.readOnlyViolations ?? [],
     readOnlyCheckWarnings: res.readOnlyCheckWarnings ?? [],
     agyResult: { status: res.agyStatus, finished_reason: res.finished_reason, denied_actions: res.denied_actions },
-  } : {};
+  } : turn;
 }
 
 async function roundVerification(st, round, reply, res) {
@@ -2384,7 +2386,6 @@ async function runRound(st, round, payload) {
     snapshot: snap,
     startedAt,
     finishedAt: now(),
-    usage: res.usage,
     codexModel: st.pending?.codexModel ?? null,
     ...engineRoundResult(st, res),
     added: delta.added,
@@ -2715,7 +2716,6 @@ async function submitBuildTurn(st, round, review) {
     snapshot,
     startedAt,
     finishedAt: now(),
-    usage: res.usage,
     codexModel: st.pending?.codexModel ?? null,
     ...engineRoundResult(st, res),
     verdict: null,
@@ -3231,7 +3231,6 @@ async function runAuditTurn(st) {
     summary: reply.summary,
     startedAt,
     finishedAt: now(),
-    usage: res.usage,
     codexModel: st.pending?.codexModel ?? null,
     ...engineRoundResult(st, res),
     open: reply.findings.length,

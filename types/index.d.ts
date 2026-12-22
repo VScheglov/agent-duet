@@ -30,7 +30,7 @@ export type DuetIssue = {
   quoteCheck?: { mark: string; round: number; path?: string; tree?: string }
 }
 
-export type DuetRound = { n: number; verdict: string; seconds: number; open: number; tokens: number }
+export type DuetRound = { n: number; verdict: string; seconds: number; open: number; tokens: number | null; cached: number | null }
 
 export type DuetVerification = {
   label: 'executed' | 'partial' | 'static-analysis-only' | 'unknown'
@@ -97,6 +97,7 @@ export type DuetView = {
   findings: DuetFinding[] // an audit's, [] for every other kind
   result: string // an audit's summary, '' for every other kind
   rounds: DuetRound[]
+  claudeTokens?: { tokens: number; cached: number; incomplete: boolean }
   activity: string[]
   current: string
   narration: string // Codex's latest words with their paragraphs, markdown as Codex wrote it

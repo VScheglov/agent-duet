@@ -1281,6 +1281,483 @@ const failedDone = {
   zh: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
 };
 const paneText = (tree) => lines(tree).join('\n');
+
+const codexUsage = (input_tokens, cached_input_tokens, output_tokens) => ({
+  input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens: 100, cache_write_input_tokens: 50,
+});
+const codexRounds = [
+  codexUsage(3_077_751, 2_937_010, 24_749),
+  codexUsage(8_425_288, 8_080_575, 47_290),
+  codexUsage(11_459_078, 11_027_332, 63_005),
+];
+const agyRounds = [
+  [217618, 75430, 3702456], [312247, 108170, 5016048], [419453, 115696, 6694643],
+].map(([input_tokens, output_tokens, cache_read_tokens]) => ({
+  input_tokens, output_tokens, cache_read_tokens, thinking_tokens: 2000, total_tokens: input_tokens + output_tokens,
+}));
+
+await test('rounds count only new input and output since the last usage in that conversation, with reads apart', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const figures = async (delegate, records) => {
+    const rounds = records.map(([usage, threadId], i) => ({ n: i + 1, usage, threadId }));
+    write({ engine: delegate, round: rounds.length, rounds });
+    await engine.tick();
+    return engine.atoms.get('agent-duet:view').rounds.map(r => [r.tokens, r.cached]);
+  };
+  const codex = [[165490, 2937010], [226513, 5143565], [102748, 2946757]];
+  assert.deepEqual(await figures('codex', codexRounds.map(u => [u, 'one'])), codex);
+  assert.deepEqual(await figures('agy', agyRounds.map(u => [u, 'one'])),
+    [[293048, 3702456], [127369, 1313592], [114732, 1678595]]);
+  assert.deepEqual(await figures(undefined, codexRounds.map(u => [u])), codex);
+  const a = codexUsage(800, 700, 150);
+  const b = codexUsage(1100, 900, 200);
+  assert.deepEqual(await figures('codex', [[a, 'one'], [b, 'two'], [null, 'one'], [b, 'one']]),
+    [[250, 700], [400, 900], [null, null], [150, 200]]);
+  assert.deepEqual(await figures(undefined, [[a], [], [b], [a], [b, 'first-id']]),
+    [[250, 700], [null, null], [150, 200], [250, 700], [150, 200]]);
+  // A single decreasing counter is enough, even with matching thread ids.
+  for (const id of [undefined, 'one']) {
+    for (const [reset, expected] of [
+      [codexUsage(780, 720, 180), [240, 720]],
+      [codexUsage(900, 650, 200), [450, 650]],
+      [codexUsage(900, 750, 120), [270, 750]],
+    ]) assert.deepEqual(await figures('codex', [[a, id], [reset, id]]), [[250, 700], expected]);
+  }
+  assert.deepEqual(await figures(undefined, [[{ input_tokens: 100, output_tokens: 20 }], [{ input_tokens: 120, output_tokens: 21 }]]),
+    [[120, null], [21, null]]);
+  assert.deepEqual(await figures('codex', [[a], [codexUsage(830, 800, 150)]]), [[250, 700], [0, 100]]);
+});
+
+const claudeUsage = { input_tokens: 101, cache_creation_input_tokens: 200, output_tokens: 30, cache_read_input_tokens: 4500 };
+const usagePath = (root, id) => path.join(root, id, 'claude-usage.json');
+const readUsage = (root, id) => JSON.parse(fs.readFileSync(usagePath(root, id), 'utf8'));
+const waitingBuild = { kind: 'build', phase: 'awaiting-review', subject: { repo, branch: 'test' }, rounds: [{ n: 1, verdict: null }] };
+
+await test('an inactive review neither receives Claude turns nor makes an active build ambiguous', async () => {
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+  const abandoned = 'old-review';
+  write({ updatedAt: ago(13 * 3_600_000) }, abandoned);
+  await engine.tick();
+  for (const turn of [{ turnId: 'alone' }, { turnId: 'alone', agentId: 'helper' }]) {
+    await engine.turnStart(turn);
+    await engine.turnComplete({ ...turn, usage: claudeUsage });
+  }
+  await engine.settle();
+  assert.ok(!fs.existsSync(usagePath(stateHome, abandoned)));
+  write(waitingBuild);
+  await engine.turnStart({ turnId: 'review' });
+  await engine.turnComplete({ turnId: 'review', usage: claudeUsage });
+  await engine.settle();
+  assert.deepEqual(readUsage(stateHome, sid).rounds[1], { ...claudeUsage, turns: 1, incomplete: false });
+  assert.ok(!fs.existsSync(usagePath(stateHome, abandoned)));
+});
+
+await test('Claude usage follows the owner and round at turn start, even between polls, and survives a reload', async () => {
+  for (const task of [{}, waitingBuild]) {
+    const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
+    const result = { value: 'unchanged' };
+    const through = async (send, event) => {
+      let calls = 0;
+      assert.equal(await send(event, received => {
+        assert.equal(received, event);
+        calls++;
+        return result;
+      }), result);
+      assert.equal(calls, 1);
+    };
+    write({ ...task, phase: 'awaiting-codex' });
+    await engine.tick();
+    const early = { turnId: 'early' };
+    await through(engine.turnStart, early);
+    write(task);
+    await through(engine.turnComplete, { ...early, usage: claudeUsage });
+    const main = { turnId: 'answer' };
+    await through(engine.turnStart, main); // no poll since the delegate finished
+    write({ ...task, round: 2, rounds: [{ n: 1, verdict: 'revise' }, { n: 2, verdict: 'approve' }], phase: 'done' });
+    await engine.tick();
+    await through(engine.turnComplete, { ...main, usage: { ...claudeUsage, text: 'private' }, prompt: 'private', path: repo });
+    await engine.settle();
+    assert.deepEqual(readUsage(stateHome, sid), {
+      version: 1, rounds: { 1: { ...claudeUsage, turns: 1, incomplete: false } },
+    });
+    const reloaded = await boot(compiled, { options: { language: 'en' }, cwd: repo, env: { ...baseEnv, AGENT_DUET_HOME: stateHome } });
+    const prefix = task.kind === 'build' ? '≥' : ''; // the second build verdict has no record
+    assert.ok(lines(await openDetails(reloaded)).includes(`Tokens: Claude ${prefix}331 + 5k cached`));
+    write(task);
+    await reloaded.turnStart(main);
+    await reloaded.turnComplete({ ...main, usage: claudeUsage });
+    await reloaded.settle();
+    assert.equal(readUsage(stateHome, sid).rounds[1].turns, 2);
+  }
+});
+
+await test('Claude skips turns after completion, during delegation, in other sessions and on ownerless tasks', async () => {
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+  for (const fields of [{ phase: 'done' }, { phase: 'escalated' }, { phase: 'awaiting-codex' },
+    { owner: 'other' }, { owner: null }, { kind: 'audit' }]) {
+    write(fields);
+    const count = engine.writes.length;
+    await engine.turnStart({ turnId: 'skip' });
+    await engine.turnComplete({ turnId: 'skip', usage: claudeUsage });
+    await engine.settle();
+    assert.equal(engine.writes.length, count);
+    assert.ok(!fs.existsSync(usagePath(stateHome, sid)));
+  }
+});
+
+await test('subagents take the last snapshot without a poll and close alongside the main turn without losing counters', async () => {
+  const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
+  write();
+  const main = { turnId: 'same' };
+  await engine.turnStart(main);
+  write({ phase: 'done' }); // only the next main turn or poll can see this
+  const sub = { turnId: 'same', agentId: 'helper' };
+  const reads = engine.reads.length;
+  await engine.turnStart(sub);
+  assert.equal(engine.reads.length, reads);
+  await Promise.all([engine.turnComplete({ ...sub, usage: claudeUsage }), engine.turnComplete({ ...main, usage: claudeUsage })]);
+  await engine.settle();
+  assert.deepEqual(readUsage(stateHome, sid).rounds[1], {
+    input_tokens: 202, cache_creation_input_tokens: 400, output_tokens: 60, cache_read_input_tokens: 9000,
+    turns: 2, incomplete: false,
+  });
+});
+
+await test('ambiguous and interrupted turns mark each waiting round incomplete without charging it', async () => {
+  const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
+  const other = 'other-task';
+  write();
+  const answer = async usage => {
+    await engine.turnStart({ turnId: 'answer' });
+    await engine.turnComplete({ turnId: 'answer', usage });
+    await engine.settle();
+  };
+  await answer(claudeUsage);
+  write({ ...waitingBuild, round: 2, rounds: [{ n: 1, verdict: 'revise' }, { n: 2 }] }, other);
+  await answer(claudeUsage);
+  assert.deepEqual(readUsage(stateHome, sid).rounds[1], { ...claudeUsage, turns: 1, incomplete: true });
+  const empty = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, turns: 0, incomplete: true };
+  assert.deepEqual(readUsage(stateHome, other).rounds, { 2: empty });
+  write({ phase: 'done' }, other);
+  write({ round: 2, rounds: [{ n: 1 }, { n: 2 }] });
+  await answer(undefined);
+  assert.deepEqual(readUsage(stateHome, sid).rounds[2], empty);
+  await answer(claudeUsage);
+  assert.deepEqual(readUsage(stateHome, sid).rounds[2], { ...claudeUsage, turns: 1, incomplete: true });
+});
+
+for (const [language, heading, open, unit, cached] of [
+  ['en', 'Tokens: ', '3 open', 'tokens', 'cached'],
+  ['ru', 'Токены: ', 'открыто 3', 'ток.', 'из кэша'],
+  ['zh', '令牌：', '3 个未解决', '令牌', '缓存读取'],
+]) {
+  await test(`${language}: Details shows round usage, task totals, incomplete Claude counts, audits and missing data`, async () => {
+    const { engine, write, stateHome, sid } = await languageEngine({ language });
+    const rounds = codexRounds.slice(0, 2).map((usage, i) => ({
+      n: i + 1, usage, verdict: 'revise', open: 3, startedAt: ago(241_000), finishedAt: ago(0),
+    }));
+    const show = async fields => {
+      write(fields);
+      await engine.tick();
+      const pane = await openDetails(engine);
+      const totals = lines(pane).filter(text => text.startsWith(heading));
+      const rows = lines(pane).filter(text => /^r\d+ ·/.test(text));
+      return { rows, totals };
+    };
+    const task = { round: 2, rounds };
+    const delegate = `${heading}Codex 392k + 8.1M ${cached}`;
+    assert.deepEqual(await show(task), {
+      rows: [`r1 · 4:01 · revise · ${open} · 165k ${unit} + 2.9M ${cached}`,
+        `r2 · 4:01 · revise · ${open} · 227k ${unit} + 5.1M ${cached}`],
+      totals: [delegate],
+    });
+    const record = { ...claudeUsage, turns: 1, incomplete: false };
+    const save = rounds => fs.writeFileSync(usagePath(stateHome, sid), JSON.stringify({ version: 1, rounds }));
+    save({ 1: record });
+    assert.deepEqual((await show(task)).totals, [`${delegate} · Claude 331 + 5k ${cached}`]);
+    save({ 1: { ...record, incomplete: true } });
+    assert.deepEqual((await show(task)).totals, [`${delegate} · Claude ≥331 + 5k ${cached}`]);
+    save({ 2: { ...record, cache_read_input_tokens: 0 } });
+    const answered = { ...issue('C1', 'resolved'), history: [{ by: 'claude', action: 'fixed', round: 1 }] };
+    assert.deepEqual((await show({ ...task, issues: { C1: answered } })).totals, [`${delegate} · Claude ≥331`]);
+    const legacy = { ...issue('C1', 'resolved'), author: { action: 'fixed', round: 1 } };
+    assert.deepEqual((await show({ ...task, issues: { C1: legacy } })).totals, [`${delegate} · Claude ≥331`]);
+    const ruled = { ...issue('C1', 'withdrawn'), history: [{ by: 'claude', action: 'owner-decided', round: 1 }] };
+    assert.deepEqual((await show({ ...task, issues: { C1: ruled } })).totals, [`${delegate} · Claude 331`]);
+    save({ 1: record });
+    assert.deepEqual(await show({ engine: 'agy', kind: 'audit', phase: 'done', rounds: [{ n: 1, usage: agyRounds[0] }] }), {
+      rows: [`r1 · 0:00 · 293k ${unit} + 3.7M ${cached}`], totals: [`${heading}agy 293k + 3.7M ${cached}`],
+    });
+    fs.unlinkSync(usagePath(stateHome, sid));
+    for (const cached_input_tokens of [undefined, 0]) {
+      const usage = { input_tokens: 999_000, cached_input_tokens, output_tokens: 600 };
+      assert.deepEqual(await show({ rounds: [{ n: 1, usage, open: 3 }] }),
+        { rows: [`r1 · 0:00 · ${open} · 1.0M ${unit}`], totals: [`${heading}Codex 1.0M`] });
+    }
+    assert.deepEqual(await show({ rounds: [{ n: 1, open: 3 }] }), { rows: [`r1 · 0:00 · ${open}`], totals: [] });
+  });
+}
+
+await test('unreadable or foreign counts and write failures never reach the turn or pane', async () => {
+  let failures = 0;
+  const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' }, {}, undefined, {
+    beforeWrite(file) {
+      if (file.endsWith('/claude-usage.json')) {
+        failures++;
+        throw new Error('test write failure');
+      }
+    },
+  });
+  write({ rounds: [{ n: 1, usage: codexRounds[0] }] });
+  const file = usagePath(stateHome, sid);
+  const counts = { 1: { ...claudeUsage, turns: 1, incomplete: false } };
+  for (const contents of ['{', { version: 99, rounds: counts }, { version: 1, rounds: { 1: { ...counts[1], text: 'foreign' } } },
+    { version: 1, rounds: { 1: { ...counts[1], output_tokens: -1 } } }, null]) {
+    if (contents === null) fs.unlinkSync(file);
+    else fs.writeFileSync(file, typeof contents === 'string' ? contents : JSON.stringify(contents));
+    const event = { turnId: 'disk' };
+    const result = { value: 'passed through' };
+    assert.equal(await engine.turnStart(event, () => result), result);
+    assert.equal(await engine.turnComplete({ ...event, usage: claudeUsage }, () => result), result);
+    await engine.settle();
+    await engine.tick();
+    assert.ok(lines(await openDetails(engine)).includes('Tokens: Codex 165k + 2.9M cached'));
+    assert.equal(engine.atoms.get('agent-duet:diag').error, '');
+  }
+  assert.ok(failures > 0);
+});
+
+await test('a stalled refresh or write does not hold a turn, and another completion waits for the pending write', async () => {
+  let unblock, slowList = false, writes = 0;
+  const stalled = new Promise(resolve => { unblock = resolve; });
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+    beforeList: () => slowList ? stalled : undefined,
+    beforeWrite: file => file.endsWith('/claude-usage.json') && ++writes === 1 ? stalled : undefined,
+  });
+  const first = { turnId: 'first' }, second = { turnId: 'second', agentId: 'helper' };
+  write();
+  await engine.turnStart(first);
+  await engine.turnStart(second);
+  let timer;
+  try {
+    const interaction = async () => {
+      await engine.turnComplete({ ...first, usage: claudeUsage });
+      await waitFor(() => writes === 1);
+      await engine.turnComplete({ ...second, usage: claudeUsage });
+      slowList = true;
+      await engine.turnStart({ turnId: 'slow' });
+      assert.equal(writes, 1);
+    };
+    await Promise.race([interaction(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('turn blocked on disk')), 500);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    unblock();
+  }
+  await waitFor(() => writes === 2);
+  assert.equal(readUsage(stateHome, sid).rounds[1].turns, 2);
+});
+
+await test('a stalled usage lookup cannot hold the shared poll or a prompt waiting on it', async () => {
+  let unblock, slowDir, timer;
+  const stalled = new Promise(resolve => { unblock = resolve; });
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+    beforeList: dir => dir === slowDir ? stalled : undefined,
+  });
+  write({ rounds: [{ n: 1, usage: codexRounds[0] }] });
+  slowDir = path.join(stateHome, sid);
+  try {
+    await Promise.race([Promise.all([engine.tick(), engine.prompt('Hello')]), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('prompt blocked on usage')), 500);
+    })]);
+    assert.ok(lines(await openDetails(engine)).includes('Tokens: Codex 165k + 2.9M cached'));
+  } finally {
+    clearTimeout(timer);
+    unblock();
+  }
+});
+
+await test('Details keeps the last Claude total during slow reads but drops missing and corrupt data', async () => {
+  let slowDir, release, gate;
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+    beforeList: dir => dir === slowDir ? gate : undefined,
+  });
+  write();
+  const file = usagePath(stateHome, sid);
+  const save = extra => fs.writeFileSync(file, JSON.stringify({
+    version: 1, rounds: { 1: { ...claudeUsage, output_tokens: 30 + extra, turns: 1, incomplete: false } },
+  }));
+  const totals = async () => {
+    await engine.tick();
+    return engine.atoms.get('agent-duet:view').claudeTokens;
+  };
+  const original = { tokens: 331, cached: 4500, incomplete: false };
+  save(0);
+  assert.deepEqual(await totals(), original);
+  slowDir = path.dirname(file);
+  save(10);
+  gate = new Promise(resolve => { release = resolve; });
+  try {
+    assert.deepEqual(await totals(), original);
+    assert.ok(lines(await openDetails(engine)).includes('Tokens: Claude 331 + 5k cached'));
+  } finally {
+    release();
+  }
+  await engine.settle();
+  // Even if the next read is slow too, the first one eventually reached the pane's cache.
+  gate = new Promise(resolve => { release = resolve; });
+  try {
+    assert.deepEqual(await totals(), { ...original, tokens: 341 });
+  } finally {
+    release();
+  }
+  await engine.settle();
+  slowDir = undefined;
+  fs.unlinkSync(file);
+  assert.equal(await totals(), undefined);
+  save(0);
+  assert.deepEqual(await totals(), original);
+  fs.writeFileSync(file, '{');
+  assert.equal(await totals(), undefined);
+});
+
+await test('usage writes recheck ownership and reject invalid ids and links below the state root', async () => {
+  for (const change of ['owner', 'id', 'directory', 'file', 'dangling']) {
+    const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+    const target = path.join(stateHome, '.outside');
+    const file = usagePath(stateHome, sid);
+    write(change === 'id' ? { id: '../outside' } : {});
+    await engine.turnStart({ turnId: 'safe' });
+    if (change === 'owner') write({ owner: 'other' });
+    if (change === 'directory') {
+      fs.renameSync(path.dirname(file), target);
+      fs.symlinkSync(target, path.dirname(file), 'dir');
+    }
+    if (change === 'file' || change === 'dangling') {
+      if (change === 'file') fs.writeFileSync(target, '{}');
+      fs.symlinkSync(target, file);
+    }
+    await engine.turnComplete({ turnId: 'safe', usage: claudeUsage });
+    await engine.settle();
+    assert.ok(!engine.writes.some(p => p.endsWith('/claude-usage.json')), change);
+    assert.ok(!engine.reads.includes(file), change);
+    if (change === 'dangling') assert.ok(!fs.existsSync(target));
+  }
+});
+
+await test('turn start passes through immediately and a slow scan still records usage after completion', async () => {
+  let release, blocked, scanning = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+    beforeList(dir) {
+      if (dir === blocked) {
+        scanning = true;
+        return gate;
+      }
+    },
+  });
+  write({ phase: 'awaiting-codex' });
+  await engine.tick();
+  write(); // The background runner finished since the last poll.
+  blocked = stateHome;
+  const event = { turnId: 'slow-scan' };
+  let passed = false, timer;
+  try {
+    const start = engine.turnStart(event, () => { passed = true; return event; });
+    assert.ok(passed, 'turn.start must call next without waiting on the scan');
+    assert.equal(await start, event);
+    await waitFor(() => scanning);
+    await Promise.race([
+      engine.turnComplete({ ...event, usage: claudeUsage }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('completion blocked on scan')), 500); }),
+    ]);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.ok(!fs.existsSync(usagePath(stateHome, sid)));
+  } finally {
+    clearTimeout(timer);
+    release();
+  }
+  await waitFor(() => fs.existsSync(usagePath(stateHome, sid)));
+  assert.deepEqual(readUsage(stateHome, sid).rounds[1], { ...claudeUsage, turns: 1, incomplete: false });
+});
+
+await test('a turn gets a fresh ledger even while a pane poll is still checking the runner', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+    onProcess: args => args[0] === 'ps' ? gate : undefined,
+  });
+  write({ phase: 'awaiting-codex' });
+  fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
+  const poll = engine.tick();
+  try {
+    await waitFor(() => engine.procs.some(command => command.startsWith('ps ')));
+    write();
+    await engine.turnStart({ turnId: 'independent' });
+    await engine.turnComplete({ turnId: 'independent', usage: claudeUsage });
+    assert.deepEqual(readUsage(stateHome, sid).rounds[1], { ...claudeUsage, turns: 1, incomplete: false });
+  } finally {
+    release({ exitCode: 1, stdout: '', stderr: '' });
+    await poll;
+  }
+});
+
+await test('a slow turn snapshot cannot move the charge to a later round or a task that started waiting later', async () => {
+  let blocked, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+    beforeList: dir => dir === blocked ? gate : undefined,
+  });
+  const other = 'still-running';
+  write();
+  write({ phase: 'awaiting-codex' }, other);
+  await engine.tick();
+  blocked = stateHome;
+  const turn = { turnId: 'original' };
+  await engine.turnStart(turn);
+  await engine.settle();
+  write({ round: 2, rounds: [{ n: 1 }, { n: 2 }] });
+  write(waitingBuild, other);
+  blocked = undefined;
+  await engine.tick(); // the next poll can finish before the older scan
+  release();
+  await engine.turnComplete({ ...turn, usage: claudeUsage });
+  await engine.settle();
+  assert.deepEqual(readUsage(stateHome, sid).rounds, { 1: { ...claudeUsage, turns: 1, incomplete: false } });
+  assert.ok(!fs.existsSync(usagePath(stateHome, other)));
+});
+
+await test('a failed or stalled snapshot leaves a lower bound for the previously waiting task', async () => {
+  for (const fail of ['reject', 'stall']) {
+    let blocked, release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
+      beforeList(dir) {
+        if (dir !== blocked) return;
+        if (fail === 'reject') throw new Error('test scan failure');
+        return gate;
+      },
+    });
+    write();
+    await engine.tick();
+    const answer = async turnId => {
+      await engine.turnStart({ turnId });
+      await engine.turnComplete({ turnId, usage: claudeUsage });
+    };
+    await answer('known');
+    blocked = stateHome;
+    try {
+      await answer('unknown');
+      await waitFor(() => readUsage(stateHome, sid).rounds[1].incomplete, 3500);
+      assert.deepEqual(readUsage(stateHome, sid).rounds[1], { ...claudeUsage, turns: 1, incomplete: true });
+    } finally {
+      release();
+    }
+    if (fail === 'stall') await waitFor(() => readUsage(stateHome, sid).rounds[1].turns === 2);
+  }
+});
+
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
 

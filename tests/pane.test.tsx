@@ -33,8 +33,10 @@ const STATE = JSON.stringify({
       "startedAt": "2026-10-18T17:14:30.000Z",
       "finishedAt": "2026-10-18T17:24:21.000Z",
       "open": 5,
+      "threadId": "thread-1",
       "usage": {
         "input_tokens": 1080000,
+        "cached_input_tokens": 1000000,
         "output_tokens": 20000
       },
       "codexModel": {
@@ -121,12 +123,18 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   const clock = mock.clock(on, { now: NOW })
   const at = (path: string) => path.startsWith(STATE_ROOT + '/') ? files[path.slice(STATE_ROOT.length + 1)] : undefined
   const dirs = [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
-  on('fs.list', ($, e) => ({ value: e.path === STATE_ROOT ? dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) : [] }))
+  on('fs.list', ($, e) => {
+    if (e.path === STATE_ROOT) return { value: dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) }
+    const prefix = e.path.slice(STATE_ROOT.length + 1) + '/'
+    return { value: Object.keys(files).filter(name => name.startsWith(prefix)).map(name => ({
+      name: name.slice(prefix.length), kind: 'file' as const, size: files[name]!.length, mtimeMs: NOW - 5000, isLink: false,
+    })) }
+  })
   on('fs.stat', ($, e) => {
     if (e.path.endsWith('/scripts/duet.mjs')) {
       return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: '/plugin/scripts/duet.mjs' } }
     }
-    if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages`) {
+    if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages` || dirs.some(dir => e.path === `${STATE_ROOT}/${dir}`)) {
       return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
     }
     const file = at(e.path)
@@ -137,7 +145,10 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
     const file = at(e.path)
     return file === undefined ? { deny: 'ENOENT' } : { value: file }
   })
-  on('fs.write', () => ({ value: undefined }))
+  on('fs.write', ($, e) => {
+    if (e.path.endsWith('/claude-usage.json')) files[e.path.slice(STATE_ROOT.length + 1)] = e.text
+    return { value: undefined }
+  })
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('ui.open', () => {
     paneCalls?.push('open')
@@ -175,6 +186,25 @@ function mountPane($: Engine, surface: typeof SURFACES[number], bodyColumns: num
 }
 
 const LANGUAGES = ['ru', 'en', 'zh'] as const
+
+test('the host delivers usage for the turn that starts while Claude is the author', { options: { language: 'en' } }, async ($, on) => {
+  const state = { ...JSON.parse(STATE), owner: 'claude-me' }
+  const files: Record<string, string> = { [`${ID}/state.json`]: JSON.stringify(state) }
+  const turn = { turnId: 'answer' }
+  const counts = { input_tokens: 301, output_tokens: 18, cache_creation_input_tokens: 91, cache_read_input_tokens: 800 }
+  const usage = { ...counts, model: 'test-model', ephemeral_5m_input_tokens: 91 }
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  const ui = await paneOver($, on, 'desktop', files)
+  expect(await $.turn.start({ ...turn, text: 'Please review' })).toEqual(turn)
+  expect(await $.turn.complete({
+    ...turn, answer: 'All done', durationMs: 2000, isAborted: false, reason: 'answer', usage,
+  })).toEqual({ text: 'All done' })
+  expect(JSON.parse(files[`${ID}/claude-usage.json`]!)).toEqual({
+    version: 1, rounds: { 1: { ...counts, turns: 1, incomplete: false } },
+  })
+  await ui.unmount()
+})
 
 for (const surface of SURFACES) {
   test(`the Pane button on ${surface} closes and reopens a pane the engine already holds`, { options: { language: 'en' } }, async ($, on) => {
@@ -367,7 +397,12 @@ for (const language of LANGUAGES) {
     test(`the ${language} pane on ${surface}: long titles drawn whole, an issue unfolds to both sides`, { options: { language } }, async ($, on) => {
       const state = JSON.parse(STATE)
       state.issues.C1.title = TEXT[language].title
-      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      const usage = { version: 1, rounds: { 1: {
+        input_tokens: 300, cache_creation_input_tokens: 600, output_tokens: 100, cache_read_input_tokens: 17000, turns: 2, incomplete: true,
+      } } }
+      const ui = await paneOver($, on, surface, {
+        [`${ID}/state.json`]: JSON.stringify(state), [`${ID}/claude-usage.json`]: JSON.stringify(usage),
+      })
       const title = await ui.find({ type: 'Text', text: TEXT[language].title })
       expect(title).toBeDefined()
       expect(title?.props.wrap).toBe('wrap')
@@ -382,6 +417,8 @@ for (const language of LANGUAGES) {
       await ui.press({ key: 'details' })
       expect(await ui.find({ type: 'Text', text: new RegExp(ID) })).toBeDefined()
       expect(await ui.find({ key: 'round-1' })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /Codex 100k \+ 1\.0M .* · Claude ≥1k \+ 17k / }))
+        .toMatchObject({ props: { color: 'subtle', wrap: 'wrap' } })
       await ui.press({ key: 'settings' })
       expect(await ui.find({ key: 'pref-sound' })).toBeDefined()
       await ui.unmount()

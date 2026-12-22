@@ -320,6 +320,9 @@ export const ru: Locale = {
   authorScore: (author: string, fixed: number, disputed: number, parked: number) => `${author}: исправил ${fixed} · возразил ${disputed} · отложил ${parked}`,
   reviewerScore: (reviewer: string, conceded: number, owner: number) => `${reviewer} уступил: ${conceded} · решений владельца: ${owner}`,
   openByRound: (spark: string, counts: string) => `Открытые по раундам: ${spark}  ${counts}`,
+  roundTokens: (n: string) => `${n} ток.`,
+  cachedTokens: (n: string) => `${n} из кэша`,
+  tokenTotals: (counts: string) => `Токены: ${counts}`,
   roundSummary: (round: number, elapsed: string, verdict: string, open: number | null, tokens: string) =>
-    [`r${round}`, elapsed, verdict, open !== null && `открыто ${open}`, tokens && `${tokens} ток.`].filter(Boolean).join(' · '),
+    [`r${round}`, elapsed, verdict, open !== null && `открыто ${open}`, tokens].filter(Boolean).join(' · '),
 }

@@ -103,14 +103,14 @@ function demoScript(t, hold) {
   return [
     { narration: t.narration, plan: t.plan.map((text, i) => ({ text, completed: i === 0 })), holdOn: hold,
       commands: [{ command: 'git diff HEAD --stat' }, { command: TEST }], reply: reply(t.summaries[0], open),
-      usage: { input_tokens: 182_000, output_tokens: 6_400 } },
-    { commands: [{ command: TEST }], usage: { input_tokens: 96_000, output_tokens: 3_100 },
+      usage: { input_tokens: 3_077_751, cached_input_tokens: 2_937_010, output_tokens: 24_749 } },
+    { commands: [{ command: TEST }], usage: { input_tokens: 8_425_288, cached_input_tokens: 8_080_575, output_tokens: 47_290 },
       reply: reply(t.summaries[1], [
         { ...open[0], status: 'resolved', reply: t.verified[0] },
         { ...open[1], reply: t.counter[0] },
         { ...open[2], status: 'resolved', reply: t.verified[1] },
       ]) },
-    { commands: [{ command: TEST }], usage: { input_tokens: 41_000, output_tokens: 1_900 },
+    { commands: [{ command: TEST }], usage: { input_tokens: 11_459_078, cached_input_tokens: 11_027_332, output_tokens: 63_005 },
       reply: reply(t.summaries[2], [{ ...open[1], reply: t.counter[1] }]) },
   ];
 }
@@ -162,7 +162,7 @@ async function demoSession(t, tmp) {
     const id = fs.readdirSync(copy).find((d) => fs.existsSync(path.join(copy, d, 'state.json')));
     const file = path.join(copy, id, 'state.json');
     const st = JSON.parse(fs.readFileSync(file, 'utf8'));
-    edit(st);
+    edit?.(st);
     fs.writeFileSync(file, JSON.stringify({ ...st, updatedAt: new Date().toISOString() }));
     frames.push({ home: copy, repo });
   };
@@ -179,7 +179,7 @@ async function demoSession(t, tmp) {
   void done.then((code) => { if (code) console.error(`the runner exited with ${code}: ${complaint.trim()}`); });
   const events = () => fs.readdirSync(home).map((d) => path.join(home, d, 'round-1.events.jsonl')).find((f) => fs.existsSync(f));
   await until(() => fs.existsSync(home) && events() && fs.readFileSync(events(), 'utf8').includes('pytest'), 'the delegate to start its tests');
-  keep('running', (st) => { st.pending.startedAt = new Date(Date.now() - 161_000).toISOString(); });
+  keep('running');
   frames.at(-1).live = { release: () => fs.writeFileSync(hold, ''), done };
   return {
     frames,
@@ -486,8 +486,11 @@ async function capture(language) {
     const compiled = compile(path.join(ROOT, 'hooks', 'register.tsx'), tmp);
     const session = await demoSession(t, tmp);
     const shots = [];
-    const shoot = async ({ home, repo }) => {
+    const shoot = async ({ home, repo, live }) => {
       const E = await boot(compiled, { options: { language }, env: { HOME: tmp, AGENT_DUET_HOME: home, CODEX_HOME: path.join(tmp, 'codex-home') }, cwd: repo, root: ROOT });
+      // The pane checks the process start against the real attempt time.
+      // Stage the duration only after it has verified the running delegate.
+      if (live) E.atoms.get('agent-duet:view').elapsedMs = 161_000;
       const view = { surface: 'desktop', isFullscreen: true, bodyColumns: COLS, placement: 'dock' };
       const pane = await E.render('Pane', view);
       const band = await E.render('AbovePrompt', view);

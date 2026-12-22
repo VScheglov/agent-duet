@@ -17,7 +17,7 @@
 | `sounds/` | 没有 Claude 应用时使用的备用声音；运行 `node sounds/make.mjs` 可重新合成 |
 | `assets/` | README 用的图片；`assets/capture/pane.mjs` 根据脚本化的演示审查重新绘制面板图像 |
 | `tests/` | `run.mjs`：运行器和策略；`mod.mjs`：在模拟的 Claude Code 插件运行环境中测试模块；`pane.test.tsx`：通过 Claude Code 自带的插件测试工具渲染面板 |
-| `~/.local/state/agent-duet/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md` |
+| `~/.local/state/agent-duet/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md`，有用量数据时还包括记录 Claude 各轮计数的 `claude-usage.json` |
 | `refs/agent-duet/<id>/` | 在受审查的 Git 仓库中，这些引用保留 code 和 build 已记录轮次及待完成尝试的快照树 |
 
 新会话目录仅供所有者访问（权限为 `0700`）。读取旧目录时，运行器会尝试移除组用户和其他用户的权限，并保留对所有者已有的更严格限制。完成 build 或通过 `discard` 丢弃会话时，会删除该会话的快照引用。在仓库中运行 `start` 时，如果当前存储目录下的某个会话文件夹已不存在，或会话空闲且状态已满 30 天未更新，运行器会清理对应的引用。其他存储目录各自管理其引用。如果所需的快照树已被 Git 回收，请用 `reply` 重新审查当前内容，在 build 中则用 `review`。如果中断的代码审查丢失了该轮待处理的快照，请用 `retry --fresh` 重新提交当前文件。

@@ -33,7 +33,9 @@ const script = JSON.parse(fs.readFileSync(process.env.FAKE_CODEX_SCRIPT, 'utf8')
 const statePath = process.env.FAKE_CODEX_STATE;
 const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { calls: [] };
 const step = script[state.calls.length];
-const call = { args, prompt, cwd: process.cwd() };
+const resume = args[0] === 'exec' && args[1] === 'resume';
+const threadId = resume ? args[2] : crypto.randomUUID();
+const call = { args, prompt, cwd: process.cwd(), threadId };
 if (step?.exclusive) {
   fs.writeFileSync(step.exclusive, String(process.pid), { flag: 'wx' });
   process.once('exit', () => fs.rmSync(step.exclusive, { force: true }));
@@ -100,8 +102,6 @@ function emitCommands() {
     emit({ type: 'item.completed', item: { ...item, exit_code, status: entry.status ?? (exit_code === 0 ? 'completed' : 'failed') } });
   }
 }
-const resume = args[0] === 'exec' && args[1] === 'resume';
-const threadId = resume ? args[2] : crypto.randomUUID();
 // Opening a thread and accepting a user message are separate events.
 if (!step.hang || step.started) {
   if (!step.noRollout) {
@@ -126,6 +126,10 @@ if (step.hang) {
   if (step.stage) execFileSync('git', ['add', '--', ...step.stage]);
   fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(step.reply));
   emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: JSON.stringify(step.reply) } });
-  emit({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 10 } });
+  const turns = state.calls.filter(c => c.threadId === threadId).length;
+  emit({ type: 'turn.completed', usage: {
+    input_tokens: turns * 182_000, cached_input_tokens: turns * 160_000, cache_write_input_tokens: 0,
+    output_tokens: turns * 6400, reasoning_output_tokens: turns * 3100,
+  } });
   if (step.descendant) stubbornDescendant(step.descendant);
 }

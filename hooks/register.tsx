@@ -6,12 +6,14 @@ import type { Locale } from './locales/en.ts'
 import { ru } from './locales/ru.ts'
 import { zh } from './locales/zh.ts'
 import { gitWrites, lexicalPath } from './shell.ts'
+import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
+import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetRound, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
-// state.json (the ledger) and round-N.events.jsonl (Codex's live event stream).
-// This mod reads those files on a timer and draws them. Only the runner changes the session ledger.
+// state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
+// Only the runner changes the ledger. The mod keeps Claude's counts in claude-usage.json.
 
 const PANE = 'agent-duet'
 const TITLE = 'Agent Duet'
@@ -165,7 +167,25 @@ function clock(ms: number) {
   return m >= 60 ? locale.hoursMinutes(Math.floor(m / 60), m % 60) : `${m}:${String(s % 60).padStart(2, '0')}`
 }
 
-const tokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+const tokens = (n: number) => (n >= 999_500 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+function tokenCount(n: number, cached: number | null, perRound = false) {
+  const fresh = perRound ? locale.roundTokens(tokens(n)) : tokens(n)
+  return cached ? `${fresh} + ${locale.cachedTokens(tokens(cached))}` : fresh
+}
+
+function tokenTotals(view: DuetView) {
+  const parts: string[] = []
+  const rounds = view.rounds.filter(r => r.tokens !== null)
+  if (rounds.length) {
+    const fresh = rounds.reduce((sum, r) => sum + (r.tokens ?? 0), 0)
+    const cached = rounds.reduce((sum, r) => sum + (r.cached ?? 0), 0)
+    parts.push(`${engineName(view)} ${tokenCount(fresh, cached)}`)
+  }
+  const claude = view.claudeTokens
+  if (claude && view.kind !== 'audit') parts.push(`Claude ${claude.incomplete ? '≥' : ''}${tokenCount(claude.tokens, claude.cached)}`)
+  return parts.length ? locale.tokenTotals(parts.join(' · ')) : ''
+}
 
 // How long ago Codex spoke, or since its log last changed.
 function ago(ms: number) {
@@ -353,7 +373,14 @@ const FRESH_MS = 15_000
 
 // This Claude session's id, the same one the runner records as a review's owner from CLAUDE_CODE_SESSION_ID.
 let mySessionId = ''
-type SessionFile = { id: string; mtimeMs: number; size: number; st: any }
+let waiting: WaitingTask[] = []
+type TurnSnapshot = { previous: WaitingTask[]; ready: Promise<WaitingTask[] | undefined> }
+let currentScan: TurnSnapshot | undefined
+type SessionFile = {
+  id: string; mtimeMs: number; size: number; st: any
+  claudeTokens?: DuetView['claudeTokens']
+  readingTokens?: Promise<void>
+}
 const states = new Map<string, SessionFile>()
 let guarded: { id: string; cwd: string; root: string; phase: string; engine?: string }[] = []
 
@@ -398,7 +425,7 @@ async function publishLanguage($: EngineInterface, code: string) {
     if (!entry || (entry.kind === 'file' && !entry.isLink)) await $.fs.write(file, code)
   }
   await write(root, 'pane-language').catch(() => {})
-  if (mySessionId && /^[a-zA-Z0-9_-]{1,128}$/.test(mySessionId)) await write(`${root}/.pane-languages`, mySessionId)
+  if (validSessionId(mySessionId)) await write(`${root}/.pane-languages`, mySessionId)
 }
 
 // The engine keeps one pane per id, and opening an id it already holds only retitles it: a pane the
@@ -563,13 +590,6 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     .sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open')
       || (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0)
       || Number(a.id.slice(1)) - Number(b.id.slice(1)))
-  const rounds: DuetRound[] = (st.rounds ?? []).map((r: any) => ({
-    n: r.n,
-    verdict: r.verdict,
-    seconds: Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000) || 0,
-    open: r.open ?? 0,
-    tokens: (r.usage?.input_tokens ?? 0) + (r.usage?.output_tokens ?? 0),
-  }))
   // In a review Claude is the author and Codex reviews; in a build it is the other way round.
   const name = engineName(st)
   const roles = st.kind === 'build' ? { author: name, reviewer: 'Claude' } : { author: 'Claude', reviewer: name }
@@ -626,7 +646,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
       (r.readOnlyViolations ?? []).map((violation: any) => ({ ...violation, round: violation.round ?? r.n }))))
       .map((violation: any) => ({ ...violation, path: oneLine(violation.path) })),
     issues,
-    rounds,
+    rounds: delegateRounds(st),
     activity: digest?.activity ?? [],
     current: digest?.current ?? '',
     narration: digest?.narration ?? '',
@@ -671,26 +691,36 @@ function parseLedger(raw: unknown) {
 
 // Creation order cannot tell us which builds are still active. Stat each ledger with bounded
 // concurrency, keeping its parsed state until the file changes or its directory disappears.
-async function scanSessions($: EngineInterface, root: string) {
-  const entries = await $.fs.list(root).catch((err) => {
-    if (String(err).includes('ENOENT')) return []
-    throw err
-  })
+async function scanSessions($: EngineInterface, root: string, forTurn = false) {
+  let entries: { name: string; kind: string }[] = []
+  try {
+    entries = await $.fs.list(root)
+  } catch (err) {
+    if (!String(err).includes('ENOENT')) throw err
+  }
   const dirs = entries.filter((entry) => entry.kind === 'dir' && !entry.name.startsWith('.'))
   const files = new Set<string>()
   const seen: SessionFile[] = []
+  const unreadable = new Set<string>()
   let error = ''
   const scan = async ({ name: id }: { name: string }) => {
     const file = `${root}/${id}/state.json`
-    const stat = await $.fs.stat(file).catch(() => null)
+    let stat
+    try {
+      stat = await $.fs.stat(file)
+    } catch (err) {
+      if (!String(err).includes('ENOENT')) unreadable.add(id)
+      return
+    }
     if (stat?.kind !== 'file') return
     files.add(file)
     let known = states.get(file)
     if (!known || known.mtimeMs !== stat.mtimeMs || known.size !== stat.size) {
       try {
-        known = { id, mtimeMs: stat.mtimeMs, size: stat.size, st: parseLedger(await $.fs.read(file)) }
-        states.set(file, known)
+        known = { id, mtimeMs: stat.mtimeMs, size: stat.size, st: parseLedger(await $.fs.read(file)), claudeTokens: known?.claudeTokens }
+        if (!forTurn) states.set(file, known)
       } catch (err) {
+        unreadable.add(id)
         error ||= `${id}: ${String((err as Error)?.message ?? err)}`
       }
     }
@@ -699,14 +729,57 @@ async function scanSessions($: EngineInterface, root: string) {
   for (let start = 0; start < dirs.length; start += 20) {
     await Promise.all(dirs.slice(start, start + 20).map(scan))
   }
-  for (const file of states.keys()) if (!files.has(file)) states.delete(file)
-  return { seen: seen.sort((a, b) => b.mtimeMs - a.mtimeMs || b.id.localeCompare(a.id)), error }
+  if (!forTurn) {
+    for (const file of states.keys()) if (!files.has(file)) states.delete(file)
+  }
+  return { seen: seen.sort((a, b) => b.mtimeMs - a.mtimeMs || b.id.localeCompare(a.id)), error, unreadable }
+}
+
+// Refresh only the ledger part of tick for a new turn. It can start even
+// while the pane is checking processes or reading logs. A parallel scan may
+// reuse parsed ledgers, but must not overwrite the pane's cache.
+async function tickLedgers($: EngineInterface, forTurn: boolean) {
+  const root = (forTurn && cache.root) || await stateRoot($)
+  mySessionId ||= await $.session.id().catch(() => '')
+  const [now, scan] = await Promise.all([$.clock.now(), scanSessions($, root, forTurn)])
+  return { root, now, ...scan }
+}
+
+function refreshLedgers($: EngineInterface, forTurn = false) {
+  const previous = waiting
+  const ledgers = tickLedgers($, forTurn)
+  const ready = ledgers.then(({ root, now, seen, unreadable }) => {
+    if (forTurn && previous.some(task => unreadable.has(task.id))) return undefined
+    const tasks: WaitingTask[] = []
+    if (!validSessionId(mySessionId)) return tasks
+    for (const { id, st } of seen) {
+      if (id !== st.id || !validSessionId(id) || st.owner !== mySessionId || st.kind === 'audit') continue
+      // The runner may have advanced while this scan was in flight. A
+      // ledger newer than the turn cannot establish a new attribution.
+      if (forTurn && Date.parse(st.updatedAt) > now) {
+        const earlier = previous.find(task => task.id === id && task.root === root)
+        if (earlier) tasks.push(earlier)
+      } else if (CLAUDE_PHASES.includes(st.phase) && isRunning(st, now) && Number.isSafeInteger(st.round) && st.round > 0) {
+        tasks.push({ root, id, owner: mySessionId, round: st.round })
+      }
+    }
+    return tasks
+  }).catch(() => undefined)
+  const snapshot = { previous, ready }
+  currentScan = snapshot
+  void ready.then(tasks => {
+    // Older reads may finish later. Each turn keeps its own promise.
+    if (currentScan !== snapshot) return
+    if (tasks) waiting = tasks
+    currentScan = undefined
+  })
+  return { ledgers, snapshot }
 }
 
 // Which review this Claude session shows: its own while it runs; else one that runs elsewhere (the pane
 // shows it, nothing announces it); else its own last one; else whatever ran last. A discarded task can
 // still be picked from the list, but never becomes the default.
-function pickSession(seen: { id: string; mtimeMs: number; st: any }[], now: number) {
+function pickSession(seen: SessionFile[], now: number) {
   return seen.find((s) => isMine(s.st) && (isRunning(s.st, now) || awaitsMyDecision(s.st)))
     ?? seen.find((s) => !isMine(s.st) && isRunning(s.st, now))
     ?? seen.find((s) => s.st.phase !== 'discarded' && isMine(s.st))
@@ -729,6 +802,23 @@ async function trace($: EngineInterface, root: string, note: object) {
   await $.fs.write(`${root}/.ui-trace.json`, `${text}\n`).catch(() => {})
 }
 
+// A busy disk must not stall a turn or the hooks that share the pane's poll.
+// The deadline limits the wait, never cancels a pending read or write.
+async function observeUsage($: EngineInterface, work: Promise<unknown>) {
+  await Promise.race([work, $.clock.sleep(50)]).catch(() => {})
+}
+
+// Keep showing the last count while a read is in flight. Only a completed
+// lookup can clear it. A late read belongs to this ledger revision alone.
+async function paneUsage($: EngineInterface, root: string, session: SessionFile) {
+  session.readingTokens ??= claudeTotal($, root, session.st).catch(() => undefined).then(total => {
+    session.claudeTokens = total
+    session.readingTokens = undefined
+  })
+  await observeUsage($, session.readingTokens)
+  return session.claudeTokens
+}
+
 // One read at a time; a caller that needs fresh state (the Stop hold) waits for the read in flight.
 function tick($: EngineInterface) {
   ticking ??= readSession($).finally(() => {
@@ -739,11 +829,8 @@ function tick($: EngineInterface) {
 
 async function readSession($: EngineInterface) {
   try {
-    const root = await stateRoot($)
-    mySessionId ||= await $.session.id().catch(() => '')
-    const now = await $.clock.now()
+    const { root, now, seen, error } = await refreshLedgers($).ledgers
     const hidden = await read($, hiddenFailuresAtom)
-    const { seen, error } = await scanSessions($, root)
     await syncEscalations($, seen)
     guarded = await Promise.all(seen
       .filter((s) => (s.st.kind === 'code' || s.st.kind === 'build') && isRunning(s.st, now))
@@ -775,11 +862,14 @@ async function readSession($: EngineInterface) {
       focus = (await read($, focusAtom)) ?? ''
     }
     const detailed = new Set([picked?.id, focus].filter(Boolean))
-    const viewOf = async (s: { id: string; mtimeMs: number; st: any }) => {
+    const viewOf = async (s: SessionFile) => {
       const ahead = queue.indexOf(s.id)
       const digest = detailed.has(s.id) ? await digestOf($, root, s) : null
       const logAt = detailed.has(s.id) && s.st.phase === 'awaiting-codex' ? await logAtOf($, s.st, digest, now) : null
       const view = buildView(s.st, now, await aliveOf($, root, s, now), digest, ahead >= 0 ? ahead : null, logAt)
+      if (detailed.has(s.id) && view.id === s.id && view.round && view.kind !== 'audit') {
+        view.claudeTokens = await paneUsage($, root, s)
+      }
       if (!view.owner) view.project = await canonical($, view.project)
       return view
     }
@@ -1878,6 +1968,7 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
   const counts = view.rounds.map((r) => r.open)
   const decision = view.decision && (view.id === DEMO ? view.decision.reason : locale.decision(view.decision.action, view.decision.reason))
   const history = shown && counts.length ? locale.openByRound(sparkline(counts), counts.join(' → ')) : ''
+  const totals = shown ? tokenTotals(view) : ''
   const button = <Button key="details" label={locale.details(shown, view.rounds.length, elapsed)} plain dimColor onPress={toggle(key)} />
   if (plain) return (
     <Box flexDirection="column">
@@ -1907,10 +1998,12 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
           {view.kind !== 'audit' && counts.length > 0 ? (
             <Text size="caption" color="subtle" wrap="wrap">{history}</Text>
           ) : null}
+          {totals ? <Text size="caption" color="subtle" wrap="wrap">{totals}</Text> : null}
           {view.rounds.map((round) => (
             <Box key={`round-${round.n}`}>
               <Text size="caption" color="subtle" wrap="wrap">
-                {locale.roundSummary(round.n, clock(round.seconds * 1000), round.verdict, view.kind === 'audit' ? null : round.open, round.tokens ? tokens(round.tokens) : '')}
+                {locale.roundSummary(round.n, clock(round.seconds * 1000), round.verdict, view.kind === 'audit' ? null : round.open,
+                  round.tokens === null ? '' : tokenCount(round.tokens, round.cached, true))}
               </Text>
             </Box>
           ))}
@@ -2225,6 +2318,45 @@ export const register: Register = (on, options) => {
     await restoreUi($)
     $.clock.every(POLL_MS, () => tick($))
     await tick($)
+    return next(e)
+  })
+
+  // A background completion can wake Claude before the next poll. Take a
+  // fresh snapshot now, not at completion when the next round may be running.
+  const turns = new Map<string, TurnSnapshot>()
+  const turnKey = (e: { agentId?: string; turnId: string }) => JSON.stringify([e.agentId, e.turnId])
+  on('turn.start', ($, e, next) => {
+    try {
+      const snapshot = e.agentId
+        ? currentScan ?? { previous: waiting, ready: Promise.resolve(waiting) }
+        : refreshLedgers($, true).snapshot
+      turns.set(turnKey(e), snapshot)
+    } catch { /* Accounting must never affect the turn. */ }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    try {
+      const key = turnKey(e)
+      const turn = turns.get(key)
+      turns.delete(key)
+      if (turn) {
+        const usage = e.usage
+        let received = false
+        const save = turn.ready.then(tasks => {
+          received = true
+          return tasks ? recordTurn($, tasks, usage) : recordTurn($, turn.previous)
+        })
+        await observeUsage($, save)
+        // A failed or permanently stalled scan leaves a lower bound for
+        // tasks known to be waiting. A late success still saves the turn.
+        if (!received && turn.previous.length) {
+          void $.clock.sleep(POLL_MS).then(async () => {
+            if (!received) await recordTurn($, turn.previous)
+          }).catch(() => {})
+        }
+      }
+    } catch { /* A missing count must not change the result. */ }
     return next(e)
   })
 

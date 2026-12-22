@@ -520,6 +520,10 @@ export async function agyTests(test, parent) {
       assert.equal(r.code, 0, r.err);
       const s = x.state();
       assert.equal(s.engine, 'agy');
+      const { result } = eventsOf(x, 'agy').find(e => e.event === 'result');
+      assert.equal(s.rounds[0].threadId, result.conversation_id);
+      assert.deepEqual(s.rounds[0].usage, result.usage);
+      assert.ok(result.usage.cache_read_tokens > 0);
       if (kind !== 'build' && kind !== 'audit') assert.deepEqual(s.issues.C1.choices.codex, { round: 1, text: 'Validate the input' });
       assert.match(r.out, /agy/);
       assert.match(r.out, /Model: gemini-3\.8-flash-high \(config\)/);
@@ -724,6 +728,10 @@ export async function agyTests(test, parent) {
     assert.equal(revise.code, 0, revise.err);
     assert.equal(x.calls()[1].args[x.calls()[1].args.indexOf('--conversation') + 1], x.state().codex.threadId);
     assert.match(revise.out, /agy on your issues/);
+    const [first, second] = x.state().rounds;
+    assert.equal(second.threadId, first.threadId);
+    assert.deepEqual(second.usage, eventsOf(x, 'agy', 2).find(e => e.event === 'result').result.usage);
+    assert.ok(second.usage.cache_read_tokens > first.usage.cache_read_tokens);
     assert.equal(x.run(['verify', '--session', sid]).code, 1);
     const approve = x.run(['review', '--session', sid, '--issues', '-'], JSON.stringify(review({ verdict: 'approve', issues: [{ ...review().issues[0], status: 'resolved' }] })));
     assert.equal(approve.code, 0, approve.err);

@@ -68,6 +68,10 @@ Every command and option is in [Usage](#usage).
 | **A commit guard** that keeps Claude from committing in the middle of a review | [Git write guard](pane.md#git-write-guard) |
 | **Three interface languages**: English, Russian, Simplified Chinese | [Language](pane.md#language) |
 
+**Token counts.** Open **Details** in `/duet` for task totals and the delegate's usage in each round. In `227k tokens + 5.1M cached`, the first number counts uncached input plus output. The second counts cache reads. Continuing the same conversation includes earlier attempts in that round. An attempt abandoned with `retry --fresh` is excluded. These counts do not measure the cost.
+
+Claude's total includes only turns that began while the task was waiting for Claude, including subagent turns. After 12 hours without a task update, the pane considers the task inactive and stops counting new turns until it resumes. Writing the specification and turns triggered by your decision are excluded. An unrelated question asked during a counted turn is included. `≥` means the count is incomplete, for example when several tasks were waiting for Claude at once.
+
 ## Usage
 
 ```

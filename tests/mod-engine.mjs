@@ -80,7 +80,7 @@ function entry(dir, d) {
 }
 
 // root: where the plugin is installed, as $.plugin.root tells the module; the test's checkout by default
-export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
+export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
   // Preference migration reads plugin-scoped JSON too; never consult the owner's store in a test.
   env = { CLAUDE_CONFIG_DIR: path.join(path.dirname(file), 'claude-config'), ...env };
   // a fresh module instance per boot, so its module-level state starts empty, as after a reload
@@ -128,7 +128,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     session: { cwd: async () => sessionCwd, id: async () => sessionId },
     clock: {
       now: async () => Date.now(),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       every: (ms, fn) => {
         const t = { ms, fn, isOn: true };
         timers.push(t);
@@ -136,7 +136,10 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       },
     },
     fs: {
-      list: async (dir) => fs.readdirSync(dir, { withFileTypes: true }).map((d) => entry(dir, d)),
+      list: async (dir) => {
+        if (beforeList) await beforeList(dir);
+        return fs.readdirSync(dir, { withFileTypes: true }).map((d) => entry(dir, d));
+      },
       stat: async (p, options) => {
         if (fakeFiles.has(p)) {
           if (!fakeFiles.get(p)) throw new Error(`ENOENT: no such file or directory, stat '${p}'`);
@@ -150,7 +153,11 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         if (fs.statSync(p).size > 4_194_304) throw new Error(`${p}: over 4 MiB`); // as the engine refuses
         return fs.readFileSync(p, 'utf8');
       },
-      write: async (p, text) => { seen.writes.push(p); fs.writeFileSync(p, text); },
+      write: async (p, text) => {
+        seen.writes.push(p);
+        if (beforeWrite) await beforeWrite(p);
+        fs.writeFileSync(p, text);
+      },
     },
     // Stop can signal only children owned by its integration test. afplay plays nothing.
     process: {
@@ -268,6 +275,8 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     ...seen,
     stored,
     atoms,
+    turnStart: (event, core = () => ({})) => dispatch('turn.start', event, core),
+    turnComplete: (event, core = () => ({})) => dispatch('turn.complete', event, core),
     settle,
     setCwd: (dir) => { sessionCwd = dir; },
     setFile: (file, isThere) => { fakeFiles.set(file, isThere); },

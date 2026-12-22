@@ -315,8 +315,11 @@ export const en = {
   authorScore: (author: string, fixed: number, disputed: number, parked: number) => `${author}: fixed ${fixed} · disputed ${disputed} · deferred ${parked}`,
   reviewerScore: (reviewer: string, conceded: number, owner: number) => `${reviewer} conceded: ${conceded} · owner decisions: ${owner}`,
   openByRound: (spark: string, counts: string) => `Open by round: ${spark}  ${counts}`,
+  roundTokens: (n: string) => `${n} tokens`,
+  cachedTokens: (n: string) => `${n} cached`,
+  tokenTotals: (counts: string) => `Tokens: ${counts}`,
   roundSummary: (round: number, elapsed: string, verdict: string, open: number | null, tokens: string) =>
-    [`r${round}`, elapsed, verdict, open !== null && `${open} open`, tokens && `${tokens} tokens`].filter(Boolean).join(' · '),
+    [`r${round}`, elapsed, verdict, open !== null && `${open} open`, tokens].filter(Boolean).join(' · '),
 }
 
 export type Locale = typeof en
