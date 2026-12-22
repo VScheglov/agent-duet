@@ -2,6 +2,25 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.19.0 (2026-12-22)
+
+Token counts in the pane: what each round really used, and what Claude spent on the task.
+
+### Added
+
+- **Claude's own tokens.** **Details** in `/duet` now has a totals line, such as `Tokens: Codex 646k + 13.4M cached · Claude 252k + 6.5M cached`. Claude's part counts the turns that began while the task was waiting for Claude, subagents included. Writing the specification and turns triggered by your decision are left out. `≥` marks an incomplete count, for example when several tasks were waiting for Claude at once. The counters are kept by round in `claude-usage.json` in the task's folder: numbers only, no text. Tasks from earlier versions have no Claude figure.
+
+### Fixed
+
+- **A round shows its own tokens.** Codex and agy report a running total for the whole conversation, and the pane showed that total as if one round had used it. For Codex it also included everything read from the cache. In a real five-round review the third round read `11.5M tokens`; it now reads `103k tokens + 2.9M cached`. The first number is uncached input plus output, the second is cache reads, and both mean the same for Codex and agy. Saved sessions are recalculated when the pane shows them.
+- Counts from 999,500 now read `1.0M` instead of `1000k`.
+
+### Not verified
+
+- The Claude count was checked in tests and on Claude Code's test kit, not in the live app.
+- The change was not run on Claude Code 2.1.300, the oldest supported version.
+- The counts do not measure cost.
+
 ## 0.18.5 (2026-12-21)
 
 A smaller prompt when a plan or file review has to start a new conversation.
