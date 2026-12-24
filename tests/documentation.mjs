@@ -27,7 +27,7 @@ const reference = [
   'Requirements',
   'Supported platforms',
   'Installing',
-  'Allow 12-hour background commands (recommended)',
+  'Unattended sessions',
   'Usage',
   'How negotiation works',
   'Stop policy (`scripts/policy.mjs`)',
@@ -110,3 +110,5 @@ export function documentation() {
     }
   }
 }
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) documentation();

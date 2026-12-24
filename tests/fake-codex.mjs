@@ -17,7 +17,9 @@
 //                      in $CODEX_HOME/sessions/…/rollout-…-<thread>.jsonl before the thread is named;
 //                      a "hang" entry with "started": true names its thread (and logs a "tier") first,
 //                      like a Codex cut off midway through its work
+//   FAKE_CODEX_SETUP  JSON app-server answers (version, config, account, requiresOpenaiAuth), hang or exit.
 //   FAKE_CODEX_STATE   JSON file where calls (args, prompt, cwd) are appended; descendants' pids go to <file>.pids
+import { createInterface } from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -28,13 +30,42 @@ if (args.length === 1 && args[0] === '--version') {
   console.log('codex-cli 1.2.3');
   process.exit(0);
 }
+// The setup probe never consumes a turn.
+if (args[0] === 'app-server') {
+  if (!process.env.FAKE_CODEX_SETUP || args.join(' ') !== 'app-server -c features.plugins=false') process.exit(1);
+  const setup = JSON.parse(process.env.FAKE_CODEX_SETUP);
+  if (setup.exit) process.exit(1);
+  if (setup.noise) console.log('wrapper is ready');
+  if (setup.worktreeConfig && path.basename(process.cwd()) === 'worktree') setup.config = setup.worktreeConfig;
+  if (setup.probe) fs.appendFileSync(setup.probe, JSON.stringify({ cwd: process.cwd(), pid: process.pid }) + '\n');
+  if (setup.hang) await new Promise(() => setInterval(() => {}, 1000));
+  const respond = (id, result) => console.log(JSON.stringify({ id, result }));
+  let initialized = false;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { method, params, id } = JSON.parse(line);
+    if (method === 'initialize' && params.clientInfo.name === 'agent-duet') {
+      respond(id, { userAgent: `agent-duet/${setup.version ?? '0.179.0'} (test)` });
+    } else if (method === 'initialized') initialized = true;
+    else if (!initialized) process.exit(1);
+    else if (method === 'config/read' && params.includeLayers === false && params.cwd === process.cwd()) {
+      if (setup.error) console.log(JSON.stringify({ id, error: setup.error }));
+      else respond(id, { config: setup.config ?? {} });
+      console.log(JSON.stringify({ method: 'notification' }));
+    } else if (method === 'account/read' && params.refreshToken === false) {
+      respond(id, { account: 'account' in setup ? setup.account : { type: 'chatgpt' }, requiresOpenaiAuth: setup.requiresOpenaiAuth ?? true });
+    } else process.exit(1);
+  }
+  if (setup.linger) await new Promise(() => setInterval(() => {}, 1000));
+  process.exit(setup.exitAfter ?? 0);
+}
 const prompt = fs.readFileSync(0, 'utf8');
 const script = JSON.parse(fs.readFileSync(process.env.FAKE_CODEX_SCRIPT, 'utf8'));
 const statePath = process.env.FAKE_CODEX_STATE;
 const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { calls: [] };
 const step = script[state.calls.length];
-const resume = args[0] === 'exec' && args[1] === 'resume';
-const threadId = resume ? args[2] : crypto.randomUUID();
+const subcommand = args[1] === '-C' ? 3 : 1;
+const resume = args[0] === 'exec' && args[subcommand] === 'resume';
+const threadId = resume ? args[subcommand + 1] : crypto.randomUUID();
 const call = { args, prompt, cwd: process.cwd(), threadId };
 if (step?.exclusive) {
   fs.writeFileSync(step.exclusive, String(process.pid), { flag: 'wx' });
@@ -106,6 +137,7 @@ function emitCommands() {
 if (!step.hang || step.started) {
   if (!step.noRollout) {
     if (!resume) logRecord(threadId, 'session_meta', { id: threadId });
+    if (step.sandbox) logRecord(threadId, 'turn_context', { sandbox_policy: { type: step.sandbox } });
     if (step.tier) logRecord(threadId, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: { service_tier: step.tier } });
     if (!step.threadOnly) logRecord(threadId, 'event_msg', { type: 'user_message', message: prompt });
   }
@@ -121,15 +153,35 @@ if (step.hang) {
 } else {
   emitCommands();
   if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
-  // build mode: the implementer edits files in its working directory, the worktree
-  for (const [file, text] of Object.entries(step.write ?? {})) fs.writeFileSync(path.join(process.cwd(), file), text);
-  if (step.stage) execFileSync('git', ['add', '--', ...step.stage]);
-  fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(step.reply));
-  emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: JSON.stringify(step.reply) } });
-  const turns = state.calls.filter(c => c.threadId === threadId).length;
-  emit({ type: 'turn.completed', usage: {
-    input_tokens: turns * 182_000, cached_input_tokens: turns * 160_000, cache_write_input_tokens: 0,
-    output_tokens: turns * 6400, reasoning_output_tokens: turns * 3100,
-  } });
-  if (step.descendant) stubbornDescendant(step.descendant);
+  // Simulate changes made by the delegate or one of its checks.
+  for (const [file, text] of Object.entries(step.write ?? {})) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (text === null) fs.unlinkSync(file);
+    else fs.writeFileSync(file, text);
+  }
+  if (step.replaceDir) {
+    fs.rmSync(step.replaceDir, { recursive: true });
+    if (step.link?.[1] !== step.replaceDir) fs.writeFileSync(step.replaceDir, 'replacement');
+  }
+  if (step.link) fs.symlinkSync(...step.link);
+  if (step.linked) execFileSync('git', ['worktree', 'add', '-q', '--detach', step.linked]);
+  if (step.commitIn) execFileSync('git', ['-C', step.commitIn, 'commit', '--allow-empty', '-qm', 'nested']);
+  if (step.turnFailed) {
+    emit({ type: 'turn.failed', error: { message: step.turnFailed } });
+    process.exitCode = 1;
+  } else {
+    if (step.stage) execFileSync('git', ['add', '--', ...step.stage]);
+    fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(step.reply));
+    emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: JSON.stringify(step.reply) } });
+    const turns = state.calls.filter(c => c.threadId === threadId).length;
+    emit({ type: 'turn.completed', usage: {
+      input_tokens: turns * 182_000, cached_input_tokens: turns * 160_000, cache_write_input_tokens: 0,
+      output_tokens: turns * 6400, reasoning_output_tokens: turns * 3100,
+    } });
+    if (step.waitAfterAnswer) {
+      fs.writeFileSync(step.waitAfterAnswer, 'completed');
+      await new Promise(resolve => setTimeout(resolve, 6000));
+    }
+    if (step.descendant) stubbornDescendant(step.descendant);
+  }
 }

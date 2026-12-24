@@ -10,6 +10,7 @@
 | `SKILL.md`、`references/protocol.md`、`references/build.md` | 给 Claude 的指令 |
 | `README.md`、`README.ru.md`、`README.zh-CN.md`、`docs/` | 英语、俄语和简体中文文档 |
 | `scripts/duet.mjs` | 运行器：调用引擎、问题记录、快照和输出 |
+| `scripts/codex.mjs`、`scripts/changes.mjs`、`scripts/ignored.mjs`、`scripts/secrets.mjs` | Codex 设置、审查期间的改动、忽略的文件和密钥检查 |
 | `scripts/policy.mjs` | **你的**停止策略 `decideNextStep` |
 | `prompts/`、`schemas/` | 引擎的提示词和回复的 JSON schema |
 | `hooks/register.tsx`、`types/index.d.ts` | 模块：面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要 |
@@ -22,7 +23,7 @@
 
 新会话目录仅供所有者访问（权限为 `0700`）。读取旧目录时，运行器会尝试移除组用户和其他用户的权限，并保留对所有者已有的更严格限制。完成 build 或通过 `discard` 丢弃会话时，会删除该会话的快照引用。在仓库中运行 `start` 时，如果当前存储目录下的某个会话文件夹已不存在，或会话空闲且状态已满 30 天未更新，运行器会清理对应的引用。其他存储目录各自管理其引用。如果所需的快照树已被 Git 回收，请用 `reply` 重新审查当前内容，在 build 中则用 `review`。如果中断的代码审查丢失了该轮待处理的快照，请用 `retry --fresh` 重新提交当前文件。
 
-要重新打开引擎的对话，Codex 使用 `codex resume <thread id>`，agy 使用 `agy --conversation <conversation id>`；ID 见报告。每轮规范化后的事件保存在 `round-N.events.jsonl`（用于验证和面板），agy 的原始输出保存在 `round-N.agy.jsonl`。两个引擎解析后的回复都沿用兼容名称 `round-N.codex.json`；会话 ID 和内部状态字段保持不变。
+要重新打开引擎的对话，Codex 使用 `codex resume <thread id>`，agy 使用 `agy --conversation <conversation id>`；ID 见报告。每轮规范化后的事件保存在 `round-N.events.jsonl`（用于验证和面板），agy 的原始输出保存在 `round-N.agy.jsonl`。两个引擎解析后的回复都沿用兼容名称 `round-N.codex.json`。旧会话没有新增字段也能继续使用。审查期间的改动保存在 `round-N.changes.patch` 中，重试时的改动另存为单独的补丁。
 
 ## 开发
 
@@ -39,9 +40,11 @@ claude plugin test .
 claude plugin validate .
 ```
 
-在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 macOS 和 Linux 上运行 `run.mjs` 和 `mod.mjs`。
+在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 macOS 和 Linux 上运行这四条命令。
 
 `run.mjs` 使用模拟 Codex（`tests/fake-codex.mjs`）测试运行器：问题记录、争议、升级处理、`retry`、`resume` 时的 read-only、轮次之间的 diff，以及策略的英语原因消息。它还会运行验证测试、兼容性测试，以及基于模拟 agy 的 agy 测试（`tests/agy.mjs`）；agy 测试也可以用 `node tests/agy.mjs` 单独运行，既不需要真实的 agy，也不需要网络。
+
+用 `node tests/safeguards.mjs` 可以单独测试 Codex 设置、审查期间的改动、忽略的文件和密钥检查。
 
 `mod.mjs` 转译真实的 `hooks/register.tsx` 及其本地静态导入，然后在模拟的 Claude Code 插件运行环境（`tests/mod-engine.mjs`）中运行其钩子。会话由 `duet.mjs` 使用同一个模拟 Codex 创建。测试覆盖面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要，包括默认英语、显式选择的俄语和中文、`auto` 中的 locale 优先级、macOS 首选语言回退和读取失败时使用英语、会话消息和决定的翻译，以及三张语言表的键是否一致。转译需要 esbuild（全局 `tsx` 内附的版本也可以）或 `typescript`；可通过 `ESBUILD` 或 `TYPESCRIPT` 指定路径。模拟环境能发现逻辑错误，但发现不了对插件 API 的误解：新增 API 调用时，请对照 `claude-code.d.ts` 并运行 `claude plugin validate`。这一思路来自 plan-progress（[zycck/claude-mods](https://github.com/zycck/claude-mods)）。
 

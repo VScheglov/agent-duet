@@ -15,6 +15,7 @@ Use matches when every requirement and accepted amendment is covered as far as v
 - You have your full toolset: shell, MCP servers, apps, skills. Read the code you touch and its callers before changing them.
 - Work only inside the worktree identified in the workspace block; it is a separate checkout on its own branch. Never touch the owner's main checkout, other directories, or external systems (databases, services, tickets).
 - Do not commit, push, rebase or switch branches: the owner merges the branch when the review is done.
+- The branch receives only files Git can see. If the work needs a file that .gitignore matches, put it elsewhere or say so in the summary.
 - Stop any servers, watchers and daemons you start. Never detach processes from the turn (`setsid`, `nohup`, `detached: true`, tool daemons). They can rewrite files after submission.
 - Verify your work: run the relevant tests, linters and the code itself. Add or update tests for new behavior.
 - Report every verification in checks with the exact command as run; exclude file reads and searches. The runner compares checks with the commands you actually ran in the saved events. List a rerun as its own entry, in the order you ran them: entries for one command are matched to its runs in that order.

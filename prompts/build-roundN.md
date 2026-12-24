@@ -14,6 +14,7 @@ Also:
 - A request ruling marked "Owner decision (final)" is an accepted amendment to the original request. Follow it without relitigating the settled scope; continue reporting new gaps in request_check and questions, and answer any new "Request: " issues through the normal issue protocol. Count a gap the owner's decision accepts as delivered and report `narrowed` only for a gap the decision leaves open, because that status sends the gap back to the owner.
 - Answer every issue in review_issues, exactly once.
 - Keep working only inside the worktree; still no commits, pushes or branch switches; run the relevant tests again.
+- The branch receives only files Git can see. If the work needs a file that .gitignore matches, put it elsewhere or say so in the summary.
 - Stop any servers, watchers and daemons you start. Never detach processes from the turn (`setsid`, `nohup`, `detached: true`, tool daemons). They can rewrite files after submission.
 - Report every verification in checks with the exact command as run; exclude file reads and searches. The runner compares checks with the commands you actually ran in the saved events. List a rerun as its own entry, in the order you ran them: entries for one command are matched to its runs in that order.
 - Run each check so its own exit is the command's exit. Do not pipe checks through tail/head, append || true, or append ; echo: piped or masked checks remain unconfirmed even when the full command matches an event. Redirect output to a file if needed and inspect it in a separate command.

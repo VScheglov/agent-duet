@@ -10,6 +10,7 @@
 | `SKILL.md`, `references/protocol.md`, `references/build.md` | Instructions for Claude |
 | `README.md`, `README.ru.md`, `README.zh-CN.md`, `docs/` | Documentation in English, Russian and Simplified Chinese |
 | `scripts/duet.mjs` | Runner: engine calls, issue ledger, snapshots, output |
+| `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Codex setup, edits during review, ignored output and checks for secrets |
 | `scripts/policy.mjs` | **Your** `decideNextStep` stop policy |
 | `prompts/`, `schemas/` | Delegate prompts and response JSON schemas |
 | `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, notifications, sound, loop reminder, commit guard, context summary |
@@ -22,7 +23,7 @@
 
 New session folders are private (mode `0700`). When loading an older folder, the runner tries to remove any group and other permissions and preserves stricter owner permissions. Finishing a build or discarding a session removes its snapshot refs. On `start` in the repository, the runner prunes refs belonging to the current session storage directory when a session folder is gone or its idle state has not changed for 30 days. Other storage directories manage their own refs. If Git has already collected a needed tree, use `reply` to review the current content again, or `review` in a build. If an interrupted code review has lost its pending snapshot, use `retry --fresh` to submit the current files.
 
-To reopen the delegate's conversation, use `codex resume <thread id>` for Codex or `agy --conversation <conversation id>` for agy; the report contains the ID. Each round's normalized events are in `round-N.events.jsonl` (used for verification and the pane), and agy's raw output is in `round-N.agy.jsonl`. Parsed replies from both engines keep the compatibility name `round-N.codex.json`; session IDs and internal state fields are unchanged.
+To reopen the delegate's conversation, use `codex resume <thread id>` for Codex or `agy --conversation <conversation id>` for agy; the report contains the ID. Each round's normalized events are in `round-N.events.jsonl` (used for verification and the pane), and agy's raw output is in `round-N.agy.jsonl`. Parsed replies from both engines keep the compatibility name `round-N.codex.json`. New state fields are optional for older sessions. Review patches are saved as `round-N.changes.patch`, with separate files for additional attempts.
 
 ## Development
 
@@ -39,9 +40,11 @@ claude plugin test .
 claude plugin validate .
 ```
 
-Run these from the plugin directory. `run.mjs` and `mod.mjs` also run in GitHub Actions (`.github/workflows/tests.yml`) on macOS and Linux.
+Run these from the plugin directory. All four also run in GitHub Actions (`.github/workflows/tests.yml`) on macOS and Linux.
 
 `run.mjs` tests the runner with a fake Codex (`tests/fake-codex.mjs`): the ledger, disputes, escalation, `retry`, read-only on `resume`, diffs between rounds and the policy's English reasons. It also runs the verification and compatibility suites and the agy suite on a fake agy (`tests/agy.mjs`); the agy suite also runs on its own with `node tests/agy.mjs` and needs neither a real agy nor the network.
+
+Run `node tests/safeguards.mjs` for just the Codex setup, review changes, ignored files and secrets tests.
 
 `mod.mjs` transpiles the real `hooks/register.tsx` and its local static imports, then runs its hooks against a stand-in for Claude Code's plugin runtime (`tests/mod-engine.mjs`). `duet.mjs` creates the sessions with the same fake Codex. The tests cover the pane, band, footer, notifications, sound, loop reminder, commit guard and context summary, including English by default, explicit Russian and Chinese, locale priority in `auto`, the macOS preferred-language fallback and English on lookup failure, translated session messages and decisions, and matching keys across the three locale tables. Transpiling needs esbuild (the copy bundled with a global `tsx` works) or `typescript`; set its path through `ESBUILD` or `TYPESCRIPT`. The stand-in catches logic errors but not misunderstandings of the plugin API: check new API calls against `claude-code.d.ts` and `claude plugin validate`. The idea comes from plan-progress ([zycck/claude-mods](https://github.com/zycck/claude-mods)).
 

@@ -622,11 +622,35 @@ export async function agyTests(test, parent) {
       const s = x.state();
       assert.deepEqual(s.rounds[0].readOnlyViolations, [{ path: 'a.js', change: 'changed' }, { path: 'new.txt', change: 'added' }, { path: 'plan.md', change: 'removed' }]);
       assert.equal(s.readOnlyViolations.length, 3);
-      for (const output of [r.out, x.run(['status', '--session', s.id]).out, x.run(['report', '--session', s.id]).out]) assert.match(output, /WARNING.*read-only.*a\.js.*new\.txt.*plan\.md/i);
+      if (kind === 'plan') {
+        assert.deepEqual(s.rounds[0].turnChanges, [{ path: 'plan.md', change: 'removed' }]);
+        assert.equal(r.out.match(/plan\.md \(removed\)|removed: "plan\.md"/g).length, 1);
+      }
+      for (const output of [r.out, x.run(['status', '--session', s.id]).out]) {
+        assert.match(output, kind === 'plan' ? /WARNING.*read-only violations: 3.*a\.js.*new\.txt.*report.md/i : /WARNING.*read-only.*a\.js.*new\.txt.*plan\.md/i);
+      }
+      assert.match(x.run(['report', '--session', s.id]).out, /WARNING.*read-only.*a\.js.*new\.txt.*plan\.md/i);
       assert.equal(fs.readFileSync(path.join(x.cwd, 'new.txt'), 'utf8'), 'new');
       assert.match(x.calls()[0].prompt, /read-only/);
       assert.doesNotMatch(x.calls()[0].prompt, /shell sandbox is read-only/i);
     }
+  });
+
+  await test('agy: generated files do not hide edits or duplicate the read-only warning', () => {
+    const write = { 'src/pay.js': 'changed' };
+    for (let i = 0; i < 13; i++) write['coverage/' + i] = 'report';
+    const x = setup([{ reply: review({ verdict: 'approve', issues: [] }), write }]);
+    for (const dir of ['src', '.codex']) fs.mkdirSync(path.join(x.cwd, dir));
+    fs.writeFileSync(path.join(x.cwd, 'src/pay.js'), 'before');
+    fs.writeFileSync(path.join(x.cwd, '.codex/config.toml'), '');
+    const r = x.run(start('code', ['--sandbox', 'read-only']), '', { FIXTURE_DECISIONS: '{"1":"done"}' });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /--engine codex --untrusted/);
+    for (const out of [r.out, x.run(['status']).out, x.run(['verify']).out]) {
+      assert.match(out, /changed: "src\/pay.js"[^]*added: "coverage\/"/);
+      assert.doesNotMatch(out, /coverage\/\d+ \(added\)/);
+    }
+    assert.match(r.out, /read-only violations: 14.*report.md/);
   });
 
   await test('agy: failures explain errors/denials/missing answers and retry resumes each conversation', () => {

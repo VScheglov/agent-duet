@@ -20,6 +20,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 - Claude Code 2.1.300 or newer.
 - An installed, signed-in engine: [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or agy (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `AGENT_DUET_CODEX_BIN` or `AGENT_DUET_AGY_BIN`.
+- To build in a project Codex does not know yet, use Codex CLI 0.169 or newer.
 - Node.js 22 or newer: the runner is a Node script.
 - git, for the code and build modes.
 
@@ -41,15 +42,13 @@ In the Claude app, where `/plugin` is not available: click **+** next to the inp
 
 If `/agent-duet` and `/duet` do not appear after installation, open a new session or run `/reload-plugins`. The skill's full command name is `/agent-duet:agent-duet`; the short `/agent-duet` works as long as no other command has taken that name.
 
-### Allow 12-hour background commands (recommended)
+### Unattended sessions
 
-A delegate turn can run for hours, so Claude runs it as a background command with `timeout: 43200000` (12 hours). Without configuration, Claude Code caps background commands at 2 hours and interrupts longer turns; you can then ask Claude to `retry`, which resumes the same delegate conversation when it can. To raise the cap, add this to `~/.claude/settings.json`:
+In the terminal, the desktop app and VS Code, Claude Code sets no time limit on background commands. In unattended sessions (`claude -p`, the Agent SDK, CI and cloud runs), it stops them after at most two hours. To allow up to 12 hours there, add this to `~/.claude/settings.json` and start a new session.
 
 ```json
 { "env": { "BASH_MAX_TIMEOUT_MS": "43200000" } }
 ```
-
-The setting applies to sessions opened after the change. It also raises the longest allowed foreground timeout to 12 hours.
 
 ## Environment variables
 
@@ -72,7 +71,7 @@ Use the `AGENT_DUET_*` names below. The old `CODEX_DUET_*` names still work; whe
 | `AGENT_DUET_AGY_BIN` | agy binary (default `agy`) |
 | `AGENT_DUET_AGY_HOME` | Where the plugin reads agy's settings and logs (default `~/.gemini/antigravity-cli`); does not redirect the CLI or change `HOME` |
 
-If Git can see `AGENT_DUET_HOME` in the project’s worktree (the source repository for a build), the runner refuses to start or continue the session because prompts, logs and reports would enter the reviewed content. Add the directory to `.gitignore` or `.git/info/exclude`, or point `AGENT_DUET_HOME` outside the repository. A directory inside Git’s own metadata, such as `.git/agent-duet`, needs no ignore rule.
+If Git can see `AGENT_DUET_HOME` in the project’s worktree (the source repository for a build), the runner refuses to start or continue the session because prompts, logs and reports would enter the reviewed content. Add the directory to `.gitignore` or `.git/info/exclude`, or point `AGENT_DUET_HOME` outside the repository. A directory inside Git’s own metadata, such as `.git/agent-duet`, needs no ignore rule. For `--untrusted`, set `AGENT_DUET_HOME` outside any Git repository, including its `.git` directory.
 
 ## Upgrading from codex-duet
 

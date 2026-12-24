@@ -13,6 +13,7 @@ import { checkQuotes } from '../scripts/quotes.mjs';
 import { matchingTests, normalizationTests } from './verification.mjs';
 import { agyTests } from './agy.mjs';
 import { recoveryTests } from './recovery.mjs';
+import { safeguardTests } from './safeguards.mjs';
 import { documentation } from './documentation.mjs';
 import { compatibilityTests } from './compatibility.mjs';
 
@@ -151,6 +152,7 @@ async function test(name, fn) {
 }
 
 await recoveryTests(test);
+await safeguardTests(test);
 await test('documentation: links, anchors, landing pages and reference inventory', documentation);
 
 function snapshotFixture(name) {
@@ -522,7 +524,8 @@ await test('doctor checks both engines and the review scope without writing stat
   assert.ok(Object.values(ready).every(c => c.status === 'ok' || c.id === 'node' && parseInt(process.versions.node) < 22));
   assert.equal(fs.existsSync(fakeState), false);
   assert.equal(check({ AGENT_DUET_HOME: path.join(cwd, 'visible') }, 1).state.next.key, 'visible');
-  for (const value of [undefined, '123']) assert.equal(check({ BASH_MAX_TIMEOUT_MS: value }).timeout.status, 'warn');
+  for (const value of [undefined, '123']) assert.deepEqual(check({ BASH_MAX_TIMEOUT_MS: value }).timeout, ready.timeout);
+  assert.ok(!('ms' in ready.timeout.values));
   const missing = { ...env, AGENT_DUET_CODEX_BIN: path.join(tmp, 'missing') };
   const result = duet(['doctor'], { cwd, env: missing });
   assert.equal(result.code, 1);
@@ -1299,7 +1302,7 @@ await test('a cancelled round says so and can be retried', async () => {
   process.kill(holder, 'SIGTERM');
   const r = await run;
   assert.equal(r.code, 1);
-  assert.match(r.err, /cancelled: agent-duet received SIGINT or SIGTERM \(often the Bash tool's limit/);
+  assert.match(r.err, /cancelled: agent-duet received SIGINT or SIGTERM.*session closes.*memory.*unattended.*retry/);
   for (const pid of descendants()) await waitFor(() => !isAlive(pid), 2000);
   const retried = duet(['retry', '--session', path.basename(path.dirname(lock))], { cwd: tmp });
   assert.equal(retried.code, 0, retried.err);
@@ -1425,7 +1428,8 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
     .replaceAll(s.subject.base.slice(0, 10), '<base>').replaceAll(s.subject.repo, '<repo>');
   assertCheckDirectoryRule(call.prompt);
   assert.match(call.prompt, /Stop any servers, watchers and daemons.*Never detach.*setsid.*nohup.*detached: true.*after submission/);
-  assert.equal(promptHash(legacyPrompt), 'd65883a635103061bdafeb494a11ce46cd6f02663ba534d6cf7774b6c667fca1',
+  assert.match(call.prompt, /The branch receives only files Git can see.*\.gitignore/);
+  assert.equal(promptHash(legacyPrompt), '5e983ec0be88b90be4fb30c06c26de4c07e3a63f6939ef1d9941f093ef00840d',
     'a build without a language keeps the default prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);

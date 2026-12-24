@@ -16,13 +16,13 @@ agent-duet starts other tools with your own permissions, so these are in scope:
 - a way around the checks [the verification guide](docs/verification.md) describes as enforced: approval tied to the reviewed tree, `finish` and `verify`, the verification receipts;
 - session data exposed to other users of the machine.
 
-Session directories hold prompts, replies and source snapshots. The runner creates these directories with mode `0700` and tries to remove group and other permissions when loading an existing session.
+Session directories hold prompts, replies, source snapshots and ignored files kept from builds. The runner creates these directories with mode `0700` and tries to remove group and other permissions when loading an existing session.
 
 ## What the plugin does not enforce
 
 These limits are by design and are described in [Security](docs/security.md); they are not vulnerabilities by themselves:
 
-- Each engine runs with your configuration, permissions and MCP servers. The plugin adds no sandbox of its own.
+- Each engine runs with your configuration and MCP servers. A review keeps your permissions. A Codex build asks for write access when you have set none. The plugin adds no sandbox of its own.
 - agy has no enforced read-only mode. A read-only turn is a promise in the prompt plus a file check after the turn.
 - Writes through MCP tools are forbidden by the prompt, not by a sandbox.
 - The commit guard stops Claude's slips. It does not recognise Git aliases or scripts that commit, and it is not a sandbox.

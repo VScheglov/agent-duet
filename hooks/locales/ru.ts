@@ -36,6 +36,7 @@ export const ru: Locale = {
     check: 'Проверить настройку',
   },
   doctor: {
+    end: '. ',
     identity: 'Данные процесса',
     error: 'Не удалось запустить диагностику или прочитать результат. Запусти вручную',
     missing: 'не установлен',
@@ -55,7 +56,8 @@ export const ru: Locale = {
     blocked: 'нет доступа для записи',
     files: 'изменено файлов',
     outside: 'Вне рабочего дерева Git',
-    unset: 'не задан или неверен',
+    signedIn: 'вход выполнен',
+    signedOut: 'вход не выполнен',
     language: 'Язык делегата',
     prompt: 'по тексту задачи',
   },
@@ -85,7 +87,11 @@ export const ru: Locale = {
     status: 'Проверь git status.',
     review: (_, { base }) =>
       `Попробуй ${base ? `--base ${base} или ` : ''}--kind file --subject <path>. В Claude Code попробуй /duet demo.`,
-    timeout: 'Claude Code прерывает фоновые команды по лимиту. См. docs/configuration.ru.md «12 часов на фоновую команду».',
+    login: 'Выполни codex login в терминале. Если вход настроен через токен или HTTP-заголовки, пропусти этот шаг.',
+    readOnly: ({ modeSource }, { update }) =>
+      modeSource === 'profile' ? 'Режим задаёт default_permissions в config.toml, и --sandbox его не меняет. Чтобы разрешить запись, укажи там ":workspace". До этого сборка не запустится.'
+        : update ? 'Ревьюер может только читать файлы. Прежде чем разрешать запись, обнови Codex. Для сборки нужен Codex 0.169.0 или новее.'
+        : 'Ревьюер может читать проект, но не может запускать проверки, которые пишут файлы. Чтобы разрешить запись, запусти ревью с --sandbox workspace-write. ' + (modeSource === 'none' ? 'Сборка сама попросит доступ на запись.' : 'Для сборки тоже нужен этот флаг: в config.toml задан режим только для чтения.'),
     language: 'Задай AGENT_DUET_LANGUAGE равным en, ru или zh.',
   },
   action: {

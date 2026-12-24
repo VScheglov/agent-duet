@@ -38,7 +38,7 @@ Choose a phone number in the demo. It needs no second account and uses no tokens
 
 Click a choice or press `1` or `2`, then type `/duet` to leave the demo.
 
-For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy. [Allow 12-hour background commands](docs/configuration.md#allow-12-hour-background-commands-recommended).
+For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy.
 
 Check your setup.
 
@@ -52,6 +52,8 @@ Review your uncommitted changes.
 /agent-duet code
 ```
 
+While a code review is open, the plugin stops Claude from committing, pushing or stashing in that folder. You still can.
+
 ## Three ways to use it
 
 | Mode | What happens |
@@ -62,11 +64,11 @@ Review your uncommitted changes.
 
 ## Why you can trust the result
 
-- **Claims are checked, not believed.** The runner checks test runs against the command log, quotes against the files and approval against the exact tree you commit.
+- **Claims are checked, not believed.** The runner checks test runs against the command log and quotes against the files. A build commits only what Claude approved, unless you ask to finish it unreviewed. After a code review, ask Claude to verify before you commit.
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
-- **Limits are explicit.** agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
-- **Your code and prompts go only to the model provider you chose, through its own CLI.** No telemetry. Sessions are plain files on your disk.
-- **Tested and audited.** Over 1,300 automated tests run on macOS and Linux on every push. The [changelog](CHANGELOG.md) records audits by Codex, agy and an outside reviewer.
+- **Limits are explicit.** Codex runs with your own sandbox settings, so it may be able to edit files. Where it has none for a project, a build asks for write access itself. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
+- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there, and web search, which Codex has on by default. The plugin makes no network calls of its own and has no telemetry. Sessions are plain files on your disk.
+- **Tested and audited.** Over 1,600 automated tests run on macOS and Linux on every push. The [changelog](CHANGELOG.md) records audits the author ran with Codex and agy.
 
 ## Learn more
 

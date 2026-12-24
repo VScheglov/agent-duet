@@ -1134,7 +1134,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
     if (state.pending.stopRequests) {
       const expected = JSON.stringify([view.owner, round, view.isQueued ? 'queuedAt' : 'startedAt', view.attemptAt])
       const result = await $.process.run(['node', script, 'stop', '--session', view.id], {
-        timeoutMs: 20000,
+        timeoutMs: 30000,
         env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId, AGENT_DUET_STOP_ATTEMPT: expected },
       })
       if (result.exitCode === 2) return `${locale.stopRemaining}\n${result.stderr.trim()}\n${manual}`
@@ -2212,10 +2212,10 @@ async function doctor($: EngineInterface) {
     const { checks } = JSON.parse(result.stdout)
     const fields: Record<string, string[]> = {
       node: ['version'], git: ['version'], ps: ['readable'],
-      codex: ['bin', 'found', 'version', 'model', 'effort', 'modelSource', 'effortSource', 'listed'],
+      codex: ['bin', 'found', 'version', 'model', 'effort', 'modelSource', 'effortSource', 'listed', 'signedIn'],
       agy: ['bin', 'found', 'model', 'effort', 'modelSource', 'effortSource', 'checked'],
-      engine: ['engine', 'source', 'sandbox', 'sandboxSource'], state: ['path', 'access'],
-      directory: ['branch', 'changed'], timeout: ['ms', 'timeoutMin', 'timeoutSource'], language: ['language', 'source'],
+      engine: ['engine', 'source', 'sandbox', 'sandboxSource', 'mode', 'modeSource'], state: ['path', 'access'],
+      directory: ['branch', 'changed'], timeout: ['timeoutMin', 'timeoutSource'], language: ['language', 'source'],
     }
     if (!Array.isArray(checks) || checks.length !== Object.keys(fields).length
       || new Set(checks.map(c => c.id)).size !== checks.length) throw new Error()
@@ -2233,15 +2233,15 @@ async function doctor($: EngineInterface) {
       const values: Record<string, string> = {
         node: `Node ${v.version}`, git: `Git ${v.version ?? d.missing}`,
         ps: `ps · ${d.identity}`,
-        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
+        codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${v.signedIn == null ? '' : (v.signedIn ? d.signedIn : d.signedOut) + ' · '}${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
         agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model} · ${d.unknown}`,
-        engine: `${d.engine} · ${setting(v.engine, v.source)} · ${d.sandbox} ${setting(v.sandbox, v.sandboxSource)}`,
+        engine: `${d.engine} · ${setting(v.engine, v.source)} · ${d.sandbox} ${setting(v.sandbox, v.sandboxSource)}${v.sandbox === 'inherit' && v.mode ? ` → ${v.mode}` : ''}`,
         state: `${d.state} · ${v.path} · ${d[v.access as 'writable' | 'creatable' | 'blocked']}`,
         directory: v.branch ? `Git ${v.branch} · ${d.files} · ${v.changed ?? '?'}` : d.outside,
-        timeout: `BASH_MAX_TIMEOUT_MS=${v.ms ?? d.unset} · ${d.turnLimit} ${setting(v.timeoutMin, v.timeoutSource)}`,
+        timeout: `${d.turnLimit} ${setting(v.timeoutMin, v.timeoutSource)}`,
         language: `${d.language} · ${v.source === 'prompt' ? d.prompt : `${v.language ?? '?'} (${v.source})`}`,
       }
-      const parts = [mark, values[id]]
+      const parts: string[] = []
       if (next) {
         const hint = locale.doctorHints[next.key as keyof Locale['doctorHints']]
         const args = next.values
@@ -2252,7 +2252,7 @@ async function doctor($: EngineInterface) {
         if (args.models && next.key === 'model') parts.push(...args.models.map((m: string) => `--model ${m}`))
         if (args.efforts && next.key === 'effort') parts.push(...args.efforts.map((level: string) => `--effort ${level}`))
       }
-      return oneLine(parts.join(' '))
+      return oneLine(`${mark} ${values[id]}` + (next ? d.end + parts.join(' ') : ''))
     }).join('\n')
   } catch {
     return `${d.error} · node "${script}" doctor`

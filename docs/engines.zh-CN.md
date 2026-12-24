@@ -7,7 +7,7 @@
 | 能力 | Codex | agy |
 |---|---|---|
 | 模型与推理级别 | 默认值来自 `~/.codex/config.toml`；按 `~/.codex/models_cache.json` 校验 | 系列和级别来自 `agy models`，通常为 `--model gemini-4-carbon --effort high`；级别名为 `low`、`medium`、`high`、`xhigh`、`max`；默认值来自 agy 的 `settings.json` |
-| `inherit` | 使用你的 Codex 权限 | 不添加权限参数，使用你的 agy 权限 |
+| `inherit` | 审查沿用你的 Codex 权限。未设置模式或权限配置时，构建会请求写入权限 | 不添加权限参数，使用你的 agy 权限 |
 | `workspace-write` | Codex 工作区沙箱 | `--sandbox` 加 proceed-in-sandbox 设置 |
 | `danger-full-access` | Codex 完整访问权限 | `--dangerously-skip-permissions` |
 | `read-only`，包括所有审计 | Codex 只读 shell 沙箱 | 承诺加上本轮结束后的文件检查；shell 仍可能写入 |
@@ -16,6 +16,10 @@
 | Fast | 见 [Fast（仅 Codex）](#fast仅-codex) | 无 |
 
 Codex 接受目录中的显示名称，例如 `--model "GPT-6.1 Terra"`。若 `config.toml` 顶层设置了 `default_permissions` 或 `permission_profile`，请使用 `--sandbox inherit`，或先移除该键再显式选择模式。`doctor` 会显示键名。Codex 审计始终需要只读模式。
+
+开始新对话前，运行器会向 Codex 查询目录设置和登录状态，无需调用模型。如果无法查询，仍由 Codex 自行决定。未设置模式或权限配置时，构建在启动和恢复时都会请求 `workspace-write`。显式选择只读会阻止构建。审查会沿用你的 Codex 设置。如果其中没有指定模式，你也没有告诉过 Codex 是否信任该项目，审查方就只能读取文件。信任项目后，Codex 会运行每个检出分支的 MCP 命令并读取其 `AGENTS.md`。`doctor` 显示预计模式，`status`、摘要和报告显示对话日志中记录的模式。
+
+审查他人的代码时，请使用 Codex 和 `--untrusted`。Codex 会在项目外启动，只允许 shell 读取文件。构建和 agy 不支持此选项。参见[安全](security.zh-CN.md)。
 
 ### 选择 agy 模型
 

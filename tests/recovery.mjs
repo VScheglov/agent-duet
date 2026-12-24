@@ -123,6 +123,29 @@ export async function recoveryTests(test) {
     assert.deepEqual(read(calls).calls.map(c => path.basename(path.dirname(c.args.find(a => a.endsWith('.codex.json'))))), order);
   });
 
+  await scenario('queueing and clarification keep the start time, and terminal retry keeps ownership', async ({ env, start, run, home, states, script }) => {
+    const queue = path.join(home, '.queue');
+    fs.mkdirSync(queue);
+    const barrier = path.join(queue, '000-barrier');
+    fs.writeFileSync(barrier, String(process.pid));
+    env.CLAUDE_CODE_SESSION_ID = 'owner';
+    write(script, [{ reply: { ...approve.reply, verdict: 'revise' } }, { turnFailed: 'quota exceeded' }, approve]);
+    const child = start([...plan, '--max-rounds', '4']);
+    await wait(() => states()[0]?.phase === 'queued');
+    const [{ id, owner, ownedAt }] = states();
+    assert.equal(owner, 'owner');
+    assert.ok(Date.parse(ownedAt) <= Date.now());
+    fs.unlinkSync(barrier);
+    await once(child, 'exit');
+    assert.equal(states()[0].pending.round, 2);
+    assert.equal(states()[0].ownedAt, ownedAt);
+    delete env.CLAUDE_CODE_SESSION_ID;
+    const retry = run('retry', '--session', id);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(states()[0].owner, owner);
+    assert.equal(states()[0].ownedAt, ownedAt);
+  });
+
   await scenario('stop targets a queued or running attempt and ignores a stale request', async ({ start, run, home, states, script, ledger }) => {
     write(script, [{ hang: true, started: true }, approve]);
     start(plan);
@@ -139,6 +162,8 @@ export async function recoveryTests(test) {
       const result = run('stop', '--session', id);
       assert.equal(result.status, 0, result.stderr);
       assert.match(read(ledger(id)).pending.error, /stopped on request/);
+      assert.equal(read(ledger(id)).pending.errorKind, 'stopped');
+      assert.match(run('status', '--session', id).stdout, /Wait for the owner's word/);
       assert.equal(run('stop', '--session', id).status, 3);
     }
     assert.ok(!fs.existsSync(stale));
@@ -272,6 +297,7 @@ export async function recoveryTests(test) {
         warned(stopped.stdout);
         await wait(() => child.exitCode !== null);
         assert.match(states()[0].pending.error, /stopped on request/);
+        assert.equal(states()[0].pending.errorKind, 'stopped');
         const again = run(...retry);
         assert.equal(again.status, 0, again.stderr);
         warned(again.stdout.split('## agent-duet')[0]);
@@ -399,6 +425,7 @@ echo "${writer} ${group}"
           assert.match(stop.stdout, mode === 'live runner' ? /stopped round 1/ : new RegExp(`process group ${group}`));
           delete env.AGENT_DUET_STOP_ATTEMPT;
           assert.match(states()[0].pending.error, /stopped on request/);
+          assert.equal(states()[0].pending.errorKind, 'stopped');
           assert.equal(states()[0].pending.round, 1);
           assert.equal(states()[0].pending.threadId, pending.threadId);
           assert.ok(fs.existsSync(calls + '.term'));
@@ -450,7 +477,7 @@ echo "${writer} ${group}"
     });
   }
 
-  await scenario('SIGKILL: retry reaps the surviving group before a second writer starts', async ({ start, run, states, script, calls, ledger }) => {
+  await scenario('SIGKILL: retry reaps the surviving group before a second writer starts', async ({ dir, env, start, run, states, script, calls, ledger }) => {
     write(script, [{ hang: true, started: true, ignoreTerm: true, probePid: true }, approve]);
     const child = start(plan);
     await wait(() => fs.existsSync(calls) && states()[0]?.pending?.threadId);
@@ -465,7 +492,24 @@ echo "${writer} ${group}"
       fs.writeFileSync(path.join(path.dirname(ledger(id)), 'lock'), String(process.pid));
       assert.doesNotMatch(run('status', '--session', id).stdout, /is running/);
       write(script, [{}, { ...approve, mustBeGone: pid }]);
+      // macOS may report EPERM while the last process in the group is exiting.
+      const preload = path.join(dir, 'kill.cjs');
+      fs.writeFileSync(preload, `
+        const kill = process.kill;
+        process.kill = (pid, sig) => {
+          if (pid === -${pending.delegate.pgid} && sig === 'SIGTERM') {
+            process.kill = kill;
+            kill(pid, 'SIGKILL');
+            require('fs').writeFileSync(__filename + '.hit', '');
+            throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+          }
+          return kill(pid, sig);
+        };
+      `);
+      env.NODE_OPTIONS = '--require=' + JSON.stringify(preload);
       const retry = run('retry', '--session', id);
+      delete env.NODE_OPTIONS;
+      assert.ok(fs.existsSync(preload + '.hit'));
       assert.equal(retry.status, 0, retry.stderr);
       assert.match(retry.stdout, /stopped the delegate/);
       assert.throws(() => process.kill(pid, 0), /ESRCH/);

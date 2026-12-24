@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
+if (args[0] === 'app-server') process.exit(1);
 fs.readFileSync(0, 'utf8'); // the prompt; the demo's replies are scripted
 const script = JSON.parse(fs.readFileSync(process.env.DEMO_CODEX_SCRIPT, 'utf8'));
 const statePath = process.env.DEMO_CODEX_STATE;

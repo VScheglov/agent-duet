@@ -20,6 +20,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 - Claude Code 2.1.300 或更新版本。
 - 已安装并登录的引擎：[Codex CLI](https://github.com/openai/codex)，且 `codex` 在 `PATH` 中；或 agy（Antigravity CLI，已用 1.5.10 测试），且 `agy` 在 `PATH` 中。如需使用其他可执行文件，设置 `AGENT_DUET_CODEX_BIN` 或 `AGENT_DUET_AGY_BIN`。
+- 在 Codex 尚不认识的项目中构建时，需要 Codex CLI 0.169 或更高版本。
 - Node.js 22 或更新版本：运行器是一个 Node 脚本。
 - code 和 build 模式需要 git。
 
@@ -41,15 +42,13 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 如果安装后看不到 `/agent-duet` 和 `/duet`，请新建会话或执行 `/reload-plugins`。技能命令的完整名称是 `/agent-duet:agent-duet`；只要没有其他命令占用这个名字，简写 `/agent-duet` 就能使用。
 
-### 将后台命令时限设为 12 小时（推荐）
+### 无人值守会话
 
-引擎的一轮可能持续数小时，因此 Claude 以后台命令运行它，并设置 `timeout: 43200000`（12 小时）。如果不调整配置，Claude Code 会把后台命令限制在 2 小时，较长的一轮会被中断；这时可以让 Claude 执行 `retry`，它会尽可能恢复与引擎的同一段对话。要提高上限，在 `~/.claude/settings.json` 中加入：
+在终端、桌面应用和 VS Code 中，Claude Code 不限制后台命令的运行时间。在无人值守会话（`claude -p`、Agent SDK、CI 和云端）中，后台命令最多运行两小时。要将上限提高到 12 小时，请将以下设置加入 `~/.claude/settings.json`，然后启动新会话。
 
 ```json
 { "env": { "BASH_MAX_TIMEOUT_MS": "43200000" } }
 ```
-
-此设置对修改后新开的会话生效，同时也会把前台命令允许的最长超时提高到 12 小时。
 
 ## 环境变量
 
@@ -72,7 +71,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 | `AGENT_DUET_AGY_BIN` | agy 可执行文件（默认 `agy`） |
 | `AGENT_DUET_AGY_HOME` | 插件读取 agy 设置和日志的目录（默认 `~/.gemini/antigravity-cli`）；不会重定向 CLI，也不会更改 `HOME` |
 
-如果 Git 能在项目的工作树中（build 模式下指源仓库的工作树）看到 `AGENT_DUET_HOME`，运行器会拒绝启动或继续会话，以免提示词、日志和报告混入审查内容。请将该目录加入 `.gitignore` 或 `.git/info/exclude`，或者将 `AGENT_DUET_HOME` 指向仓库外的目录。位于 Git 元数据目录内的目录（如 `.git/agent-duet`）无需添加忽略规则。
+如果 Git 能在项目的工作树中（build 模式下指源仓库的工作树）看到 `AGENT_DUET_HOME`，运行器会拒绝启动或继续会话，以免提示词、日志和报告混入审查内容。请将该目录加入 `.gitignore` 或 `.git/info/exclude`，或者将 `AGENT_DUET_HOME` 指向仓库外的目录。位于 Git 元数据目录内的目录（如 `.git/agent-duet`）无需添加忽略规则。使用 `--untrusted` 时，`AGENT_DUET_HOME` 必须位于所有 Git 仓库之外，不能放在 `.git` 中。
 
 ## 从 codex-duet 升级
 

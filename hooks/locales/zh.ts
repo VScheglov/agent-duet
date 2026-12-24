@@ -30,6 +30,7 @@ export const zh: Locale = {
     check: '检查配置',
   },
   doctor: {
+    end: '。',
     identity: '进程标识',
     error: '无法运行诊断或读取结果。请手动运行',
     missing: '未安装',
@@ -49,7 +50,8 @@ export const zh: Locale = {
     blocked: '不可写',
     files: '更改的文件数',
     outside: '不在 Git 工作树中',
-    unset: '未设置或无效',
+    signedIn: '已登录',
+    signedOut: '未登录',
     language: '代理语言',
     prompt: '根据任务内容',
   },
@@ -79,7 +81,11 @@ export const zh: Locale = {
     status: '请检查 git status。',
     review: (_, { base }) =>
       `请尝试 ${base ? `--base ${base} 或 ` : ''}--kind file --subject <path>。在 Claude Code 中可以试用 /duet demo。`,
-    timeout: 'Claude Code 达到上限会停止后台命令。参见 docs/configuration.zh-CN.md「将后台命令时限设为 12 小时」。',
+    login: '请在终端运行 codex login。如果你使用令牌或请求头登录，请忽略此提示。',
+    readOnly: ({ modeSource }, { update }) =>
+      modeSource === 'profile' ? '权限由 config.toml 中的 default_permissions 决定，--sandbox 无法覆盖。要允许写入，请将其设为 ":workspace"。在此之前无法构建。'
+        : update ? '审查方只能读取文件。请先更新 Codex 再允许写入。构建需要 Codex 0.169.0 或更高版本。'
+        : '审查方可以读取项目，但无法运行需要写入文件的检查。要允许写入，请加上 --sandbox workspace-write。' + (modeSource === 'none' ? '构建会自行请求写入权限。' : '构建也需要加上该参数，因为 config.toml 中的 sandbox_mode 为只读。'),
     language: '请将 AGENT_DUET_LANGUAGE 设为 en、ru 或 zh。',
   },
   action: {

@@ -31,6 +31,7 @@ export const en = {
     check: 'Check setup',
   },
   doctor: {
+    end: '. ',
     identity: 'Process identity',
     error: 'Could not run or read diagnostics. Run manually',
     missing: 'not installed',
@@ -50,7 +51,8 @@ export const en = {
     blocked: 'not writable',
     files: 'changed files',
     outside: 'No Git work tree',
-    unset: 'unset or invalid',
+    signedIn: 'signed in',
+    signedOut: 'signed out',
     language: 'Delegate language',
     prompt: 'from the task',
   },
@@ -80,7 +82,11 @@ export const en = {
     status: 'Check git status.',
     review: (_: unknown, { base }: { base?: string }) =>
       `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /duet demo.`,
-    timeout: 'Claude Code stops background calls at the cap. See docs/configuration.md “Allow 12-hour background commands”.',
+    login: 'Run codex login in a terminal. If you sign in with a token or headers, ignore this.',
+    readOnly: ({ modeSource }: { modeSource: string }, { update }: { update?: boolean }) =>
+      modeSource === 'profile' ? 'default_permissions in config.toml sets read-only access, and --sandbox cannot override it. To allow writes, set it to ":workspace". Until then a build is refused.'
+        : update ? 'The reviewer can only read files. Update Codex before allowing writes. A build needs Codex 0.169.0 or later.'
+        : 'A review can read this project but cannot run checks that write files. To allow writes, start with --sandbox workspace-write. ' + (modeSource === 'none' ? 'A build asks for write access itself.' : 'A build needs that flag too, because sandbox_mode in config.toml is read-only.'),
     language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
   },
   action: {

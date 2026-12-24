@@ -7,7 +7,7 @@
 | Capability | Codex | agy |
 |---|---|---|
 | Models and effort | Default in `~/.codex/config.toml`; checked against `~/.codex/models_cache.json` | Families and levels from `agy models`, usually `--model gemini-4-carbon --effort high`; level names `low`, `medium`, `high`, `xhigh`, `max`; default in agy's `settings.json` |
-| `inherit` | Uses your Codex permissions | Adds no permission flags; uses your agy permissions |
+| `inherit` | Your Codex permissions for reviews. Builds request writes unless a mode or profile decides | Adds no permission flags; uses your agy permissions |
 | `workspace-write` | Codex workspace sandbox | `--sandbox` with proceed-in-sandbox settings |
 | `danger-full-access` | Codex full access | `--dangerously-skip-permissions` |
 | `read-only`, including every audit | Codex read-only shell sandbox | A promise plus a file check after the turn; shell writes are still possible |
@@ -16,6 +16,10 @@
 | Fast | See [Fast (Codex only)](#fast-codex-only) | None |
 
 Codex accepts catalog display names such as `--model "GPT-6.1 Terra"`. With top-level `default_permissions` or `permission_profile` in `config.toml`, use `--sandbox inherit` or remove that key before choosing an explicit mode. `doctor` names the key. Codex audits always require read-only mode.
+
+Before a new conversation, the runner asks Codex about this folder and sign-in without calling a model. If the check is unavailable, Codex decides as usual. A build uses `workspace-write` on start and resume when no mode or profile is set. An explicit read-only choice stops a build. A review uses your Codex settings. If they set no mode and you have never told Codex whether you trust this project, the reviewer can only read files. Trust lets Codex run MCP commands and read `AGENTS.md` from every branch checked out there. Check `doctor` for the expected mode and `status`, the summary or the report for the mode recorded in the thread log.
+
+For external code, use `--untrusted` with Codex. It selects a read-only shell and starts outside the project. It cannot be combined with a build or agy. See [Security](security.md).
 
 ### Choosing an agy model
 
