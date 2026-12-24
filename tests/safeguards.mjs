@@ -2088,7 +2088,8 @@ export async function safeguardTests(test) {
     const { run, script, calls, state, git } = x;
     addSubmodule(x);
     write(script, [{ write: { [sub + '/.git']: 'gitdir: ../missing\n' }, reply: { request_check, summary: 'first answer' } }]);
-    assert.match(run(build, spec, 1), /missing[^]*answer is saved/);
+    // Git words this error differently from version to version, but always names the folder.
+    assert.match(run(build, spec, 1), /Git cannot read the worktree: [^]*modules\/lib[^]*answer is saved/);
     fs.unlinkSync(path.join(state().cwd, sub, '.git'));
     assert.match(run(['retry']), /first answer/);
     assert.equal(calls().length, 1);
