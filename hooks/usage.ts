@@ -1,5 +1,6 @@
 import type { EngineInterface } from 'claude-code'
-import type { DuetRound, DuetView } from '../types'
+import type { DuetRound, DuetSessions, DuetView } from '../types'
+import { owns, related } from './sessions.ts'
 
 type Totals = { input: number; output: number; cached: number | null }
 
@@ -108,13 +109,16 @@ export async function claudeTotal($: EngineInterface, root: string, st: any): Pr
   return total
 }
 
-async function addTurn($: EngineInterface, task: WaitingTask, usage?: Partial<Counters>) {
+async function addTurn($: EngineInterface, task: WaitingTask, sessions: DuetSessions, usage?: Partial<Counters>) {
   const { root, id, owner, round } = task
+  if (!related(sessions, owner)) return
   const file = await usageFile($, root, id)
   if (!file) return
-  // A different Claude session can take ownership while this turn is in flight.
+  // The first reply after /clear can transfer ownership to the new id. Both
+  // ends must still belong to this conversation when the turn completes.
   const st = JSON.parse(String(await $.fs.read(`${file.dir}/state.json`)))
-  if (st.id !== id || st.owner !== owner || st.kind === 'audit' || !counter(st.round) || st.round < round) return
+  if (st.id !== id || !owns(sessions, st) || !related(sessions, st.owner)
+    || st.kind === 'audit' || !counter(st.round) || st.round < round) return
   const data: UsageFile | undefined = file.exists ? await readUsage($, file.path, st.round) : { version: 1, rounds: {} }
   if (!data) return
   const r = data.rounds[round] ??= {
@@ -135,11 +139,11 @@ async function addTurn($: EngineInterface, task: WaitingTask, usage?: Partial<Co
 // One writer per task. Keep read/modify/write serialized even when a
 // subagent's completion has already returned to the host.
 const writes = new Map<string, Promise<void>>()
-export function recordTurn($: EngineInterface, tasks: WaitingTask[], usage?: Partial<Counters>) {
+export function recordTurn($: EngineInterface, tasks: WaitingTask[], sessions: DuetSessions, usage?: Partial<Counters>) {
   return Promise.all(tasks.map(task => {
     const key = `${task.root}/${task.id}`
     const previous = writes.get(key) ?? Promise.resolve()
-    const pending = previous.then(() => addTurn($, task, tasks.length === 1 ? usage : undefined))
+    const pending = previous.then(() => addTurn($, task, sessions, tasks.length === 1 ? usage : undefined))
       .catch(() => {}).finally(() => {
         if (writes.get(key) === pending) writes.delete(key)
       })

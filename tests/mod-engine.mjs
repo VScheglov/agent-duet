@@ -80,7 +80,7 @@ function entry(dir, d) {
 }
 
 // root: where the plugin is installed, as $.plugin.root tells the module; the test's checkout by default
-export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
+export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, beforeRead, beforeId, beforeStart, duringStart, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
   // Preference migration reads plugin-scoped JSON too; never consult the owner's store in a test.
   env = { CLAUDE_CONFIG_DIR: path.join(path.dirname(file), 'claude-config'), ...env };
   // a fresh module instance per boot, so its module-level state starts empty, as after a reload
@@ -125,7 +125,11 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     env: { get: async (name) => env[name] },
     settings: { read: async ({ key } = {}) => key ? settings[key] : settings },
     // the id the runner records as a review's owner, from the CLAUDE_CODE_SESSION_ID of its Bash call
-    session: { cwd: async () => sessionCwd, id: async () => sessionId },
+    session: { cwd: async () => sessionCwd, id: async () => {
+      const current = sessionId;
+      if (beforeId) await beforeId();
+      return current;
+    } },
     clock: {
       now: async () => Date.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -150,6 +154,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       },
       read: async (p) => {
         seen.reads.push(p);
+        if (beforeRead) await beforeRead(p);
         if (fs.statSync(p).size > 4_194_304) throw new Error(`${p}: over 4 MiB`); // as the engine refuses
         return fs.readFileSync(p, 'utf8');
       },
@@ -218,7 +223,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       },
     },
     store: { get: async (key) => stored.get(key), set: async (key, value) => void stored.set(key, value) },
-    command: { register: async () => {} },
+    command: { register: async () => duringStart?.(api) },
     audio: { play: async (clip) => void seen.sounds.push(clip.asset) },
     prompt: {
       suggest: async ({ text }) => void seen.suggested.push(text),
@@ -275,6 +280,13 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     ...seen,
     stored,
     atoms,
+    // The host resets every atom without starting the module again. Managed
+    // installations may suppress the classic event too.
+    reset: async (id, source) => {
+      sessionId = id;
+      atoms.clear();
+      if (source) await dispatch('classic.SessionStart', { hook_event_name: 'SessionStart', source }, () => ({}));
+    },
     turnStart: (event, core = () => ({})) => dispatch('turn.start', event, core),
     turnComplete: (event, core = () => ({})) => dispatch('turn.complete', event, core),
     settle,
@@ -323,6 +335,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       await settle();
     },
   };
+  if (beforeStart) await beforeStart(api);
   await dispatch('session.start', {}, () => ({}));
   await settle(); // the first read that session.start fires without waiting
   return api;

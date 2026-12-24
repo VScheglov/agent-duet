@@ -6,10 +6,11 @@ import type { Locale } from './locales/en.ts'
 import { ru } from './locales/ru.ts'
 import { zh } from './locales/zh.ts'
 import { gitWrites, lexicalPath } from './shell.ts'
+import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -53,6 +54,7 @@ const BIG_STREAM = 3_500_000 // an event stream from this size on is read from i
 const STREAM_TAIL = 2_000_000
 
 const viewAtom = atom({ plugin: 'agent-duet', key: 'view' } as const, null)
+const sessionsAtom = atom({ plugin: 'agent-duet', key: 'sessions' } as const, null)
 const listAtom = atom({ plugin: 'agent-duet', key: 'list' } as const, [])
 const focusAtom = atom({ plugin: 'agent-duet', key: 'focus' } as const, '')
 const hiddenFailuresAtom = atom({ plugin: 'agent-duet', key: 'hiddenFailures' } as const, {})
@@ -69,7 +71,7 @@ const oneLine = (text: unknown) => String(text ?? '').replace(/\s+/g, ' ').trim(
 const paragraphs = (text: unknown) => String(text ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 const clip = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text)
 
-// Button labels do not wrap. Count wide characters in cells and never split a surrogate pair.
+// Count wide characters in cells and never split a surrogate pair.
 const wide = /[\p{Emoji_Presentation}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3ffff}]/u
 function clipLabel(text: string, columns: number) {
   let used = 0, cut = 0
@@ -136,6 +138,7 @@ function doneWarning(view: DuetView) {
 }
 
 function phaseWithVerification(view: DuetView) {
+  if (view.phase === 'discarded' && view.kind !== 'build') return locale.phaseClosed
   const phase = phaseLabel(view.phase, engineName(view))
   if (view.phase !== 'done' || !view.verification) return phase
   return doneWarning(view) || `${phase} · ${locale.verificationStatus(locale.verificationLabels[view.verification.label])}`
@@ -348,12 +351,8 @@ function digestEvents(text: string): Omit<Digest, 'fileAt'> {
 }
 
 const cache = { root: '' }
-let ticking: Promise<void> | null = null
-let lastJson = ''
-let lastListJson = ''
-let lastDiagJson = ''
+let ticking: Promise<GuardScan> | null = null
 let lastTrace = ''
-let lastView: DuetView | null = null
 // The session note and Stop hold include tasks the owner has hidden from the UI.
 let lastList: DuetView[] = []
 // 0.14.0 and older also set a host status ("agent-duet r1/1 · 9:38"); the footer label shows the same and
@@ -373,6 +372,10 @@ const FRESH_MS = 15_000
 
 // This Claude session's id, the same one the runner records as a review's owner from CLAUDE_CODE_SESSION_ID.
 let mySessionId = ''
+let sessions: DuetSessions = { current: '', previous: {}, parents: {} }
+let rememberedFocus = ''
+let hiddenFailures: Record<string, string> = {}
+let paneLanguage = 'en'
 let waiting: WaitingTask[] = []
 type TurnSnapshot = { previous: WaitingTask[]; ready: Promise<WaitingTask[] | undefined> }
 let currentScan: TurnSnapshot | undefined
@@ -382,11 +385,29 @@ type SessionFile = {
   readingTokens?: Promise<void>
 }
 const states = new Map<string, SessionFile>()
-let guarded: { id: string; cwd: string; root: string; phase: string; engine?: string }[] = []
+type GuardScan = { root: string; candidates: SessionFile[]; complete: boolean }
+let lastGuard: GuardScan = { root: '', candidates: [], complete: false }
 
 // What the Stop hold knows about this Claude session: whether it drives a duet at all, whether the
 // person spoke last in the current turn, and whether Claude ran the runner since. A reload starts it over.
 const loop = { drives: false, userSpoke: false, ranSinceUser: false }
+let loopEvent: { session: string; apply: () => void } | undefined
+
+// Stop can arrive while a prompt is still reading the ledgers. Apply the
+// event immediately, and replay it only if a new id reset these flags and
+// no later prompt or command has superseded it.
+function markLoop(event: 'person' | 'notification' | 'runner') {
+  const apply = () => {
+    if (event === 'runner') {
+      loop.drives = loop.ranSinceUser = true
+    } else {
+      loop.userSpoke = event === 'person'
+      if (loop.userSpoke) loop.ranSinceUser = false
+    }
+  }
+  apply()
+  loopEvent = { session: mySessionId, apply }
+}
 
 // The mod has its own async environment boundary; empty new values also win.
 async function duetEnv($: EngineInterface, suffix: 'HOME' | 'AGY_HOME') {
@@ -597,6 +618,8 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
   const answers = raw.flatMap((i) => (i.history ?? []).filter((h: any) => h.by === authorKey))
   const count = (action: string) => answers.filter((h: any) => h.action === action).length
   const lastTurn = (st.rounds ?? []).findLast((r: any) => r.kind !== 'post-approval' && r.kind !== 'snapshot-recovery')
+  const attempt = st.phase === 'codex-failed' ? st.pending : lastTurn
+  const allSubmitted = attempt?.turnAttempts?.every((a: any) => a.submitted === true)
   return {
     id: st.id,
     engine: st.engine === 'agy' ? 'agy' : 'codex',
@@ -637,6 +660,9 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     failureAction: st.phase === 'codex-failed' && isMine(st) && live?.gone
       ? (st.kind === 'build' ? 'hide' : 'dismiss') : null,
     failure: st.phase === 'codex-failed' ? oneLine(st.pending?.error) : '',
+    errorKind: st.phase === 'codex-failed' ? st.pending?.errorKind : undefined,
+    turnChanges: allSubmitted ? undefined : attempt?.turnChanges,
+    turnChangesTotal: allSubmitted ? undefined : attempt?.turnChangesTotal,
     decision: st.decision
       ? { action: st.decision.action, cause: st.decision.cause, reason: oneLine(st.decision.reason), issues: st.decision.issues ?? [] }
       : null,
@@ -665,14 +691,12 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
   }
 }
 
-// A review this Claude session drives: the runner recorded it as the owner, or the review is older than
-// owners and so shows everywhere, as it used to.
-const isMine = (st: any) => !st.owner || st.owner === mySessionId
+// Ownerless reviews predate the window distinction and still show everywhere.
+const isMine = (st: any) => !st.owner || owns(sessions, st)
 const isRunning = (st: any, now: number) => ACTIVE_PHASES.includes(st.phase) && now - Date.parse(st.updatedAt) < ACTIVE_MS
 // The pane keeps this session's unanswered decisions after the activity window expires.
-const awaitsMyDecision = (st: { owner?: string | null; phase: string }) =>
-  st.phase === 'escalated' && !!mySessionId && st.owner === mySessionId
-const activeInPane = (view: DuetView) => view.isActive || awaitsMyDecision(view)
+const awaitsMyDecision = (st: any) => st.phase === 'escalated' && owns(sessions, st)
+const activeInPane = (view: DuetView) => view.isActive || (view.phase === 'escalated' && !!view.owner && view.isMine)
 
 // Older runners could leave parked issues off the last decision. Use the same
 // list when drawing the card, tracking its picks and rechecking it before send.
@@ -739,31 +763,34 @@ async function scanSessions($: EngineInterface, root: string, forTurn = false) {
 // while the pane is checking processes or reading logs. A parallel scan may
 // reuse parsed ledgers, but must not overwrite the pane's cache.
 async function tickLedgers($: EngineInterface, forTurn: boolean) {
+  // Start the id lookup alongside the disk snapshot. Even a slow host must
+  // not move the snapshot past Claude's first command of the turn.
+  const identity = refreshWindow($)
   const root = (forTurn && cache.root) || await stateRoot($)
-  mySessionId ||= await $.session.id().catch(() => '')
-  const [now, scan] = await Promise.all([$.clock.now(), scanSessions($, root, forTurn)])
-  return { root, now, ...scan }
+  const [now, scan, ids] = await Promise.all([$.clock.now(), scanSessions($, root, forTurn), identity])
+  return { root, now, ids, ...scan }
 }
 
 function refreshLedgers($: EngineInterface, forTurn = false) {
   const previous = waiting
   const ledgers = tickLedgers($, forTurn)
-  const ready = ledgers.then(({ root, now, seen, unreadable }) => {
+  const ready = ledgers.then(({ root, now, ids, seen, unreadable }) => {
     if (forTurn && previous.some(task => unreadable.has(task.id))) return undefined
     const tasks: WaitingTask[] = []
-    if (!validSessionId(mySessionId)) return tasks
+    if (!validSessionId(ids.current)) return tasks
     for (const { id, st } of seen) {
-      if (id !== st.id || !validSessionId(id) || st.owner !== mySessionId || st.kind === 'audit') continue
+      if (id !== st.id || !validSessionId(id) || !owns(ids, st) || !related(ids, st.owner) || st.kind === 'audit') continue
       // The runner may have advanced while this scan was in flight. A
       // ledger newer than the turn cannot establish a new attribution.
       if (forTurn && Date.parse(st.updatedAt) > now) {
         const earlier = previous.find(task => task.id === id && task.root === root)
         if (earlier) tasks.push(earlier)
       } else if (CLAUDE_PHASES.includes(st.phase) && isRunning(st, now) && Number.isSafeInteger(st.round) && st.round > 0) {
-        tasks.push({ root, id, owner: mySessionId, round: st.round })
+        tasks.push({ root, id, owner: st.owner, round: st.round })
       }
     }
-    return tasks
+    const current = tasks.filter(task => task.owner === ids.current)
+    return current.length ? current : tasks
   }).catch(() => undefined)
   const snapshot = { previous, ready }
   currentScan = snapshot
@@ -788,10 +815,7 @@ function pickSession(seen: SessionFile[], now: number) {
 }
 
 async function setDiag($: EngineInterface, diag: DuetDiag) {
-  const json = JSON.stringify(diag)
-  if (json === lastDiagJson) return
-  lastDiagJson = json
-  await update($, diagAtom, () => diag)
+  if (JSON.stringify(await read($, diagAtom)) !== JSON.stringify(diag)) await update($, diagAtom, () => diag)
 }
 
 // What the pane last read, one line beside the sessions, for debugging the mod from a shell.
@@ -827,14 +851,21 @@ function tick($: EngineInterface) {
   return ticking
 }
 
+// A command or a hook may have arrived after the running poll read its ledgers.
+async function freshTick($: EngineInterface) {
+  if (ticking) await ticking
+  return tick($)
+}
+
 async function readSession($: EngineInterface) {
+  // Keep the last known guard on a failed scan. A command that just closed
+  // a review must only promise Git access on its own complete scan.
+  let guard = { ...lastGuard, complete: false }
   try {
-    const { root, now, seen, error } = await refreshLedgers($).ledgers
+    const { root, now, seen, error, unreadable } = await refreshLedgers($).ledgers
+    guard = lastGuard = { root, candidates: guardCandidates(seen, now), complete: !unreadable.size }
     const hidden = await read($, hiddenFailuresAtom)
     await syncEscalations($, seen)
-    guarded = await Promise.all(seen
-      .filter((s) => (s.st.kind === 'code' || s.st.kind === 'build') && isRunning(s.st, now))
-      .map(async (s) => ({ id: s.id, cwd: s.st.cwd, root: await canonical($, s.st.cwd), phase: s.st.phase, engine: s.st.engine })))
     // Places in the queue, across every owner: the runner serves waiting turns in the order they queued.
     const queue = seen
       .filter((s) => s.st.phase === 'queued')
@@ -846,19 +877,26 @@ async function readSession($: EngineInterface) {
     const hiddenIds = new Set(seen.filter(({ id, st }) => hidden[id] && hidden[id] === st.updatedAt
       && st.kind === 'build' && st.phase === 'codex-failed' && isMine(st)).map(({ id }) => id))
     if (hiddenIds.size !== Object.keys(hidden).length) {
-      await update($, hiddenFailuresAtom, (all) => Object.fromEntries(Object.entries(all)
+      await update($, hiddenFailuresAtom, (all) => hiddenFailures = Object.fromEntries(Object.entries(all)
         .filter(([id, at]) => hiddenIds.has(id) || at !== hidden[id])))
     }
-    const visible = seen.filter((s) => !hiddenIds.has(s.id))
+    for (const { id, st } of seen) if (!isMine(st)) announced.delete(id)
+    const owned = seen.filter((s) => isMine(s.st))
+    const replaced = replacedFailures(owned)
+    const visible = seen.filter((s) => !hiddenIds.has(s.id) && !replaced.has(s.id))
     let recent = 0
-    const mine = seen.filter((s) => isMine(s.st) && (isRunning(s.st, now) || awaitsMyDecision(s.st)
-      || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30)))
+    const mine = owned.filter((s) => isRunning(s.st, now) || awaitsMyDecision(s.st)
+      || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30))
     const picked = pickSession(visible, now)
     let focus: string = (await read($, focusAtom)) ?? ''
-    if (hiddenIds.has(focus) || (lastList.some((v) => v.id === focus && v.phase !== 'discarded')
-      && seen.some((s) => s.id === focus && s.st.phase === 'discarded'))) {
+    const previousFocus = lastList.find(v => v.id === focus)
+    const replacement = replaced.get(focus)
+    const newReview = replacement && mine.some(s => s.id === replacement.id)
+      && !lastList.some(v => v.id === replacement.id && v.phase !== 'starting')
+    const justClosed = previousFocus?.phase !== 'discarded' && seen.some(s => s.id === focus && s.st.phase === 'discarded')
+    if (hiddenIds.has(focus) || (previousFocus && (newReview || justClosed))) {
       const closedFocus = focus
-      await update($, focusAtom, (current) => current === closedFocus ? '' : current)
+      await update($, focusAtom, (current) => rememberedFocus = current === closedFocus ? '' : current)
       focus = (await read($, focusAtom)) ?? ''
     }
     const detailed = new Set([picked?.id, focus].filter(Boolean))
@@ -867,6 +905,13 @@ async function readSession($: EngineInterface) {
       const digest = detailed.has(s.id) ? await digestOf($, root, s) : null
       const logAt = detailed.has(s.id) && s.st.phase === 'awaiting-codex' ? await logAtOf($, s.st, digest, now) : null
       const view = buildView(s.st, now, await aliveOf($, root, s, now), digest, ahead >= 0 ? ahead : null, logAt)
+      const newer = replaced.get(s.id)
+      if (newer) {
+        view.superseded = true
+        // The newer review leads. If two rounds overlap, still count a
+        // failure that happened while the other was running or queued.
+        view.isActive &&= inProgress(newer) && Date.parse(view.updatedAt) >= newer.attemptAt
+      }
       if (detailed.has(s.id) && view.id === s.id && view.round && view.kind !== 'audit') {
         view.claudeTokens = await paneUsage($, root, s)
       }
@@ -888,20 +933,14 @@ async function readSession($: EngineInterface) {
     await setDiag($, { root: cache.root, error }).catch(() => {})
     if (cache.root) await trace($, cache.root, { error }).catch(() => {})
   }
+  return guard
 }
 
 async function publish($: EngineInterface, view: DuetView | null, list: DuetView[]) {
-  lastView = view
-  const json = JSON.stringify(view)
-  if (json !== lastJson) {
-    lastJson = json
-    await update($, viewAtom, () => view)
-  }
-  const listJson = JSON.stringify(list)
-  if (listJson !== lastListJson) {
-    lastListJson = listJson
-    await update($, listAtom, () => list)
-  }
+  // /clear resets the host atoms even if no ledger has changed.
+  if (JSON.stringify(await read($, viewAtom)) !== JSON.stringify(view)) await update($, viewAtom, () => view)
+  const shown = await read($, { plugin: 'agent-duet', key: 'list' } as const)
+  if (JSON.stringify(shown) !== JSON.stringify(list)) await update($, listAtom, () => list)
   await announce($, list.filter((v) => v.phase !== 'escalated' || v.isActive))
 }
 
@@ -949,7 +988,10 @@ async function announce($: EngineInterface, list: DuetView[]) {
 // replays nothing.
 async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs, tag: string): Promise<Cue[]> {
   const raised: Cue[] = []
-  const key = `${view.phase}:${view.runningRound ?? view.round}${view.phase === 'escalated' && isRequestDecision(view) ? ':request-check' : ''}`
+  // A retry can fail again between polls without changing the round.
+  const attempt = view.phase === 'codex-failed' ? view.updatedAt
+    : view.phase === 'escalated' && isRequestDecision(view) ? 'request-check' : ''
+  const key = `${view.phase}:${view.runningRound ?? view.round}:${attempt}`
   const before = announced.get(view.id)
   announced.set(view.id, key)
   // The runner died mid-turn (its phase still says running or queued): once per turn, never on a first look.
@@ -968,7 +1010,8 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
   }
   const isNews = before !== undefined || (await $.clock.now()) - Date.parse(view.updatedAt) < FRESH_MS
   if (!isNews) return raised
-  if (isRequestDecision(view) && sentRequest(escalationFor(view, await read($, escalationsAtom)))) return raised
+  const escalation = view.phase === 'escalated' ? escalationFor(view, await read($, escalationsAtom)) : undefined
+  if (answered(view, escalation)) return raised
   const name = CUE_BY_PHASE[view.phase]
   if (name) raised.push(name)
   if (!prefs.toasts) return raised
@@ -982,9 +1025,9 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
     $.ui.toast(locale.toastReview(tag, view.round, engineName(view)), { timeoutMs: 8000 })
   } else if (view.phase === 'awaiting-author') {
     $.ui.toast(locale.toastAuthor(tag, view.round, open.length, blocking, engineName(view)), { timeoutMs: 8000 })
-    void $.prompt.suggest({ text: locale.continuePrompt })
+    if (inConversation(view)) void $.prompt.suggest({ text: locale.continuePrompt })
   } else if (view.phase === 'escalated') {
-    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /duet` : locale.toastEscalated(tag, escalationDetail(view))
+    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /duet` : locale.toastEscalated(tag, escalationDetail(view, escalation))
     $.ui.toast(message, { timeoutMs: 15000 })
   } else if (view.phase === 'done') {
     $.ui.toast(view.kind === 'audit'
@@ -1041,13 +1084,70 @@ async function restoreUi($: EngineInterface) {
     const old = await read($, { plugin: 'codex-duet', key: 'expanded' } as const).catch(() => undefined)
     if (old !== undefined) await update($, expandedAtom, () => old)
   }
-  if (prefs && typeof prefs === 'object') await update($, prefsAtom, () => ({ ...DEFAULT_PREFS, ...(prefs as Partial<DuetPrefs>) }))
+  await update($, prefsAtom, () => ({ ...DEFAULT_PREFS, ...(prefs && typeof prefs === 'object' ? prefs as Partial<DuetPrefs> : {}) }))
+}
+
+// Hot reload keeps atoms and loses module variables. /clear, /branch and
+// /resume do the reverse. Restore in event order, even during overlapping
+// turn and pane scans. Managed installations can miss classic.SessionStart.
+let windowReady = Promise.resolve()
+let pendingResume = false
+function refreshWindow($: EngineInterface, source = '') {
+  const event = loopEvent
+  const identity = Promise.all([$.session.id().catch(() => ''), $.clock.now()])
+  const work = windowReady.then(async () => {
+    const [id, now] = await identity
+    pendingResume ||= source === 'resume'
+    const stored = await read($, sessionsAtom)
+    // A turn or Stop can reach the new module before session.start does.
+    // Hydrate all window state together before interpreting a mismatch.
+    if (!sessions.current) {
+      const [focus, hidden] = await Promise.all([read($, focusAtom), read($, hiddenFailuresAtom)])
+      sessions = stored ?? sessions
+      mySessionId = sessions.current
+      rememberedFocus = focus
+      hiddenFailures = hidden
+    }
+    const changed = !!id && id !== mySessionId
+    const confirmedParent = sessions.inferredParent && (source === 'clear' || source === 'fork')
+    if (changed || (id && (pendingResume || confirmedParent))) {
+      sessions = changeSession(sessions, id, now, pendingResume ? 'resume' : source)
+      pendingResume = false
+      mySessionId = id
+      if (changed) loop.drives = loop.userSpoke = loop.ranSinceUser = false
+    }
+    if (event && event === loopEvent) {
+      if (event.session !== mySessionId) event.apply()
+      loopEvent = undefined
+    }
+    const reset = JSON.stringify(stored) !== JSON.stringify(sessions)
+    if (reset || source) {
+      // Startup already loaded the store and handled legacy preferences.
+      if (source !== 'startup') {
+        const saved = await $.store.get('prefs')
+        await update($, prefsAtom, (prefs) => ({ ...DEFAULT_PREFS, ...(saved && typeof saved === 'object' ? saved as Partial<DuetPrefs> : prefs) }))
+      }
+      if (await read($, focusAtom) !== rememberedFocus) await update($, focusAtom, () => rememberedFocus)
+      if (JSON.stringify(await read($, hiddenFailuresAtom)) !== JSON.stringify(hiddenFailures)) {
+        await update($, hiddenFailuresAtom, () => hiddenFailures)
+      }
+      if (reset) await update($, sessionsAtom, () => sessions)
+    }
+    if (changed || source === 'startup') await publishLanguage($, paneLanguage).catch(() => {})
+    return sessions
+  })
+  windowReady = work.then(() => {}, () => {})
+  return work
 }
 
 async function setPref($: EngineInterface, name: keyof DuetPrefs, value?: boolean) {
+  await refreshWindow($)
+  // The store is shared. Only consult it if this window lost its displayed settings.
+  const shown = await read($, { plugin: 'agent-duet', key: 'prefs' } as const)
+  const stored = shown ? undefined : await $.store.get('prefs').catch(() => undefined)
   let saved: DuetPrefs = DEFAULT_PREFS
   await update($, prefsAtom, (prefs: DuetPrefs | undefined) => {
-    const current = { ...DEFAULT_PREFS, ...prefs }
+    const current = { ...DEFAULT_PREFS, ...(stored && typeof stored === 'object' ? stored as Partial<DuetPrefs> : prefs) }
     saved = { ...current, [name]: value ?? !current[name] }
     return saved
   })
@@ -1061,7 +1161,7 @@ async function matchesRunner($: EngineInterface, pid: string, sessionId: string,
     { env: { LC_ALL: 'C', TZ: 'UTC0' } })
   // Only an empty "no processes selected" result distinguishes a dead PID from a foreign one.
   if (ps.exitCode === 1 && !ps.stdout.trim() && !ps.stderr.trim() && !ps.isStdoutTruncated) return null
-  if (ps.exitCode !== 0 || ps.isStdoutTruncated) return false
+  if (ps.exitCode !== 0 || ps.isStdoutTruncated) return undefined
   const [, weekday, month, day, time, year, command] =
     /^(\w{3}) (\w{3}) +(\d{1,2}) (\d{2}:\d{2}:\d{2}) (\d{4})\s+(.+)$/.exec(ps.stdout.trim()) ?? []
   if (!day || !command) return false
@@ -1073,11 +1173,11 @@ async function matchesRunner($: EngineInterface, pid: string, sessionId: string,
   const [, node, script, args = ''] =
     /^(.+?)\s+(\/.*?\/duet\.mjs)\s+(?:start|reply|review|retry)(?:\s+(.*))?$/.exec(command) ?? []
   if (!node || !script || !/(?:^|\/)node(?:js)?$/.test(node)) return false
-  if (/\s/.test(node) && (await $.fs.stat(node)).kind !== 'file') return false
+  if (/\s/.test(node) && (await $.fs.stat(node).catch(() => null))?.kind !== 'file') return false
   const runner = `${$.plugin.root}/scripts/duet.mjs`
   if (script !== runner) {
-    const [actual, installed] = await Promise.all([$.fs.stat(script, { resolve: true }), $.fs.stat(runner, { resolve: true })])
-    if (!actual.realPath || actual.realPath !== installed.realPath) return false
+    const [actual, installed] = await Promise.all([script, runner].map(file => $.fs.stat(file, { resolve: true }).catch(() => null)))
+    if (!actual?.realPath || actual.realPath !== installed?.realPath) return false
   }
   return Array.from(args.matchAll(/(?:^|\s)--session\s+(\S+)/g)).every((match) => match[1] === sessionId)
 }
@@ -1088,10 +1188,12 @@ async function focusedView($: EngineInterface, list?: DuetView[]) {
 }
 
 async function stopRound($: EngineInterface, given?: DuetView | null) {
+  await refreshWindow($)
+  if (!given && !await read($, viewAtom)) await tick($)
   const view = given ?? await focusedView($)
   const round = view?.runningRound ?? (view?.isQueued ? view.round + 1 : null)
   if (!view || !round) return locale.noRoundToStop(engineName(view))
-  if (!drives(view, await canonical($, await $.session.cwd()))) return locale.stopForeign
+  if (!view.isMine || (!view.owner && !sameTree(view.project, await canonical($, await $.session.cwd())))) return locale.stopForeign
   const script = `${$.plugin.root}/scripts/duet.mjs`
   const manual = `node "${script}" stop --session ${view.id}`
   const refused = view.stopRequests ? `${locale.stopUnverified}\n${manual}` : locale.stopUnverified
@@ -1110,7 +1212,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
       if (!Number.isSafeInteger(view.pid) || view.pid <= 1 || pid !== String(view.pid)) return refused
       const latestStart = Math.min((await $.fs.stat(lock)).mtimeMs, Date.parse(view.attemptAt))
       const match = await matchesRunner($, pid, view.id, latestStart)
-      if (match === false) return refused
+      if (match === false || match === undefined) return refused
       live = match === true
     }
     if (live) {
@@ -1128,7 +1230,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
     // the attempt's identity and the lock immediately before signalling.
     const [ledger, holder] = await Promise.all([$.fs.read(`${dir}/state.json`), readLock()])
     const state = JSON.parse(String(ledger))
-    if (state.id !== view.id || (state.owner ?? null) !== view.owner || state.phase !== view.phase
+    if (state.id !== view.id || !isMine(state) || (state.owner ?? null) !== view.owner || state.phase !== view.phase
       || state.pending?.round !== round || (view.isQueued ? state.pending.queuedAt : state.pending.startedAt) !== view.attemptAt
       || String(holder).trim() !== pid) return refused
     if (state.pending.stopRequests) {
@@ -1149,6 +1251,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
 
 async function closeFailure($: EngineInterface, view: DuetView) {
   try {
+    await refreshWindow($)
     const root = await stateRoot($)
     const state = JSON.parse(String(await $.fs.read(`${root}/${view.id}/state.json`)))
     if (state.id !== view.id || !isMine(state)) {
@@ -1161,10 +1264,9 @@ async function closeFailure($: EngineInterface, view: DuetView) {
       return
     }
     if (state.kind === 'build') {
-      await update($, hiddenFailuresAtom, (all) => ({ ...all, [view.id]: state.updatedAt }))
+      await update($, hiddenFailuresAtom, (all) => hiddenFailures = { ...all, [view.id]: state.updatedAt })
       // An in-flight poll may have read the marks before this click.
-      if (ticking) await ticking
-      await tick($)
+      await freshTick($)
       $.ui.toast(locale.buildHidden(state.subject.branch))
       return
     }
@@ -1383,14 +1485,191 @@ async function canonical($: EngineInterface, path: string) {
 
 const covers = (root: string, dir: string) => dir === root || dir.startsWith(root.endsWith('/') ? root : `${root}/`)
 
+// Targets can be working directories or explicit Git directories. A linked
+// worktree and a submodule each own both their checkout and its metadata.
+async function sameCheckout($: EngineInterface, root: string, dir: string) {
+  if (!covers(root, dir)) return false
+  const relative = dir.slice(root.length).replace(/^\//, '')
+  if (/^\.git(?:\/|$)/.test(relative)) return !/^\.git\/(?:worktrees|modules)\/[^/]+/.test(relative)
+  while (dir !== root) {
+    try {
+      const git = `${dir}/.git`
+      const entry = await $.fs.stat(git)
+      if (entry.kind === 'file' || (entry.kind === 'dir' && (await $.fs.stat(`${git}/HEAD`)).kind === 'file')) return false
+    } catch (err) {
+      // Missing ancestors (including a future mkdir) are still in the tree.
+      // If the host cannot read a boundary, keep the old prefix protection.
+      if (!/\b(?:ENOENT|ENOTDIR)\b/.test(String(err))) return true
+    }
+    dir = dir.slice(0, dir.lastIndexOf('/')) || '/'
+  }
+  return true
+}
+
+const guardCandidates = (seen: SessionFile[], now: number) => seen.filter(({ id, st }) =>
+  id === st.id && isRunning(st, now) && (st.kind === 'build' || (st.kind === 'code' && st.phase !== 'codex-failed')))
+
+const inProgress = (st: { phase: string }) => st.phase === 'queued' || st.phase === 'awaiting-codex'
+
+// A process the pane cannot identify is unsafe to signal, but may still
+// be reviewing this folder. Only a missing holder or PID releases the guard.
+async function runnerStatus($: EngineInterface, root: string, id: string, st: any) {
+  let pid: string
+  try {
+    pid = String(await $.fs.read(`${root}/${id}/lock`)).trim()
+  } catch (err) {
+    return /\bENOENT\b/.test(String(err)) ? 'gone' : 'unknown'
+  }
+  if (!pid) return 'gone'
+  if (!/^\d+$/.test(pid) || !Number.isSafeInteger(Number(pid)) || Number(pid) <= 1) return 'unknown'
+  const start = Date.parse(st.pending?.startedAt ?? st.pending?.queuedAt ?? st.updatedAt)
+  const match = await matchesRunner($, pid, id, start).catch(() => undefined)
+  if (match === null) return 'gone'
+  if (match === undefined) return 'unknown'
+  return match ? 'live' : 'other'
+}
+
+type GuardHit = SessionFile & { runner?: 'gone' | 'other' }
+async function blockingSession($: EngineInterface, root: string, candidates: SessionFile[], targets: (string | null)[]): Promise<GuardHit | undefined> {
+  for (const session of candidates) {
+    const { id, st } = session
+    const folder = await canonical($, st.cwd)
+    let hit = targets.includes(null)
+    for (const dir of targets) {
+      if (hit) break
+      if (dir !== null) hit = await sameCheckout($, folder, dir)
+    }
+    if (!hit) continue
+    if (!inProgress(st)) return session
+    const status = await runnerStatus($, root, id, st)
+    if (status === 'other' || (status === 'gone' && st.kind === 'build')) return { ...session, runner: status }
+    if (status !== 'gone') return session
+    // The runner may have finished, saved a waiting round and released
+    // the lock between the poll and this check.
+    const file = await $.fs.stat(`${root}/${id}/state.json`).catch(() => null)
+    if (!file || file.mtimeMs !== session.mtimeMs || file.size !== session.size) {
+      const latest = await $.fs.read(`${root}/${id}/state.json`).then(parseLedger).catch(() => null)
+      if (!latest) return session
+      if (isRunning(latest, await $.clock.now()) && latest.phase !== 'codex-failed') return { ...session, st: latest }
+    }
+  }
+}
+
+async function decisionSent($: EngineInterface, st: any) {
+  if (st.phase !== 'escalated' || !isMine(st)) return false
+  const receipt = (await read($, escalationsAtom))[st.id]
+  return tracksDecision(receipt, st) && answered(st, receipt)
+}
+
+function reviewState({ st, runner }: GuardHit, sent: boolean) {
+  if (runner === 'gone' || st.phase === 'codex-failed') return isMine(st) ? locale.guardFailedBuild : locale.guardFailed
+  if (runner === 'other') return st.kind === 'build' && isMine(st) ? locale.guardUnverifiedBuild : locale.guardUnverified
+  if (st.phase === 'queued') return locale.guardQueued(engineName(st))
+  if (st.phase === 'awaiting-codex') return locale.guardRunning(engineName(st))
+  if (st.phase === 'escalated') return sent ? locale.guardSent : locale.guardOwner
+  if (st.kind === 'build') return locale.guardReviewBuild
+  return locale.guardClaude
+}
+
+async function refusal($: EngineInterface, hit: GuardHit, unknown: boolean) {
+  const { id, st } = hit
+  const build = st.kind === 'build'
+  if (unknown) return locale.guardUnknown(st.cwd, id, build)
+  const mine = isMine(st)
+  const sent = await decisionSent($, st)
+  const lines = [build ? locale.guardBuild(st.cwd, id) : locale.commitDenied(st.cwd, id), reviewState(hit, sent)]
+  if (!mine) lines.push(build ? locale.guardForeignBuild : locale.guardForeign)
+  if (st.phase === 'escalated' && !sent) {
+    const buttons = isRequestDecision(st) || st.decision?.issues?.length
+    lines.push(!buttons ? locale.guardTellClaude : mine ? locale.guardDecide : locale.guardDecideThere)
+  }
+  if (mine && (sent || st.phase === 'awaiting-author')) lines.push(locale.guardFinish)
+  if (build) {
+    if (st.phase !== 'codex-failed' && !hit.runner) lines.push(locale.guardFinishBuild)
+  } else {
+    lines.push(inProgress(st) && hit.runner !== 'other' ? locale.guardStop : locale.guardClose(id), locale.guardTerminal)
+  }
+  return lines.join(locale === zh ? '' : ' ')
+}
+
+// Never infer a destructive command's target from the selected task. The
+// pane can show a demo or a task in another window and another project.
+const reviewKind = (st: any) => ['code', 'file', 'plan', 'audit'].includes(st.kind)
+const closable = (st: any) => st.phase === 'starting' || ACTIVE_PHASES.includes(st.phase)
+const reviewId = (id: string) => validSessionId(id) && !id.startsWith('-')
+
+async function listReviews($: EngineInterface) {
+  const { root, seen, unreadable } = await tickLedgers($, true)
+  const cwd = await canonical($, await $.session.cwd())
+  const lines: string[] = []
+  for (const { id, st } of seen) {
+    if (!reviewId(id) || id !== st.id || unreadable.has(id) || !reviewKind(st) || !closable(st)) continue
+    if (!(st.owner && isMine(st)) && !await sameCheckout($, await canonical($, st.cwd), cwd)) continue
+    let state = phaseLabel(st.phase, engineName(st))
+    if (inProgress(st) || st.phase === 'starting') {
+      const status = await runnerStatus($, root, id, st)
+      if (status === 'gone') state = st.phase === 'starting' ? locale.phaseNotStarted : locale.phaseGone
+      if (status === 'other') state = locale.phaseUnverified
+    } else if (await decisionSent($, st)) state = locale.sentStatus
+    lines.push(`${state} · ${st.cwd} · /duet close ${id}`)
+  }
+  if (unreadable.size) lines.push(locale.closeUnreadable)
+  return lines.length ? lines.join('\n') : locale.closeNone
+}
+
+async function closeReview($: EngineInterface, id: string) {
+  if (!id) return listReviews($).catch(() => locale.closeUnreadable)
+  if (!reviewId(id)) return locale.closeInvalid
+  const root = await stateRoot($)
+  const dir = `${root}/${id}`
+  const file = `${dir}/state.json`
+  let st
+  try {
+    // discard deletes a build's branch and worktree. Require a fresh,
+    // matching review ledger even when the pane already knows the id.
+    if ((await $.fs.stat(dir)).isLink || (await $.fs.stat(file)).isLink) return locale.closeReadFailed(id)
+    st = parseLedger(await $.fs.read(file))
+  } catch (err) {
+    return /\bENOENT\b/.test(String(err)) ? locale.closeUnknown(id) : locale.closeReadFailed(id)
+  }
+  if (st?.id !== id) return locale.closeUnknown(id)
+  const report = `${dir}/report.md`
+  if (st.kind === 'build') {
+    if (st.phase === 'finished' || st.phase === 'discarded') return locale.closeEndedBuild(id, report, st.phase === 'discarded')
+    return locale.closeBuild(id)
+  }
+  if (!reviewKind(st)) return locale.closeUnknown(id)
+  if (!closable(st)) return locale.closeEnded(id, report, st.phase === 'discarded')
+
+  const script = `${$.plugin.root}/scripts/duet.mjs`
+  const result = await $.process.run(['node', script, 'discard', '--session', id], {
+    env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: '' },
+  }).catch(() => null)
+  if (!result || result.exitCode === 126 || result.exitCode === 127 || result.stderr?.includes(`Cannot find module '${script}'`)) {
+    const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`
+    return `${locale.closeManual}\nAGENT_DUET_HOME=${quote(root)} CLAUDE_CODE_SESSION_ID='' node ${quote(script)} discard --session ${id}`
+  }
+  if (result.exitCode !== 0) {
+    const reason = oneLine(result.stderr || result.stdout)
+    return reason.includes(`session ${id} is busy`) ? locale.closeBusy(id) : reason || locale.dismissFailed
+  }
+
+  const scan = await freshTick($)
+  const closed = locale.closeDone(id, report)
+  if (st.kind !== 'code') return closed
+  if (!scan.complete || scan.root !== root) return `${closed}\n${locale.closeCheckFailed(st.cwd)}`
+  const others = scan.candidates.filter(task => task.id !== id)
+  const other = await blockingSession($, root, others, [await canonical($, st.cwd)])
+  const status = other ? locale.closeBlocked(st.cwd, other.id, other.st.kind === 'build') : locale.closeFree(st.cwd)
+  return `${closed}\n${status}`
+}
+
 // One folder inside the other: the review's repository and this Claude session are the same project.
 const sameTree = (a: string, b: string) => covers(a, b) || covers(b, a)
 
-// Whether this Claude session drives the review: the runner recorded it as the owner. A review from before
-// owners falls back to the old test: this session sits in its project (and, where asked, ran the runner here).
-function drives(view: DuetView, cwd: string, hasRunHere = true) {
-  return view.owner ? view.owner === mySessionId : hasRunHere && sameTree(view.project, cwd)
-}
+// Views already passed the window's ownership check. The note can reach
+// earlier conversations in this lineage, the Stop reminder only the current id.
+const inConversation = (view: DuetView) => view.isMine && (!view.owner || related(sessions, view.owner))
 
 type StopFacts = {
   stop_hook_active: boolean
@@ -1406,9 +1685,10 @@ async function holdReason($: EngineInterface, e: StopFacts) {
   if (e.stop_hook_active || (loop.userSpoke && !loop.ranSinceUser)) return null
   if ((e.background_tasks?.length ?? 0) > 0 || (e.session_crons?.length ?? 0) > 0) return null
   if (/[?？][*_~"'`\p{Pe}\p{Pf}\s]*$/u.test(e.last_assistant_message ?? '')) return null
-  await tick($) // the round may have ended a moment ago
+  await freshTick($) // the round may have ended a moment ago
   const cwd = await canonical($, await $.session.cwd())
-  const waiting = lastList.filter((v) => v.isActive && CLAUDE_PHASES.includes(v.phase) && drives(v, cwd, loop.drives))
+  const waiting = lastList.filter((v) => v.isActive && CLAUDE_PHASES.includes(v.phase)
+    && (v.owner ? v.owner === mySessionId : loop.drives && sameTree(v.project, cwd)))
   if (!waiting.length) return null
   const after = locale.holdAfter
   if (waiting.length > 1) {
@@ -1472,9 +1752,53 @@ function checkRow({ Box, Text }: PaneKit, key: string, check: VerificationCheck,
   )
 }
 
+function retryHint(view: DuetView) {
+  if (view.errorKind === 'signed-out' && view.engine === 'codex') return locale.retryLogin
+  if (view.errorKind === 'usage-limit') return locale.retryLimit
+  if (view.errorKind === 'stopped') return locale.retryStopped
+  return locale.retryHint
+}
+
+// Some surfaces wrap only at whitespace. Keep even an unbroken path
+// inside the card without abbreviating directory or file names.
+function wrapPath(path: string, columns: number) {
+  let text = '', used = 0
+  for (const ch of oneLine(path)) {
+    const cells = wide.test(ch) ? 2 : 1
+    if (used && used + cells > columns) {
+      text += '\n'
+      used = 0
+    }
+    text += ch
+    used += cells
+  }
+  return text
+}
+
+function turnChangeLines({ Text }: PaneKit, view: DuetView, width: number) {
+  if (!view.turnChanges?.length) return []
+  const changes = view.turnChanges.filter(file => {
+    const path = oneLine(file.path)
+    return !view.readOnlyViolations.some(v => v.path === path || (path.endsWith('/') && v.path.startsWith(path)))
+  })
+  const shown = changes.slice(0, 3)
+  const omitted = Math.max(0, (view.turnChangesTotal ?? 0) - view.turnChanges.length)
+  const more = changes.length - shown.length + omitted
+  const rows = []
+  if (shown.length || more) rows.push(
+    <Text key="turn-changes" color="warning" wrap="wrap">{locale.turnChanges(engineName(view))}</Text>,
+  )
+  for (const [i, file] of shown.entries()) {
+    const path = wrapPath(file.path, width - 4)
+    rows.push(<Text key={`turn-file-${i}`} wrap="wrap">{`${locale.readOnlyChanges[file.change]} · ${path}`}</Text>)
+  }
+  if (more) rows.push(<Text key="turn-more" wrap="wrap">{locale.turnMore(more)}</Text>)
+  return rows
+}
+
 function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold) {
   const { Box, Button, Text } = kit
-  const alerts = view.readOnlyViolations.map((violation, n) => (
+  const alerts = (view.readOnlyViolations ?? []).map((violation, n) => (
     <Text key={`read-only-${n}`} color="warning" wrap="wrap">
       {locale.readOnlyViolation(violation.path, locale.readOnlyChanges[violation.change], engineName(view))}
     </Text>
@@ -1510,6 +1834,9 @@ function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<strin
     if (warnings.length > CHECK_PREVIEW) alerts.push(
       <Button key="fold-checks" label={locale.moreChecks(shown, warnings.length - CHECK_PREVIEW)} plain onPress={toggle(key)} />,
     )
+  }
+  if (view.phase === 'done' && view.turnChanges?.length) {
+    alerts.push(<Text key="turn-approval" color="warning" wrap="wrap">{locale.turnApproval(engineName(view))}</Text>)
   }
   const key = `${view.id}:probes`
   const shown = !!expanded[key]
@@ -1559,6 +1886,9 @@ const sentRequest = (escalation?: DuetEscalation) => escalation?.request === 'pe
 const unanswered = (view: DuetView, escalation?: DuetEscalation) =>
   (view.decision?.issues ?? []).filter((id) => !escalation?.sent[id])
 
+const answered = (view: DuetView, escalation?: DuetEscalation) => !!escalation && (isRequestDecision(view)
+  ? !!sentRequest(escalation) : !!view.decision?.issues?.length && !unanswered(view, escalation).length)
+
 function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string; tone: ThemeKey } {
   if (view.isProcessGone || view.phase === 'codex-failed') return { text: locale.chipFailed, tone: 'error' }
   switch (view.phase) {
@@ -1567,16 +1897,14 @@ function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string
     case 'awaiting-author':
     case 'awaiting-review': return { text: locale.chipClaudeTurn, tone: 'suggestion' }
     case 'escalated':
-      if (isRequestDecision(view)) return sentRequest(escalation)
-        ? { text: locale.sentStatus, tone: 'success' } : { text: locale.requestDecision, tone: 'warning' }
-      return escalation && !unanswered(view, escalation).length
-        ? { text: locale.sentStatus, tone: 'success' } : { text: locale.chipDecision, tone: 'warning' }
+      if (answered(view, escalation)) return { text: locale.sentStatus, tone: 'success' }
+      return { text: isRequestDecision(view) ? locale.requestDecision : locale.chipDecision, tone: 'warning' }
     case 'done': {
       const warning = doneWarning(view)
       return warning ? { text: warning, tone: 'warning' } : { text: locale.chipDone, tone: 'success' }
     }
     case 'finished': return { text: locale.chipFinished, tone: 'success' }
-    case 'discarded': return { text: locale.chipDiscarded, tone: 'inactive' }
+    case 'discarded': return { text: view.kind === 'build' ? locale.chipDiscarded : locale.closedLabel, tone: 'inactive' }
     case 'starting': return { text: locale.chipStarting, tone: 'suggestion' }
     default: return { text: phaseLabel(view.phase, engineName(view)), tone: 'inactive' }
   }
@@ -1621,7 +1949,7 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   const failedChecks = view.phase === 'done' && status.tone === 'warning'
   let detail = paneSubject(view)
   if (view.isProcessGone) detail = locale.phaseGone
-  else if (view.phase === 'codex-failed') detail = view.failure || locale.retryHint
+  else if (view.phase === 'codex-failed') detail = view.failure || retryHint(view)
   else if (view.phase === 'escalated') {
     const remaining = unanswered(view, escalation)
     const sent = sentRequest(escalation)
@@ -2016,7 +2344,7 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
 function footerLabel(view: DuetView, escalation?: DuetEscalation) {
   if (view.isQueued) return view.isProcessGone ? 'Duet ⚠️ retry' : locale.footerQueued(view.queuedAhead)
   if (view.runningRound) return view.isProcessGone ? 'Duet ⚠️ retry' : `Duet r${view.runningRound} ⏳ ${clock(view.elapsedMs)}`
-  if (sentRequest(escalation)) return `Duet · ${locale.sentStatus}`
+  if (answered(view, escalation)) return `Duet · ${locale.sentStatus}`
   if (view.phase === 'escalated') return isRequestDecision(view) ? `Duet 🙋 ${locale.requestDecision}` : locale.footerEscalated
   if (view.phase === 'codex-failed') return locale.footerFailed
   return `Duet r${view.round} ${view.phase === 'awaiting-review' ? '🔍' : '✍️'}`
@@ -2026,13 +2354,14 @@ function footerLabel(view: DuetView, escalation?: DuetEscalation) {
 function footerSummary(active: DuetView[], escalations: Record<string, DuetEscalation>) {
   const running = active.filter((v) => v.runningRound && !v.isProcessGone).length
   const queued = active.filter((v) => v.isQueued && !v.isProcessGone).length
-  const pending = active.filter((view) => view.phase === 'escalated' && !sentRequest(escalationFor(view, escalations)))
+  const pending = active.filter((view) => view.phase === 'escalated' && !answered(view, escalationFor(view, escalations)))
   const needYou = pending.length > 0 || active.some((v) => v.phase === 'codex-failed' || v.isProcessGone)
   const request = pending.some(isRequestDecision)
   return `Duet ×${active.length}${running ? ` ⏳${running}` : ''}${queued ? ` ⏸${queued}` : ''}${needYou ? ' 🙋' : ''}${request ? ` ${locale.requestDecision}` : ''}`
 }
 
-const escalationDetail = (v: DuetView) => v.decision?.issues.join(', ') || v.decision?.reason || ''
+const escalationDetail = (v: DuetView, escalation?: DuetEscalation) =>
+  unanswered(v, escalation).join(', ') || v.decision?.reason || ''
 
 // One line per task for the pane's list: what it is, where it stands, how long, on what model.
 function taskLine(v: DuetView, escalation?: DuetEscalation) {
@@ -2041,33 +2370,37 @@ function taskLine(v: DuetView, escalation?: DuetEscalation) {
   if (v.isQueued) return locale.taskQueued(v.label, v.queuedAhead, clock(v.elapsedMs))
   if (v.runningRound) return locale.taskRunning(v.label, v.runningRound, v.maxRounds, clock(v.elapsedMs), model)
   if (v.phase === 'escalated') {
-    if (sentRequest(escalation)) return `${v.label} · ${locale.sentStatus}`
+    if (answered(v, escalation)) return `${v.label} · ${locale.sentStatus}`
     if (isRequestDecision(v)) return `🙋 ${v.label} · ${locale.requestDecision}`
-    const remaining = unanswered(v, escalation)
-    if (escalation && !remaining.length) return `${v.label} · ${locale.sentStatus}`
-    return locale.taskEscalated(v.label, remaining.join(', '))
+    return locale.taskEscalated(v.label, unanswered(v, escalation).join(', '))
   }
   if (v.kind === 'audit' && v.phase === 'done') return locale.taskAuditDone(v.label, v.findings.length)
-  return locale.taskOther(phaseWithVerification(v), v.label, v.round, v.maxRounds)
+  return locale.taskOther(phaseWithVerification(v), v.label, v.phase === 'codex-failed' ? v.round + 1 : v.round, v.maxRounds)
+}
+
+function phaseForClaude(view: DuetView, escalations: Record<string, DuetEscalation>) {
+  if (view.phase !== 'escalated') return phaseLabel(view.phase, engineName(view))
+  return answered(view, escalationFor(view, escalations)) ? locale.noteSent : locale.noteOwner
 }
 
 // Several tasks at once: one short line each, so the note stays small.
-function tasksNote(active: DuetView[], runner: string) {
+function tasksNote(active: DuetView[], runner: string, escalations: Record<string, DuetEscalation>) {
   const each = active.map((v) => {
     const open = v.issues.filter((i) => i.status === 'open' && !i.parked).length
-    return locale.taskNote(v.id, v.kind, v.label, v.runningRound ?? v.round, v.maxRounds, phaseLabel(v.phase, engineName(v)), open)
+    return locale.taskNote(v.id, v.kind, v.label, v.runningRound ?? v.round, v.maxRounds, phaseForClaude(v, escalations), open)
   })
   return locale.tasksNote(active.length, each.join('; '), runner)
 }
 
-function contextNote(view: DuetView, runner: string) {
+function contextNote(view: DuetView, runner: string, escalations: Record<string, DuetEscalation>) {
+  const phase = phaseForClaude(view, escalations)
   if (view.kind === 'audit') {
-    return locale.auditNote(view.id, view.subject, view.runningRound ? locale.codexWorking(engineName(view)) : phaseLabel(view.phase, engineName(view)), view.phase === 'done' ? view.findings.length : null, runner)
+    return locale.auditNote(view.id, view.subject, view.runningRound ? locale.codexWorking(engineName(view)) : phase, view.phase === 'done' ? view.findings.length : null, runner)
   }
   const open = view.issues.filter((i) => i.status === 'open' && !i.parked).map((i) => `${i.id} [${i.severity}] ${clip(i.title, 60)}`)
   const parked = view.issues.filter((i) => i.status === 'open' && i.parked).map((i) => i.id)
   return [
-    locale.reviewNote(view.id, view.kind, view.subject, view.runningRound ?? view.round, view.maxRounds, Boolean(view.runningRound), phaseLabel(view.phase, engineName(view)), view.decision ? locale.noteDecision(view.decision.action, view.decision.reason) : ''),
+    locale.reviewNote(view.id, view.kind, view.subject, view.runningRound ?? view.round, view.maxRounds, Boolean(view.runningRound), phase, view.decision ? locale.noteDecision(view.decision.action, view.decision.reason) : ''),
     open.length ? locale.noteOpen(open.join('; ')) : locale.noOpenIssues,
     parked.length ? locale.noteParked(parked.join(', ')) : '',
     locale.noteNext(runner, view.id),
@@ -2075,7 +2408,7 @@ function contextNote(view: DuetView, runner: string) {
 }
 
 async function selectTask($: EngineInterface, id: string) {
-  await update($, focusAtom, () => id)
+  await update($, focusAtom, () => rememberedFocus = id)
   await leaveDemo($)
 }
 
@@ -2146,7 +2479,7 @@ function demoView(shown: DuetEscalation) {
 }
 
 async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: DuetEscalation,
-  list: DuetView[], widget: boolean, plain = false) {
+  list: DuetView[], escalations: Record<string, DuetEscalation>, widget: boolean, plain = false) {
   const { Box, Text, Button } = kit
   const d = locale.demo
   const view = demoView(shown)
@@ -2179,9 +2512,9 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
         {!side ? <Text wrap="wrap">{d.choose}</Text> : null}
         <Text wrap="wrap">{d.exit}</Text>
       </Box>
-      {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task), width)}
+      {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task, escalationFor(task, escalations)), width)}
         onPress={() => selectTask($, task.id)} />)
-        : list.length ? taskList($, kit, list, width, await read($, escalationsAtom), null) : null}
+        : list.length ? taskList($, kit, list, width, escalations, null) : null}
       <Box key="demo-history" flexDirection="column">
         <Text wrap="wrap">{d.fixed}</Text>
         <Text wrap="wrap">{d.withdrawn}</Text>
@@ -2309,17 +2642,25 @@ export const register: Register = (on, options) => {
       language = code.startsWith('ru') ? 'ru' : code.startsWith('zh') ? 'zh' : 'en'
     }
     locale = language === 'ru' ? ru : language === 'zh' ? zh : en
-    mySessionId = await $.session.id().catch(() => '')
-    await publishLanguage($, language).catch(() => {}) // A read-only root still works for the pane.
+    paneLanguage = language
     await $.command.register({
       name: 'duet',
       description: locale.commandDescription,
     })
     await restoreUi($)
-    $.clock.every(POLL_MS, () => tick($))
+    await refreshWindow($, 'startup')
+    $.clock.every(POLL_MS, async () => { await tick($) })
     await tick($)
     return next(e)
   })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    if (['clear', 'resume', 'fork'].includes(e.source)) {
+      await refreshWindow($, e.source)
+      await freshTick($)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   // A background completion can wake Claude before the next poll. Take a
   // fresh snapshot now, not at completion when the next round may be running.
@@ -2327,10 +2668,13 @@ export const register: Register = (on, options) => {
   const turnKey = (e: { agentId?: string; turnId: string }) => JSON.stringify([e.agentId, e.turnId])
   on('turn.start', ($, e, next) => {
     try {
-      const snapshot = e.agentId
-        ? currentScan ?? { previous: waiting, ready: Promise.resolve(waiting) }
-        : refreshLedgers($, true).snapshot
-      turns.set(turnKey(e), snapshot)
+      if (e.agentId) {
+        const snapshot = currentScan ?? { previous: waiting, ready: Promise.resolve(waiting) }
+        const ready = refreshWindow($).then(() => snapshot.ready).catch(() => undefined)
+        turns.set(turnKey(e), { previous: snapshot.previous, ready })
+      } else {
+        turns.set(turnKey(e), refreshLedgers($, true).snapshot)
+      }
     } catch { /* Accounting must never affect the turn. */ }
     return next(e)
   })
@@ -2345,14 +2689,14 @@ export const register: Register = (on, options) => {
         let received = false
         const save = turn.ready.then(tasks => {
           received = true
-          return tasks ? recordTurn($, tasks, usage) : recordTurn($, turn.previous)
+          return tasks ? recordTurn($, tasks, sessions, usage) : recordTurn($, turn.previous, sessions)
         })
         await observeUsage($, save)
         // A failed or permanently stalled scan leaves a lower bound for
         // tasks known to be waiting. A late success still saves the turn.
         if (!received && turn.previous.length) {
           void $.clock.sleep(POLL_MS).then(async () => {
-            if (!received) await recordTurn($, turn.previous)
+            if (!received) await recordTurn($, turn.previous, sessions)
           }).catch(() => {})
         }
       }
@@ -2371,6 +2715,7 @@ export const register: Register = (on, options) => {
       return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
     if (what === 'stop' && !value) return { text: await stopRound($) }
+    if (what === 'close') return { text: await closeReview($, value) }
     if (what === 'sound' && value === 'test') {
       void playAll($)
       return { text: locale.soundPreview }
@@ -2389,8 +2734,8 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const command = String(e.command ?? '')
     if (!e.agentId && command.includes('duet.mjs')) {
-      loop.drives = true
-      loop.ranSinceUser = true
+      markLoop('runner')
+      await refreshWindow($)
     }
     let targets: (string | null)[]
     try {
@@ -2403,39 +2748,36 @@ export const register: Register = (on, options) => {
       targets = /\bgit\b/.test(command) ? [null] : []
     }
     if (!targets.length) return next(e)
-    await tick($) // a review may have started or finished since the pane polled
-    if (!guarded.length) return next(e)
+    const { root, candidates } = await freshTick($) // a review may have started or finished since the pane polled
+    if (!candidates.length) return next(e)
     const resolved = await Promise.all(targets.map((dir) => dir === null ? null : canonical($, dir)))
-    const hit = guarded.find((g) => resolved.some((dir) => dir === null || covers(g.root, dir)))
+    const hit = await blockingSession($, root, candidates, resolved)
     if (!hit) return next(e)
-    return {
-      deny: locale.commitDenied(hit.cwd, hit.id, phaseLabel(hit.phase, engineName(hit))),
-    }
+    return { deny: await refusal($, hit, resolved.includes(null)) }
   })
 
   // The person's own messages in the review's project carry the session's state, so a compacted context
   // still knows the loop. Notifications do not: a finished round's output already says everything.
   on('prompt.submit', async ($, e, next) => {
     const isPerson = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
-    if (isPerson) {
-      loop.userSpoke = true
-      loop.ranSinceUser = false
-    } else if (!e.turnId) {
-      loop.userSpoke = false // a turn of its own that the person did not start
-    }
+    if (isPerson) markLoop('person')
+    else if (!e.turnId) markLoop('notification')
+    if (isPerson) await freshTick($)
+    else await refreshWindow($)
     if (!isPerson) return next(e)
-    await tick($)
     const cwd = await canonical($, await $.session.cwd())
-    const active = lastList.filter((v) => v.isActive && drives(v, cwd))
+    const active = lastList.filter((v) => v.isActive && !v.superseded && inConversation(v) && (v.owner || sameTree(v.project, cwd)))
     const first = active[0]
     if (!first) return next(e)
     const runner = `${$.plugin.root}/scripts/duet.mjs` // wherever the plugin is installed
-    const note = active.length === 1 ? contextNote(first, runner) : tasksNote(active, runner)
+    const escalations = active.some(v => v.phase === 'escalated') ? await read($, escalationsAtom) : {}
+    const note = active.length === 1 ? contextNote(first, runner, escalations) : tasksNote(active, runner, escalations)
     return next({ ...e, context: [...(e.context ?? []), note] })
   })
 
   // A turn that ends while the loop waits on Claude goes back once; see holdReason.
   on('classic.Stop', async ($, e, next) => {
+    await refreshWindow($)
     const result = await next(e)
     if (result.block) return result
     const reason = await holdReason($, e).catch(() => null)
@@ -2465,9 +2807,10 @@ export const register: Register = (on, options) => {
     } else if (view.phase === 'awaiting-review') {
       line = locale.bandReview(view.round, view.maxRounds, engineName(view))
     } else if (view.phase === 'escalated') {
-      const sent = sentRequest(escalationFor(view, await read($, escalationsAtom)))
-      line = sent ? requestReceipt(view, sent)
-        : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · agent-duet` : locale.bandEscalated(escalationDetail(view))
+      const escalation = escalationFor(view, await read($, escalationsAtom))
+      const sent = answered(view, escalation)
+      line = sent ? `${locale.sentStatus} · agent-duet`
+        : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · agent-duet` : locale.bandEscalated(escalationDetail(view, escalation))
       color = sent ? 'success' : 'warning'
     } else if (view.phase === 'codex-failed') {
       line = locale.bandFailed(view.failure)
@@ -2520,7 +2863,7 @@ export const register: Register = (on, options) => {
     const escalations = await read($, escalationsAtom)
     const width = Math.max(1, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
     const demo = await read($, demoAtom)
-    if (demo) return demoPane($, kit, width, demo, list, e.props.placement === 'widget')
+    if (demo) return demoPane($, kit, width, demo, list, escalations, e.props.placement === 'widget')
     if (e.props.placement === 'widget') {
       const task = view || list[0] || null
       return glance(kit, task, width, escalationFor(task, escalations))
@@ -2530,7 +2873,7 @@ export const register: Register = (on, options) => {
     const { expanded, toggle } = await paneFolds($)
     const diag: DuetDiag = (await read($, diagAtom)) ?? { root: '', error: '' }
     const settings = settingsBlock($, kit, prefs, !!expanded.settings, toggle)
-    const tasks = list.length > 1 || (list.length && !view) ? taskList($, kit, list, width, escalations, view) : null
+    const tasks = list.some(task => task.id !== view?.id) ? taskList($, kit, list, width, escalations, view) : null
     if (!view) return (
       <Box width={width} flexDirection="column" gap="md">
         {tasks ?? <Text size="heading" weight="semibold" wrap="wrap">{locale.noSessions}</Text>}
@@ -2549,6 +2892,7 @@ export const register: Register = (on, options) => {
     const escalation = escalationFor(view, escalations)
     const header = paneHeader($, kit, view, escalation)
     const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
+    const warnings = turnChangeLines(kit, view, width)
     let headline: RenderChildren = header
     if (view.phase === 'escalated') {
       headline = [header,
@@ -2563,18 +2907,17 @@ export const register: Register = (on, options) => {
         header,
         <Text size="heading" weight="semibold">{locale.failureHeading}</Text>,
         view.failure || view.isProcessGone ? <Text wrap="wrap">{view.failure || locale.phaseGone}</Text> : null,
-        <Text wrap="wrap">{locale.retryHint}</Text>,
+        <Text wrap="wrap">{retryHint(view)}</Text>,
         ...alerts,
       ])
-    } else if (alerts.length) {
-      headline = [header, card(kit, 'needs-a-look', 'warning', [
-        <Text size="heading" weight="semibold">{locale.needsALook}</Text>, ...alerts,
-      ])]
-    }
+    } else warnings.push(...alerts)
     return (
       <Box width={width} flexDirection="column" gap="md">
         {tasks}
         {headline}
+        {warnings.length ? card(kit, 'needs-a-look', 'warning', [
+          <Text size="heading" weight="semibold">{locale.needsALook}</Text>, ...warnings,
+        ]) : null}
         {diag.error ? <Text color="error" wrap="wrap">{locale.readErrorStale(diag.error)}</Text> : null}
         {view.phase === 'done' && view.verification
           ? <Text size="caption" dimColor wrap="wrap">{locale.verificationStatus(locale.verificationLabels[view.verification.label])}</Text> : null}
@@ -2591,21 +2934,23 @@ export const register: Register = (on, options) => {
     const kit = $.ui.resolve(e)
     const { Box, Button, Text } = kit
     const demo = await read($, demoAtom)
+    const escalations = await read($, escalationsAtom)
     if (demo) return demoPane($, kit, e.props.bodyColumns ?? e.viewport?.columns ?? 80, demo,
-      await read($, listAtom), e.props.placement === 'widget', true)
+      await read($, listAtom), escalations, e.props.placement === 'widget', true)
     const view = await focusedView($)
     if (!view) return <Box flexDirection="column">
       <Text>{locale.noSessions}</Text>
       <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
       <Text>/agent-duet code · /duet doctor</Text>
     </Box>
-    const escalation = escalationFor(view, await read($, escalationsAtom))
+    const escalation = escalationFor(view, escalations)
     const status = paneStatus(view, escalation)
     const label = view.phase === 'done' && status.tone === 'warning'
       ? <Text color="warning">{status.text}</Text> : <Text>{status.text}</Text>
     if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{label}</Box>
     const { expanded, toggle } = await paneFolds($)
-    const { alerts, evidence } = view.verification ? verificationBlocks(kit, view, expanded, toggle) : { alerts: [], evidence: null }
+    const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
+    alerts.unshift(...turnChangeLines(kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80))
     const requestIssues = isRequestDecision(view) && view.phase === 'escalated' ? view.issues.filter((issue) => issue.status === 'open') : []
     return (
       <Box flexDirection="column">
@@ -2613,6 +2958,7 @@ export const register: Register = (on, options) => {
         {label}
         {view.phase === 'escalated' ? decisionBlock($, kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80, escalation, true) : null}
         {view.failure || view.isProcessGone ? <Text>{view.failure || locale.phaseGone}</Text> : null}
+        {view.phase === 'codex-failed' || view.isProcessGone ? <Text wrap="wrap">{retryHint(view)}</Text> : null}
         {alerts.length ? <Box key="needs-a-look" flexDirection="column">
           <Text>{locale.needsALook}</Text>
           {alerts}

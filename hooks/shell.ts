@@ -585,13 +585,19 @@ function gitWrite(words: Word[], at: number, ctx: Context, home: string): GitWri
   if (action !== 'commit' && action !== 'push' && action !== 'stash') return null
   if (action === 'stash' && ['list', 'show'].includes(words[i + 1]?.value)) return null
   const repoDir = gitDir === undefined ? undefined : resolveDir(cwd, gitDir, home, true)
+  const invocationDir = cwd
   if (workTree !== undefined) cwd = resolveDir(cwd, workTree, home, true)
   else if (repoDir !== undefined) cwd = repoDir
   const logical = cwd === null ? null : lexicalPath(cwd)
+  const dirs = repoDir !== undefined && repoDir !== cwd ? [cwd, repoDir] : [cwd]
+  // With only a work tree, Git still discovers the repository from the invocation
+  // directory. With only GIT_DIR, stash also resets files in that directory.
+  const usesInvocation = (workTree !== undefined && repoDir === undefined) || (action === 'stash' && workTree === undefined)
+  if (usesInvocation && invocationDir !== cwd) dirs.push(invocationDir)
   return {
     action,
     cwd: workTree === undefined && repoDir !== undefined && logical?.endsWith('/.git') ? logical.slice(0, -5) || '/' : logical,
-    dirs: repoDir !== undefined && repoDir !== cwd ? [cwd, repoDir] : [cwd],
+    dirs,
   }
 }
 

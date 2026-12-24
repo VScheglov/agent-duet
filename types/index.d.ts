@@ -13,6 +13,14 @@ export type DuetEngine = 'codex' | 'agy'
 
 export type DuetPrefs = { band: boolean; toasts: boolean; sound: boolean }
 
+// Earlier ids belong to the window, but only some belong to the current conversation.
+export type DuetSessions = {
+  current: string
+  previous: Record<string, { leftAt: number }>
+  parents: Record<string, string>
+  inferredParent?: boolean // a poll saw this id before the host identified the switch
+}
+
 // What the pane says about its own reading: which folder, and the last error if a read failed.
 export type DuetDiag = { root: string; error: string }
 
@@ -51,7 +59,8 @@ export type DuetFinding = { id: string; severity: string; title: string; locatio
 
 export type DuetPlanStep = { text: string; done: boolean }
 
-export type DuetReadOnlyViolation = { path: string; change: 'added' | 'changed' | 'removed'; round?: number }
+export type DuetFileChange = { path: string; change: 'added' | 'changed' | 'removed' }
+export type DuetReadOnlyViolation = DuetFileChange & { round?: number }
 
 export type DuetScore = { fixed: number; disputed: number; conceded: number; parked: number; ownerDecided: number }
 
@@ -81,6 +90,7 @@ export type DuetView = {
   maxRounds: number
   phase: string
   isActive: boolean
+  superseded?: boolean // a new review replaced this first failed attempt
   runningRound: number | null
   attemptAt: string | null // queuedAt or startedAt identifies the displayed attempt across retries
   elapsedMs: number
@@ -89,10 +99,13 @@ export type DuetView = {
   isProcessGone: boolean
   failureAction: 'hide' | 'dismiss' | null // a failed turn whose runner has exited, in this Claude session or without an owner
   failure: string
+  errorKind?: 'signed-out' | 'usage-limit' | 'stopped'
   decision: { action: string; cause?: string; reason: string; issues: string[] } | null
   requestChecks: { who: string; status: string; notes: string; round?: number; options?: Record<DuetRequestChoice, string> }[]
   verification: DuetVerification | null // the latest real Codex turn; null for audits
   readOnlyViolations: DuetReadOnlyViolation[] // cumulative read-only changes reported by the runner
+  turnChanges?: DuetFileChange[]
+  turnChangesTotal?: number
   issues: DuetIssue[]
   findings: DuetFinding[] // an audit's, [] for every other kind
   result: string // an audit's summary, '' for every other kind
@@ -119,6 +132,7 @@ declare module 'claude-code' {
       expanded: Record<string, boolean>
     }
     'agent-duet': {
+      sessions: DuetSessions | null
       demo: DuetEscalation | null // pane only, never a runner task
       view: DuetView | null
       list: DuetView[] // this Claude session's tasks in play, newest change first

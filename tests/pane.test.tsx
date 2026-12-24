@@ -251,6 +251,54 @@ for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убр
   })
 }
 
+for (const [language, actor, more, approval, limit, stopped] of [
+  ['en', 'someone working', 'And 5 more', 'Approval does not cover', 'limit resets or you raise it', 'You stopped'],
+  ['ru', 'кто здесь работал', 'И ещё 5', 'Одобрение не распространяется', 'лимит обновится или ты его поднимешь', 'Раунд остановлен по твоей команде'],
+  ['zh', '在此目录工作的人', '另有 5 个文件', '批准范围不包括', '用量限额重置', '你已停止'],
+] as const) {
+  const turnChanges = [
+    { path: 'src/long-name-that-wraps-in-a-narrow-pane.js', change: 'added' },
+    { path: 'src/b.js', change: 'removed' }, { path: 'src/c.js', change: 'changed' },
+    { path: 'src/d.js', change: 'changed' },
+  ]
+  for (const surface of SURFACES) {
+    test(`latest review changes wrap after DONE at 32 columns (${language}, ${surface})`, { options: { language } }, async ($, on) => {
+      const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'done', round: 2,
+        rounds: [{ n: 1, turnChanges: [{ path: 'old.txt', change: 'removed' }] },
+          { n: 2, turnChanges, turnChangesTotal: 8 }, { kind: 'snapshot-recovery' }, { kind: 'post-approval' }] }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns: 32 })
+      const warning = await ui.find({ key: 'needs-a-look' })
+      for (const text of [actor, 'Codex', more, approval, ...turnChanges.slice(0, 3).map(c => c.path)]) {
+        expect(warning?.text.replaceAll('\n', '')).toContain(text)
+      }
+      expect(warning?.text).not.toContain('src/d.js')
+      expect(warning?.text).not.toContain('old.txt')
+      for (const text of [actor, more, approval, 'src/long-name', 'src/b.js', 'src/c.js']) {
+        expect(await ui.find({ type: 'Text', text: new RegExp(text) })).toMatchObject({ props: { wrap: 'wrap' } })
+      }
+      await ui.unmount()
+    })
+  }
+  for (const [errorKind, hint] of [['signed-out', 'codex login'], ['usage-limit', limit], ['stopped', stopped]] as const) {
+    test(`${language}: a failed ${errorKind} attempt shows its own changes and next step`, { options: { language } }, async ($, on) => {
+      const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'codex-failed',
+        rounds: [{ n: 1, turnChanges: [{ path: 'previous.txt', change: 'added' }] }],
+        pending: { round: 2, error: 'Test failure', errorKind, turnChanges },
+        readOnlyViolations: [turnChanges[0]] }
+      const ui = await paneOver($, on, 'mobile', { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns: 32 })
+      const failure = await ui.find({ key: 'failure' })
+      expect(failure?.text).toContain(hint)
+      expect(failure?.text).toContain(turnChanges[0]!.path)
+      const warning = await ui.find({ key: 'needs-a-look' })
+      expect(warning?.text).toContain('src/d.js')
+      expect(warning?.text).not.toContain(turnChanges[0]!.path)
+      expect(warning?.text).not.toContain('previous.txt')
+      expect(warning?.text).not.toContain(approval)
+      await ui.unmount()
+    })
+  }
+}
+
 const loggedCheck = (command: string, exit_code: number, note = '') => ({
   command, outcome: exit_code ? 'failed' : 'passed', confirmation: 'confirmed', note,
   event: { command, exit_code, status: exit_code ? 'failed' : 'completed' },
