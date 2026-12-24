@@ -582,9 +582,7 @@ function loadState(id, { readOnly = false } = {}) {
   }
   if (st.phase === 'escalated') {
     const d = st.decision;
-    // Older policies saved only the wording. It affects the explanation, never the choice of card.
-    const old = d?.cause === 'policy' && !d.question && /^(stall|deadlock):/.exec(d.reason)?.[1];
-    if (old) d.cause = old;
+    if (d?.cause === 'policy' && !d.question) d.cause = policyCause(d);
     classifyStop(st, d);
   }
   return st;
@@ -2254,6 +2252,10 @@ function includeParkedAtLimit(st, decision) {
   }
 }
 
+// A policy from before 0.21 names the cause only in its reason. It affects the explanation, never the choice of card.
+const policyCause = ({ cause, reason }) => ['parked', 'deadlock', 'stall'].includes(cause) ? cause
+  : /^(stall|deadlock):/.exec(reason)?.[1] ?? 'policy';
+
 // Keep the original question across replies in the same round. Older
 // escalations need the same classification before accepting either answer.
 function classifyStop(st, decision) {
@@ -2305,7 +2307,7 @@ async function decide(st, reply, ownerOverride = false) {
   }
   d = {
     action: d.action,
-    cause: d.action === 'escalate' && ['parked', 'deadlock', 'stall'].includes(d.cause) ? d.cause : 'policy',
+    cause: d.action === 'escalate' ? policyCause(d) : 'policy',
     reason: String(d.reason || '').trim() || '(no reason given)',
     issues: Array.isArray(d.issues) ? d.issues : [],
   };

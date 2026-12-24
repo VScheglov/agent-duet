@@ -2059,6 +2059,24 @@ for (const limit of [1, 10]) {
   });
 }
 
+await test('continuation: a policy that names no cause still says how to settle a deadlocked build', () => {
+  const policy = path.join(tmp, 'older-policy.mjs');
+  const source = fs.readFileSync(realPolicy.AGENT_DUET_POLICY, 'utf8').replaceAll(/cause: '(?:deadlock|stall)', /g, '');
+  assert.doesNotMatch(source, /action: 'escalate', cause: '(?:deadlock|stall)'/);
+  fs.writeFileSync(policy, source);
+  const dispute = author('Disagree.', [{ id: 'C1', action: 'disputed', note: 'See the spec.', choice: 'Keep it', plain: 'People expect it.' }]);
+  scriptCodex([author('Implemented.'), dispute, dispute]);
+  const env = { AGENT_DUET_POLICY: policy };
+  const sid = sessionId(duet(['start', '--kind', 'build', '--subject', '-'], { cwd: approvalRepo(), env, input: requestSpec }).out);
+  const review = () => duet(['review', '--session', sid, '--issues', '-'], { env, input: reviewJSON('revise', [reviewIssue('C1', 'open', { choice: 'Fix it', plain: 'Names get lost.' })]) });
+  review();
+  review();
+  const stop = review();
+  assert.match(stop.out, /deadlock:[\s\S]*withdrawn or open, with owner: true/, stop.err);
+  assert.equal(state(sid).decision.cause, 'deadlock');
+  assert.equal(duet(['discard', '--session', sid]).code, 0);
+});
+
 await test('continuation: contested answers and opposing reviews require choice and plain before a turn', () => {
   for (const build of [false, true]) {
     const wait = { id: 'C1', action: 'disputed', note: 'The spec permits it.' };
