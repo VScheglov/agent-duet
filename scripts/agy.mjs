@@ -402,10 +402,10 @@ function accepts(value, schema) {
 
 export function agyAnswer(result, schemaFile) {
   const schema = JSON.parse(fs.readFileSync(schemaFile, 'utf8'));
-  // An older conversation may still answer without the button labels.
+  // An older conversation may still answer without labels or plain text.
   const { request_check, issues, responses } = schema.properties;
   for (const part of [request_check, issues?.items, responses?.items]) {
-    if (part) part.required = part.required.filter((key) => !['choice', 'require', 'accept'].includes(key));
+    if (part) part.required = part.required.filter((key) => !['choice', 'plain', 'require', 'accept'].includes(key));
   }
   // verificationClaims handles absent/invalid receipt fields, including older checks without issue.
   // Validate every other field against the same schema supplied to the CLI.

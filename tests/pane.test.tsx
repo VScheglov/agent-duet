@@ -732,7 +732,10 @@ for (const language of LANGUAGES) {
   }
 }
 
-const ESCALATED = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'escalated',
+const reviewState = JSON.parse(STATE)
+const ESCALATED = { ...reviewState, owner: 'claude-me', phase: 'escalated',
+  issues: { ...reviewState.issues, C1: { ...reviewState.issues.C1,
+    author: { action: 'disputed', note: 'Order is immaterial for named columns.' } } },
   decision: { action: 'escalate', reason: 'Two rounds without agreement', issues: ['C2'] } }
 
 const REQUEST_LABELS = {
@@ -816,16 +819,20 @@ for (const kind of ['code', 'build']) {
         } },
       }
       const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns: 100, toasts })
+      if (!repeated) {
+        const card = await ui.find({ key: 'continuation' })
+        expect(card?.text).toContain('Continue the')
+        expect(card?.text).not.toContain(note)
+        expect(card?.text).not.toContain(proposal)
+        expect(await ui.find({ key: `pick-${side}-C2` })).toBeUndefined()
+        await ui.unmount()
+        return
+      }
       const card = (await ui.find({ key: 'esc-C2' }))?.text
       expect(card).toContain(note)
       for (const key of [side, other] as const) {
         const label = (await ui.find({ key: `pick-${key}-C2` }))?.props.label
-        if (repeated) expect(label).toContain(key === side ? proposal : alternative)
-        else expect(label).toBe(SIDE_LABELS.en[key])
-      }
-      if (!repeated) {
-        expect(card).toContain(SIDE_LABELS.en.hint)
-        expect(card).not.toContain(proposal)
+        expect(label).toContain(key === side ? proposal : alternative)
       }
       await ui.press({ key: `pick-${side}-C2` })
       expect(submissions).toHaveLength(1)
@@ -833,8 +840,7 @@ for (const kind of ['code', 'build']) {
       const receipt = (await ui.find({ key: 'esc-C2' }))?.text
       expect(receipt).toContain(SIDE_LABELS.en.sent)
       for (const text of [submissions[0], receipt, toasts.at(-1)]) {
-        if (repeated) expect(text).toContain(proposal)
-        else expect(text).not.toContain(proposal)
+        expect(text).toContain(proposal)
       }
       await ui.unmount()
     })
@@ -955,6 +961,36 @@ for (const language of LANGUAGES) {
   for (const surface of SURFACES) {
     const sides = SIDE_LABELS[language]
     const limit = LIMIT_LABELS[language]
+    for (const build of [false, true]) {
+      test(`one continuation question on ${surface} in ${language}, build=${build}`, { options: { language } }, async ($, on) => {
+        const submissions: string[] = []
+        on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+        const plain = 'People lose their saved addresses.'
+        const state = { ...ESCALATED, round: 3, kind: build ? 'build' : 'file',
+          subject: build ? { repo: '/work/csv-import', branch: 'export', worktree: '/work/export' } : ESCALATED.subject,
+          decision: { action: 'escalate', cause: 'stall', question: 'continue', issues: ['C1', 'C3'], reason: 'stall' },
+          issues: { C1: { ...ESCALATED.issues.C1, plain, author: { action: 'fixed', round: 3, note: 'src/address.js:12' } },
+            C3: { ...ESCALATED.issues.C3, title: 'Request: Missing dates', author: { action: 'fixed', round: 3, note: 'Added.' } } },
+          rounds: [1, 5, 9].map((n, i) => ({ n: i + 1, verdict: 'revise', open: 2,
+            startedAt: '2026-10-18T17:00:00Z', finishedAt: `2026-10-18T17:0${n}:00Z` })) }
+        const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns: 44 })
+        const card = await ui.find({ key: 'continuation' })
+        expect(card?.text).toContain(plain)
+        expect(card?.text).toContain('Missing dates')
+        expect(card?.text).toMatch(/5 (minutes|мин|分钟)/)
+        expect(card?.text).not.toMatch(/Request:|src\/address|—/)
+        expect(await ui.find({ key: 'pick-claude-C1' })).toBeUndefined()
+        expect(await ui.find({ key: 'more' })).toMatchObject({ props: { hotkey: '1' } })
+        expect(await ui.find({ key: 'as-is' })).toMatchObject({ props: { hotkey: '2' } })
+        await ui.press({ key: build ? 'as-is' : 'more' })
+        expect(submissions).toHaveLength(1)
+        expect(submissions[0]).toContain(build ? `review --session ${ID} --as-is` : `reply --session ${ID} --max-rounds 6`)
+        expect((await ui.find({ key: 'continuation' }))?.text).toContain(sides.sent)
+        expect(await ui.find({ key: 'more' })).toBeUndefined()
+        expect(await ui.find({ key: 'as-is' })).toBeUndefined()
+        await ui.unmount()
+      })
+    }
     const issues = { C1: ESCALATED.issues.C1, C2: { ...ESCALATED.issues.C2, severity: 'medium', parked: true } }
     const atLimit = { ...ESCALATED, maxRounds: 1, issues,
       decision: { action: 'escalate', cause: 'round-limit', issues: ['C1', 'C2'], reason: 'round limit 1 reached' } }
@@ -1058,16 +1094,24 @@ for (const language of LANGUAGES) {
         const card = await ui.find({ key: 'esc-C2' })
         expect(card).toMatchObject({ props: { borderStyle: 'round', borderColor: 'warning' } })
         for (const position of [ESCALATED.issues.C2.body, ESCALATED.issues.C2.author.note]) expect(card?.text).toContain(position)
-        expect(await ui.find({ key: 'pick-codex-C2' })).toMatchObject({ props: { hotkey: '1', label: sides.codex } })
+        const codex = await ui.find({ key: 'pick-codex-C2' })
         const claude = await ui.find({ key: 'pick-claude-C2' })
-        expect(claude).toMatchObject({ props: { hotkey: '2', label: sides.claude } })
-        expect(card?.text).toContain(sides.hint)
+        expect(codex?.props.hotkey).toBe('1')
+        expect(claude?.props.hotkey).toBe('2')
+        if (bodyColumns === 44) {
+          expect(codex?.props.label).toMatch(/Fix the issue|Исправить|修复问题/)
+          expect(claude?.props.label).toContain(partial.claude.text)
+        } else {
+          expect(codex?.props.label).toBe(sides.codex)
+          expect(claude?.props.label).toBe(sides.claude)
+          expect(card?.text).toContain(sides.hint)
+        }
         expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
         await ui.press({ key: 'pick-claude-C2' })
         expect(submissions).toHaveLength(1)
         expect(submissions[0]).toContain(ID)
         expect(submissions[0]).toContain('C2')
-        expect(submissions[0]).not.toContain(partial.claude.text)
+        expect(submissions[0]?.includes(partial.claude.text)).toBe(bodyColumns === 44)
         expect(await ui.find({ key: 'pick-claude-C2' })).toBeUndefined()
         expect(await ui.find({ key: 'pick-codex-C2' })).toBeUndefined()
         const outcome = await ui.find({ key: 'esc-C2' })

@@ -75,6 +75,9 @@ const issue = (id, status, severity = 'high', extra = {}) => ({
   id, status, severity, title: `Issue ${id}`, body: `Body of ${id}`, location: 'a.js:1',
   recommendation: `Fix ${id}`, confidence: 0.8, reply: '', ...extra,
 });
+const disputedIssue = (id, extra = {}) => issue(id, 'open', 'high', {
+  author: { action: 'disputed', note: 'The caller checks this input.', round: 1 }, ...extra,
+});
 const turn = (verdict, issues) => ({ reply: { verdict, summary: `summary: ${verdict}`, issues } });
 const responses = (list) => JSON.stringify({ changes: 'x', responses: list });
 
@@ -787,7 +790,7 @@ await test("Stop hold: the person's message the loop did not answer lets Claude 
 await test('escalation: decision cue and toast, footer asks for you, the pane sends the chosen side to Claude', async () => {
   await E.command('duet', 'sound on');
   const r = duet(['reply', '--session', id, '--responses', '-'], responses([
-    { id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep caller checks' },
+    { id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep caller checks', plain: 'The caller already checks each entry.' },
     { id: 'C2', action: 'fixed', note: 'done' },
   ]));
   assert.equal(r.code, 0, r.err);
@@ -829,7 +832,7 @@ await test('the sound toggle: off silences the cues, toasts stay; the setting is
   pane = await E.render('Pane');
   await E.press(pane, 'pref-sound');
   assert.equal(E.stored.get('prefs').sound, false);
-  const r = duet(['reply', '--session', id, '--responses', '-'], responses([{ id: 'C1', action: 'owner-decided', note: 'owner: keep' }]));
+  const r = duet(['reply', '--session', id, '--responses', '-'], responses([{ id: 'C1', action: 'fixed', note: 'owner: guard the call' }]));
   assert.equal(r.code, 0, r.err);
   await E.tick();
   assert.deepEqual(E.sounds, ['tool_approval_needed.mp3'], 'no done cue while muted');
@@ -1074,7 +1077,7 @@ await test("another Claude session's review: no band, footer, toasts, sounds or 
 });
 
 await test('a reply from this session takes the review over: band, footer and cues come here', async () => {
-  const r = duet(['reply', '--session', foreign, '--responses', '-'], responses([{ id: 'C1', action: 'disputed', note: 'not reachable' }]));
+  const r = duet(['reply', '--session', foreign, '--responses', '-'], responses([{ id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep checks', plain: 'The caller already checks each entry.' }]));
   assert.equal(r.code, 0, r.err);
   const before = E.sounds.length;
   await E.tick();
@@ -1275,7 +1278,8 @@ async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptio
       round: 1, maxRounds: 10, phase: 'awaiting-author', updatedAt: new Date().toISOString(),
       rounds: [{ n: 1, verdict: 'revise', startedAt: ago(10_000), finishedAt: ago(0), open: 2, parked: 0 }],
       codex: { model: null, effort: null },
-      issues: { C1: { ...issue('C1', 'open'), disputes: 1 }, C2: { ...issue('C2', 'open', 'medium'), disputes: 0 } },
+      issues: fields.phase === 'escalated' ? { C1: disputedIssue('C1'), C2: disputedIssue('C2', { severity: 'medium' }) }
+        : { C1: { ...issue('C1', 'open'), disputes: 1 }, C2: { ...issue('C2', 'open', 'medium'), disputes: 0 } },
       decision: { action: 'continue', reason: 'Open issues remain', issues: [] },
       ...fields,
     }));
@@ -2225,6 +2229,197 @@ await test('the status chip names every phase, with the timer or queue place whe
     assert.match(status.children.join(''), /^ .+ $/, phase);
     assert.match(status.children.join(''), words, phase);
   }
+});
+
+await test('a legacy stall with a new issue asks once and a receipt reaches every decision indicator', async () => {
+  const { engine, sid, write } = await languageEngine({ language: 'en' });
+  const C1 = issue('C1', 'open', 'high', { openedRound: 1, title: 'Request: Missing dates',
+    author: { round: 2, action: 'fixed', note: 'src/report.js:15' } });
+  const C3 = issue('C3', 'open', 'medium', { openedRound: 3, title: 'Names are missing' });
+  const stalled = {
+    phase: 'escalated', round: 3, updatedAt: ago(100),
+    decision: { action: 'escalate', reason: 'Custom reason', cause: 'policy', issues: ['C1', 'C3'] },
+    rounds: [1, 2, 3].map(n => ({ n, verdict: 'revise', open: 2, parked: 0,
+      startedAt: ago((4 - n) * 60_000), finishedAt: ago((4 - n) * 60_000 - 59_999) })),
+    issues: { C1, C2: issue('C2', 'resolved', 'low', { closedRound: 3 }), C3 },
+  };
+  write(stalled);
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  const card = paneText(byKey(pane, 'continuation'));
+  assert.match(card, /Continue the review\?[\s\S]*Open now:[\s\S]*High · Missing dates[\s\S]*Medium · Names are missing/);
+  assert.match(card, /3 more rounds\]?\nCodex will check[^\n]*\n\[?End as is\]?\nThe review will end[^\n]*\nOr tell Claude in your own words/);
+  assert.doesNotMatch(card, /Request:|src\/report|—|is right|minute/);
+  assert.ok(engine.toasts.some(t => /Continue the review\?/.test(t)));
+  assert.match(paneText(await engine.render('AbovePrompt')), /Continue the review\?/);
+  assert.match((await footer(engine)).join(''), /your decision/);
+  assert.match((await engine.bash('git commit')).deny, /waiting for the owner/);
+  write({ ...stalled, owner: 'other' });
+  await engine.press(pane, 'more');
+  write({ ...stalled, issues: { ...stalled.issues, C1: { ...C1, plain: 'Dates have changed.' } } });
+  await engine.hotkey(pane, '2');
+  assert.equal(engine.submitted.length, 0);
+  write(stalled);
+  await Promise.all([engine.hotkey(pane, '1'), engine.press(pane, 'as-is')]);
+  await engine.hotkey(pane, '2');
+  assert.equal(engine.submitted.length, 1);
+  assert.ok(engine.submitted[0].endsWith(`Answer the open issues first, then run reply --session ${sid} --responses - --max-rounds 6`));
+  assert.match(engine.toasts.at(-1), /Sent to Claude · 3 more rounds/);
+  assert.match(paneText(await engine.render('AbovePrompt')), /Sent to Claude/);
+  assert.match((await footer(engine)).join(''), /Sent to Claude/);
+  assert.match((await engine.bash('git commit')).deny, /already sent the decision/);
+  write({}, 'second');
+  await engine.tick();
+  assert.match(byKey(await engine.render('Pane'), `task-${sid}`).props.label, /Sent to Claude/);
+});
+
+await test('parked rulings at the limit grant no turn and the same round then offers continuation', async () => {
+  const { engine, sid, write } = await languageEngine({ language: 'en' });
+  const C1 = issue('C1', 'open', 'high', { parked: true, plain: 'People lose their files.',
+    author: { round: 1, action: 'needs-user', plain: 'People asked to delete everything.', note: 'src/delete.js:9' },
+    choices: { claude: { round: 1, text: 'Delete everything' } } });
+  const C2 = issue('C2', 'open', 'medium', { author: { round: 1, action: 'fixed', note: 'Fixed.' } });
+  const limit = { action: 'escalate', cause: 'round-limit', reason: 'round limit 1 reached' };
+  write({ phase: 'escalated', maxRounds: 1, decision: { ...limit, question: 'parked', issues: ['C1'] }, issues: { C1, C2 } });
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  const sides = paneText(byKey(pane, 'esc-C1'));
+  assert.match(sides, /Claude asks you to decide/);
+  assert.match(sides, /People lose their files/);
+  assert.match(sides, /People asked to delete everything/);
+  assert.match(sides, /Fix the issue/);
+  assert.match(sides, /Delete everything/);
+  assert.doesNotMatch(sides, /src\/delete|Body of C1/);
+  await engine.press(pane, 'pick-claude-C1');
+  assert.match(engine.submitted[0], /reply --responses - without another round/);
+  assert.doesNotMatch(engine.submitted[0], /--max-rounds/);
+  const issues = { C1: { ...C1, status: 'withdrawn', parked: false, plain: '' }, C2 };
+  write({ phase: 'escalated', maxRounds: 1, decision: { ...limit, question: 'continue', issues: ['C2'] }, issues });
+  await engine.tick();
+  const next = await engine.render('Pane');
+  assert.match(paneText(byKey(next, 'continuation')), /Used 1 of 1.*Claude fixed everything Codex found/);
+  assert.match(engine.toasts.at(-1), /Continue the review/);
+  await engine.hotkey(pane, '1');
+  await engine.hotkey(next, '2');
+  assert.equal(engine.submitted.length, 2);
+  assert.ok(engine.submitted[1].endsWith(`reply --session ${sid} --as-is`));
+  write({ phase: 'done', maxRounds: 1, issues, decision: { action: 'done', cause: 'as-is',
+    issues: ['C2'], unrechecked: ['C2'], reason: 'Owner ended the review as is.' } });
+  await engine.tick();
+  for (const text of [engine.toasts.at(-1), paneText(await engine.render('Pane')), paneText(await engine.render('AbovePrompt'))]) {
+    assert.match(text, /Ended by your decision · 1 fix not rechecked \(C2\)/);
+    assert.doesNotMatch(text, /still open/);
+    assert.doesNotMatch(text, /reviewer approved/i);
+  }
+});
+
+await test('a mixed stall names the disputed outcome and an empty revise asks only for another look', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const C1 = disputedIssue('C1', { plain: 'Names can be lost.',
+    author: { round: 2, action: 'disputed', plain: 'People get a warning first.', note: 'src/form.js' } });
+  const C2 = issue('C2', 'open', 'high', { plain: 'An export can fail.' });
+  const decision = { action: 'escalate', cause: 'stall', reason: 'Custom text', issues: ['C1', 'C2'] };
+  write({ phase: 'escalated', round: 3, decision, issues: { C1, C2 } });
+  await engine.tick();
+  const card = async () => paneText(byKey(await engine.render('Pane'), 'continuation'));
+  assert.match(await card(), /two rounds in a row[\s\S]*An export can fail[\s\S]*Claude disagrees:\n[^\n]*Names can be lost. · Claude: People get a warning first/);
+  assert.doesNotMatch(await card(), /No dispute|src\/form/);
+  write({ phase: 'escalated', issues: {}, decision: { ...decision, cause: 'revise', issues: [] } });
+  await engine.tick();
+  assert.match(await card(), /Codex did not approve[\s\S]*Codex will take another look/);
+  assert.doesNotMatch(await card(), /fixes|—/);
+});
+
+await test('a build that runs out of rounds never says that the findings are fixed', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const C1 = issue('C1', 'open', 'high', { plain: 'Reports lose dates.', author: { round: 2, action: 'fixed', note: 'Edited.' } });
+  const C2 = issue('C2', 'open', 'medium', { parked: true, plain: 'Two formats differ.',
+    author: { round: 1, action: 'needs-user', plain: 'Both formats are in use.', note: 'See the spec.' } });
+  const state = { ...buildOf('limit'), phase: 'escalated', round: 2, maxRounds: 2, issues: { C1, C2 },
+    rounds: [1, 2].map(n => ({ n, verdict: 'revise', open: 1, parked: 1 })),
+    decision: { action: 'escalate', cause: 'round-limit', question: 'continue', reason: 'round limit 2 reached', issues: ['C1', 'C2'] } };
+  write(state);
+  await engine.tick();
+  const card = paneText(byKey(await engine.render('Pane'), 'continuation'));
+  assert.match(card, /No rounds left\. Used 2 of 2\.\nThese issues will remain if you finish now:\n[^\n]*Reports lose dates/);
+  assert.match(card, /Codex asks you to decide\.\n[^\n]*Two formats differ\. · Codex: Both formats are in use/);
+  assert.doesNotMatch(card, /No dispute|fixed everything|disagrees/);
+  write({ ...state, round: 3, issues: { C1 }, rounds: [...state.rounds, { n: 3, kind: 'post-approval', verdict: 'revise', open: 1 }],
+    decision: { ...state.decision, issues: ['C1'] } });
+  await engine.tick();
+  const updated = await engine.render('Pane');
+  assert.match(paneText(byKey(updated, 'continuation')), /Used 2 of 2/);
+  assert.doesNotMatch(paneText(updated), /3 of 2/);
+});
+
+await test('a parked decision keeps its receipt while Claude records another one', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const parked = (id) => issue(id, 'open', 'high', { parked: true, plain: `People lose ${id}.`,
+    author: { round: 1, action: 'needs-user', plain: 'People asked for it.', note: 'See the spec.' },
+    choices: { codex: { round: 1, text: `Fix ${id}` }, claude: { round: 1, text: `Keep ${id}` } } });
+  const decision = { action: 'escalate', cause: 'round-limit', question: 'parked', reason: 'round limit 1 reached', issues: ['C1', 'C2'] };
+  write({ phase: 'escalated', maxRounds: 1, decision, issues: { C1: parked('C1'), C2: parked('C2') } });
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  await engine.press(pane, 'pick-codex-C1');
+  await engine.press(await engine.render('Pane'), 'pick-claude-C2');
+  assert.equal(engine.submitted.length, 2);
+  const C1 = { ...parked('C1'), parked: false, author: { round: 1, action: 'fixed', note: 'Fixed.' } };
+  write({ phase: 'escalated', maxRounds: 1, updatedAt: ago(10), decision: { ...decision, issues: ['C2'] }, issues: { C1, C2: parked('C2') } });
+  await engine.tick();
+  const later = await engine.render('Pane');
+  assert.equal(byKey(later, 'pick-codex-C2'), undefined);
+  assert.match(paneText(byKey(later, 'esc-C2')), /Sent to Claude · Claude · Keep C2/);
+  await engine.press(pane, 'pick-codex-C2');
+  assert.equal(engine.submitted.length, 2);
+  write({ phase: 'escalated', maxRounds: 1, updatedAt: ago(5), decision: { ...decision, issues: ['C3'] }, issues: { C1, C3: parked('C3') } });
+  await engine.tick();
+  assert.match(engine.toasts.at(-1), /your decision.*C3/);
+  assert.ok(byKey(await engine.render('Pane'), 'pick-codex-C3'));
+});
+
+await test('a review the owner ended speaks of neither approval nor a new failure', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const check = { command: 'node repro.mjs', event: { command: 'node repro.mjs', exit_code: 1 }, outcome: 'failed',
+    confirmation: 'confirmed', issue: 'C1', note: 'The total is wrong' };
+  write({ phase: 'done', maxRounds: 1, issues: { C1: issue('C1', 'open', 'high', { author: { round: 1, action: 'fixed', note: 'Fixed.' } }) },
+    decision: { action: 'done', cause: 'as-is', issues: ['C1'], unrechecked: ['C1'], reason: 'Owner ended the review as is.' },
+    rounds: [{ n: 1, verdict: 'revise', open: 1, parked: 0, turnChanges: [{ path: 'a.js', change: 'changed' }],
+      verification: { label: 'executed', checks: [check], gaps: [] } }] });
+  await engine.tick();
+  const texts = [paneText(await engine.render('Pane')), paneText(await engine.render('AbovePrompt')), engine.toasts.at(-1)];
+  for (const text of texts) {
+    assert.match(text, /Ended by your decision · 1 fix not rechecked/);
+    assert.doesNotMatch(text, /[Aa]pprov|check failed|failed check/);
+  }
+  assert.match(texts[0], /reproduced a bug in 1 check/);
+  const widget = await engine.render('Pane', { placement: 'widget', bodyColumns: 44 });
+  assert.match(paneText(widget), /Code review/i);
+  assert.equal(byKey(widget, 'status').props.backgroundColor, 'inactive');
+});
+
+await test('a build deadlock explains both positions before the evidence and keeps a lone outcome', async () => {
+  const { engine, sid, write } = await languageEngine({ language: 'en' });
+  const C1 = issue('C1', 'open', 'high', {
+    plain: 'Changing a name will lose past orders.', body: 'src/orders.ts:7', disputes: 2,
+    author: { round: 3, action: 'disputed', plain: 'Your order history follows your account.', note: 'src/account.ts:9' },
+    choices: { claude: { round: 3, text: 'Keep both names' } },
+  });
+  write({ ...buildOf('decision'), phase: 'escalated', round: 3, issues: { C1 },
+    rounds: [1, 2, 3].map(n => ({ n, verdict: 'revise', open: 1, parked: 0 })),
+    decision: { action: 'escalate', cause: 'deadlock', reason: 'Custom text', issues: ['C1'] } });
+  await engine.tick();
+  const pane = await engine.render('Pane');
+  const card = paneText(byKey(pane, 'esc-C1'));
+  assert.match(card, /Claude and Codex have disagreed twice/);
+  assert.match(card, /Codex\nYour order history follows your account/);
+  assert.match(card, /Claude\nChanging a name will lose past orders/);
+  assert.doesNotMatch(card, /src\//);
+  assert.match(card, /Leave as is/);
+  assert.match(card, /Keep both names/);
+  await engine.press(pane, `fold-${sid}:C1`);
+  const row = paneText(byKey(await engine.render('Pane'), 'issue-C1'));
+  assert.match(row, /Changing a name[\s\S]*Your order history[\s\S]*src\/orders[\s\S]*src\/account/);
 });
 
 await test('one disputed issue accepts one ruling per escalation, by button or hotkey', async () => {
@@ -3561,7 +3756,7 @@ await test('an escalated review asks for a decision only in the driving window a
   assert.ok(list.includes(`Sent to Claude · ${repo} · /duet close ${sid}`), list);
   write({ ...escalation('C1', 'C2') });
   assert.match(await deny(), /waiting for the owner’s decision/);
-  write(escalation());
+  write({ ...escalation(), issues: {}, rounds: [{ n: 1, verdict: 'approve' }] });
   const empty = await deny();
   assert.match(empty, /owner must first tell Claude whether to accept the result or what to change/);
   assert.doesNotMatch(empty, /pane/);
@@ -4318,7 +4513,7 @@ await test('a same-round review without an outcome drops a pending pick even if 
   ];
   const show = async () => {
     write({ ...buildOf('case'), ...escalation('C1', 'C2'), issues: {
-      C1: issue('C1', 'open', 'high', { choices: pair, history }), C2: issue('C2', 'open'),
+      C1: disputedIssue('C1', { choices: pair, history }), C2: disputedIssue('C2'),
     } });
     await engine.tick();
     return engine.render('Pane');
@@ -4329,7 +4524,8 @@ await test('a same-round review without an outcome drops a pending pick even if 
   history.push({ by: 'claude', round: 1, status: 'open', reply: 'Still checking the export.' });
   const updated = await show();
   assert.deepEqual(engine.atoms.get('agent-duet:escalations')[sid].picked, {});
-  assert.doesNotMatch(paneText(updated), /Export data|Keep data/);
+  assert.doesNotMatch(paneText(updated), /Export data/);
+  assert.match(paneText(updated), /Keep data/);
   await engine.press(selected, 'send-decisions');
   history.push({ by: 'claude', round: 1, status: 'open', choice: pair.claude.text });
   const restored = await show();
@@ -4341,7 +4537,7 @@ await test('a same-round review without an outcome drops a pending pick even if 
 
 await test('a revised outcome in the same round needs a fresh pick and cannot rewrite a receipt', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
-  const item = (id, text) => issue(id, 'open', 'high', { choices: { codex: choice('Keep data'), claude: choice(text) } });
+  const item = (id, text) => disputedIssue(id, { choices: { codex: choice('Keep data'), claude: choice(text) } });
   const show = async (text) => {
     write({ ...buildOf('case'), ...escalation('C1', 'C2'), issues: { C1: item('C1', text), C2: item('C2', text) } });
     await engine.tick();
@@ -4414,7 +4610,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
           const { engine, write, sid } = await languageEngine({ language });
           write({ ...(build ? buildOf('limit') : {}), phase: 'escalated', maxRounds: 1,
             decision: { action: 'escalate', cause: 'round-limit', issues: ['C1', 'C2'], reason: 'round limit 1 reached' },
-            issues: { C1: issue('C1', 'open'), C2: issue('C2', 'open') },
+            issues: { C1: disputedIssue('C1'), C2: disputedIssue('C2') },
           });
           await engine.tick();
           const draw = () => engine.render('Pane', { surface, bodyColumns });
@@ -4463,7 +4659,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
     await test(`the remaining budget controls single and partial decisions (${language}, ${surface})`, async () => {
       const { engine, write } = await languageEngine({ language });
       const draw = () => engine.render('Pane', { surface, bodyColumns });
-      const state = { kind: 'plan', maxRounds: 1, phase: 'escalated', issues: { C1: issue('C1', 'open') } };
+      const state = { kind: 'plan', maxRounds: 1, phase: 'escalated', issues: { C1: disputedIssue('C1') } };
       write({ ...state, decision: { action: 'escalate', cause: 'round-limit', issues: ['C1'], reason: 'round limit 1 reached' } });
       await engine.tick();
       await engine.press(await draw(), 'pick-codex-C1');
@@ -4550,23 +4746,20 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
       const { engine, write } = await languageEngine({ language });
       const choices = { codex: choice('Keep names'), claude: choice('Fold case') };
       write({ ...buildOf('case'), ...escalation('C1', 'C2'), issues: {
-        C1: issue('C1', 'open', 'high', { choices }),
-        C2: issue('C2', 'open', 'high', { choices: { codex: choice('Skip validation') } }),
+        C1: disputedIssue('C1', { choices }),
+        C2: disputedIssue('C2', { choices: { codex: choice('Skip validation') } }),
       } });
       await engine.tick();
       const draw = () => engine.render('Pane', { surface, bodyColumns });
       const pane = await draw();
       assert.ok(!lines(byKey(pane, 'esc-C1')).includes(hint));
-      const generic = byKey(pane, 'esc-C2');
-      assert.equal(lines(generic).at(-1), hint);
-      assert.ok(nodes(generic).some((n) => n.type === 'Text' && n.props.dimColor && paneText(n) === hint));
-      assert.ok(cells(hint) + 4 <= bodyColumns);
+      assert.ok(!lines(byKey(pane, 'esc-C2')).includes(hint));
       for (const [index, side] of ['codex', 'claude'].entries()) {
         const button = byKey(pane, `pick-${side}-C1`);
         assert.ok(paneText(button).includes(choices[side].text));
         assert.ok(paneText(button).includes(index ? 'Claude' : 'Codex'));
         assert.equal(button.props.hotkey, undefined);
-        assert.equal(byKey(pane, `pick-${side}-C2`).props.label, sideLabels[language][index]);
+        assert.match(byKey(pane, `pick-${side}-C2`).props.label, index ? /Fix the issue|Исправить|修复问题/ : /Skip validation/);
       }
       await engine.press(pane, 'pick-claude-C1');
       await engine.press(await draw(), 'pick-codex-C2');
@@ -4579,7 +4772,8 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
       assert.match(message, /C1:.*Claude.*owner: true/);
       assert.ok(message.includes(quoted(language, choices.claude.text)), message);
       assert.match(message, /C2:.*Codex.*status withdrawn, owner: true/);
-      assert.doesNotMatch(message, /Keep names|Skip validation/);
+      assert.doesNotMatch(message, /Keep names/);
+      assert.match(message, /Skip validation/);
       const updated = await draw();
       assert.ok(lines(byKey(updated, 'esc-C1')).some((line) => line.includes(sent) && line.includes(choices.claude.text)));
       assert.ok(!lines(updated).includes(hint));
@@ -4735,7 +4929,7 @@ for (const cause of ['round-limit', 'policy', 'parked']) {
     const { engine, write } = await languageEngine({ language: 'en' });
     write({ phase: 'escalated', round: 2, maxRounds: 2,
       decision: { action: 'escalate', cause, issues: ['C1'], reason: 'Owner input needed' },
-      issues: { C1: issue('C1', 'open', 'high', { parked: cause === 'parked' }),
+      issues: { C1: disputedIssue('C1', { parked: cause === 'parked' }),
         C2: issue('C2', 'open', 'medium', { parked: true }) },
     });
     await engine.tick();
@@ -4763,7 +4957,7 @@ for (const parked of [true, false]) {
       const round = parked ? 2 : 3;
       write({ phase: 'escalated', round, maxRounds: last ? round : round + 1,
         decision: { action: 'escalate', cause: parked ? 'parked' : 'policy', issues: ['C1'], reason: parked ? 'Deferred' : 'Deadlock' },
-        issues: { C1: issue('C1', 'open', 'high', { parked }), C2: issue('C2', parked ? 'resolved' : 'open') },
+        issues: { C1: disputedIssue('C1', { parked, disputes: parked ? 0 : 2 }), C2: issue('C2', parked ? 'resolved' : 'open') },
       });
       await engine.tick();
       const pane = await engine.render('Pane');
@@ -4789,7 +4983,7 @@ for (const event of ['hotkey', 'click', 'send']) {
     const other = '20991231-123457-abcd';
     const batch = event === 'send';
     for (const [id, title] of [[sid, 'Preserve names'], [other, 'Preserve zones']]) {
-      write({ ...escalation('C1'), maxRounds: batch ? 1 : 2, issues: { C1: issue('C1', 'open', 'high', { title }) } }, id);
+      write({ ...escalation('C1'), maxRounds: batch ? 1 : 2, issues: { C1: disputedIssue('C1', { title }) } }, id);
     }
     await engine.tick();
     const draw = () => engine.render('Pane');
@@ -5017,7 +5211,7 @@ for (const language of ['en', 'ru', 'zh']) {
     await engine.tick();
     assert.ok(lines(await engine.render('Pane')).includes(expected.build));
     // History remains keyed by "codex" even though the build author's display name is agy.
-    const issues = { C1: issue('C1', 'open', 'high', { history: [{ by: 'codex', action: 'fixed' }] }), C2: issue('C2', 'open') };
+    const issues = { C1: disputedIssue('C1', { history: [{ by: 'codex', action: 'fixed' }, { by: 'codex', action: 'disputed' }] }), C2: disputedIssue('C2') };
     save({ ...build, phase: 'escalated', issues, decision: { action: 'escalate', reason: 'Owner decision', issues: ['C1', 'C2'] } });
     await engine.tick();
     let tree = await openDetails(engine);
@@ -5772,7 +5966,7 @@ await test('the demo matches a three-round code review under the shipped policy 
   const crash = issue('C1', 'open', 'high', { title: d.empty, body: d.repro });
   const bom = issue('C2', 'open', 'medium', { title: d.bom });
   const phone = issue('C3', 'open', 'medium', { title: d.phone, body: d.reviewer('020 7946 0123'), choice: d.codex });
-  const dispute = { id: 'C3', action: 'disputed', note: d.author('020 7946 0456'), choice: d.claude };
+  const dispute = { id: 'C3', action: 'disputed', note: d.author('020 7946 0456'), choice: d.claude, plain: d.author('020 7946 0456') };
   scriptCodex([
     turn('revise', [crash, bom, phone]),
     turn('revise', [{ ...crash, status: 'resolved', reply: d.rerun }, { ...bom, status: 'withdrawn' }, phone]),
@@ -5785,7 +5979,7 @@ await test('the demo matches a three-round code review under the shipped policy 
   const sid = sessionId(start.out);
   const ledger = () => JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json'), 'utf8'));
   const rounds = [ledger()];
-  for (const answers of [[{ id: 'C1', action: 'fixed', note: d.fix }, { id: 'C2', action: 'disputed', note: d.quote }, dispute], [dispute]]) {
+  for (const answers of [[{ id: 'C1', action: 'fixed', note: d.fix }, { id: 'C2', action: 'disputed', note: d.quote, choice: 'Keep the reader', plain: 'The file already opens correctly.' }, dispute], [dispute]]) {
     const reply = duet(['reply', '--session', sid, '--responses', '-'], responses(answers), env);
     assert.equal(reply.code, 0, reply.err);
     rounds.push(ledger());

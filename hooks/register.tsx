@@ -10,7 +10,7 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetContinuation, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -39,6 +39,10 @@ const severityLabel = (severity: string) => (locale.severityNames as Record<stri
 let locale: Locale = en
 const engineName = (view?: { engine?: string } | null) => view?.engine === 'agy' ? 'agy' : 'Codex'
 const isRequestDecision = (state: { decision?: { cause?: string } | null }) => state.decision?.cause === 'request-check'
+const isContinuation = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'continue'
+const parkedFirst = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'parked'
+const ownerEnded = (view: DuetView) => view.decision?.cause === 'as-is' && ['done', 'finished'].includes(view.phase)
+const contested = (parked: boolean, action?: string | null) => parked || action === 'disputed' || action === 'needs-user'
 const isLimitDecision = (state: Pick<DuetView, 'round' | 'maxRounds'>) =>
   (state.round ?? 0) >= (state.maxRounds ?? 10)
 const phaseLabel = (phase: string, engine = 'Codex') => {
@@ -92,16 +96,41 @@ function outcomePair<A extends string, B extends string>(a: A, first: unknown, b
 
 // The pane can read a 0.17.2 ledger before the runner does. Validate its
 // cached pair against each side's last position, including same-round edits.
-function issueChoices(issue: any) {
+function issueChoices(issue: any, build: boolean) {
   if (issue?.status !== 'open' || !issue.choices) return
+  const choices = { codex: '', claude: '' }
   for (const side of ['codex', 'claude'] as const) {
     const saved = issue.choices[side]
-    if (!saved) return
+    if (typeof saved?.text !== 'string') continue
     const last = issue.history?.findLast((h: any) => h.by === side || (h.status && h.status !== 'open'))
-    if (last && last.choice !== saved.text) return
+    if (last && last.choice !== saved.text) continue
+    const text = oneLine(saved.text)
+    if ([...text].length <= 60) choices[side] = text
   }
-  return outcomePair('codex', issue.choices.codex.text, 'claude', issue.choices.claude.text)
+  if (!choices.codex && !choices.claude) return
+  return outcomePair('codex', choices.codex || (build ? locale.keepResult : locale.fixIssue),
+    'claude', choices.claude || (build ? locale.fixIssue : locale.keepResult))
 }
+
+function medianMinutes(rounds: any[]) {
+  const times = rounds.filter(r => r.kind !== 'post-approval' && r.kind !== 'snapshot-recovery')
+    .map(r => Date.parse(r.finishedAt) - Date.parse(r.startedAt)).filter(ms => ms >= 0).sort((a, b) => a - b)
+  if (!times.length) return
+  const mid = Math.floor(times.length / 2)
+  const ms = times.length % 2 ? times[mid]! : (times[mid - 1]! + times[mid]!) / 2
+  return ms >= 60_000 ? Math.round(ms / 60_000) : undefined
+}
+
+function ownerEnding(view: DuetView) {
+  const unrechecked = view.decision?.unrechecked ?? []
+  const open = (view.decision?.issues ?? []).filter(id => !unrechecked.includes(id))
+  const group = (ids: string[], label: (n: number) => string) => ids.length && `${label(ids.length)} (${ids.join(', ')})`
+  return [locale.endedByOwner, group(unrechecked, locale.notRechecked), group(open, locale.leftOpen)].filter(Boolean).join(' · ')
+}
+
+// Older reviews could ask the owner before Claude had answered.
+const unansweredByClaude = (view: DuetView) => view.kind !== 'build'
+  && view.issues.some(i => i.status === 'open' && !i.parked && i.answerRound !== view.round)
 
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
 const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
@@ -138,6 +167,7 @@ function doneWarning(view: DuetView) {
 }
 
 function phaseWithVerification(view: DuetView) {
+  if (ownerEnded(view)) return ownerEnding(view)
   if (view.phase === 'discarded' && view.kind !== 'build') return locale.phaseClosed
   const phase = phaseLabel(view.phase, engineName(view))
   if (view.phase !== 'done' || !view.verification) return phase
@@ -603,9 +633,12 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
       parked: Boolean(i.parked),
       disputes: i.disputes ?? 0,
       lastAction: i.author?.action ?? null,
+      answerRound: i.author?.round,
       codexReply: oneLine(i.codexReply || i.body),
       authorNote: oneLine(i.author?.note),
-      choices: issueChoices(i),
+      plain: oneLine(i.plain),
+      authorPlain: oneLine(i.author?.plain),
+      choices: issueChoices(i, st.kind === 'build'),
       quoteCheck: i.quoteCheck,
     }))
     .sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open')
@@ -664,8 +697,10 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     turnChanges: allSubmitted ? undefined : attempt?.turnChanges,
     turnChangesTotal: allSubmitted ? undefined : attempt?.turnChangesTotal,
     decision: st.decision
-      ? { action: st.decision.action, cause: st.decision.cause, reason: oneLine(st.decision.reason), issues: st.decision.issues ?? [] }
+      ? { action: st.decision.action, cause: st.decision.cause, reason: oneLine(st.decision.reason), issues: st.decision.issues ?? [],
+          question: st.decision.question, unrechecked: st.decision.unrechecked }
       : null,
+    roundMinutes: medianMinutes(st.rounds ?? []),
     requestChecks: requestChecksFor(st, lastTurn),
     verification: st.kind === 'audit' ? null : paneVerification(lastTurn?.verification),
     readOnlyViolations: (st.readOnlyViolations ?? (st.rounds ?? []).flatMap((r: any) =>
@@ -709,6 +744,17 @@ function parseLedger(raw: unknown) {
       const issue = st.issues[id]
       if (issue.status === 'open' && issue.parked && !ids.includes(id)) ids.push(id)
     }
+  }
+  const d = st.decision
+  if (st.phase === 'escalated' && d?.action === 'escalate' && !isRequestDecision(st) && !d.question) {
+    // Before 0.21, empty approvals with a scope gap had no request-check cause.
+    const emptyRevise = !d.issues?.length && (d.cause || st.rounds?.at(-1)?.verdict === 'revise')
+    const old = d.cause === 'policy' && /^(stall|deadlock):/.exec(d.reason ?? '')?.[1]
+    if (old) d.cause = old
+    if (emptyRevise || d.issues?.some((id: string) => {
+      const i = st.issues?.[id]
+      return i && !contested(i.parked, i.author?.action)
+    })) d.question = 'continue'
   }
   return st
 }
@@ -990,8 +1036,9 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
   const raised: Cue[] = []
   // A retry can fail again between polls without changing the round.
   const attempt = view.phase === 'codex-failed' ? view.updatedAt
-    : view.phase === 'escalated' && isRequestDecision(view) ? 'request-check' : ''
-  const key = `${view.phase}:${view.runningRound ?? view.round}:${attempt}`
+    : view.phase === 'escalated' ? isRequestDecision(view) ? 'request-check'
+      : parkedFirst(view) ? `parked:${view.decision?.issues.join()}` : view.decision?.question ?? '' : ''
+  const key = ownerEnded(view) ? `as-is:${view.round}` : `${view.phase}:${view.runningRound ?? view.round}:${attempt}`
   const before = announced.get(view.id)
   announced.set(view.id, key)
   // The runner died mid-turn (its phase still says running or queued): once per turn, never on a first look.
@@ -1027,10 +1074,11 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
     $.ui.toast(locale.toastAuthor(tag, view.round, open.length, blocking, engineName(view)), { timeoutMs: 8000 })
     if (inConversation(view)) void $.prompt.suggest({ text: locale.continuePrompt })
   } else if (view.phase === 'escalated') {
-    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /duet` : locale.toastEscalated(tag, escalationDetail(view, escalation))
+    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /duet`
+      : isContinuation(view) ? `${tag}${locale.continueQuestion(view.kind === 'build')} · /duet` : locale.toastEscalated(tag, escalationDetail(view, escalation))
     $.ui.toast(message, { timeoutMs: 15000 })
-  } else if (view.phase === 'done') {
-    $.ui.toast(view.kind === 'audit'
+  } else if (view.phase === 'done' || ownerEnded(view)) {
+    $.ui.toast(ownerEnded(view) ? tag + ownerEnding(view) : view.kind === 'audit'
       ? locale.toastAuditDone(tag, view.findings.length)
       : locale.toastReviewDone(tag, view.round, doneWarning(view)), { timeoutMs: 8000 })
   } else if (view.phase === 'codex-failed') {
@@ -1282,10 +1330,11 @@ async function closeFailure($: EngineInterface, view: DuetView) {
 }
 
 function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetView, 'round' | 'maxRounds' | 'updatedAt' | 'decision'>) {
-  if (current?.round !== (state.round ?? 0) || !!current.atLimit !== isLimitDecision(state)) return false
+  if (current?.round !== (state.round ?? 0) || !!current.atLimit !== (isLimitDecision(state) && !parkedFirst(state))) return false
   // A new review in this round can change the set of decisions the owner needs to send together.
   return !!current.request === isRequestDecision(state)
-    && ((!current.atLimit && !current.request) || current.openedAt === state.updatedAt)
+    && !!current.continuation === isContinuation(state) && !!current.parkedFirst === parkedFirst(state)
+    && ((!current.atLimit && !current.request && !current.continuation) || current.openedAt === state.updatedAt)
 }
 
 // Drop superseded picks so a later return to the same wording cannot revive
@@ -1293,15 +1342,21 @@ function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetVie
 function currentPicks(current: DuetEscalation, st: any): DuetEscalation {
   const picks = Object.entries(current.picked)
   const kept = picks.filter(([id]) => st.decision.issues.includes(id)
-    && pickedSide(current, { id, choices: issueChoices(st.issues?.[id]) }))
-  if (kept.length === picks.length) return current
-  return { ...current, picked: Object.fromEntries(kept) }
+    && pickedSide(current, { id, choices: issueChoices(st.issues?.[id], st.kind === 'build') }))
+  // Claude records parked decisions one at a time. Keep receipts for the other unchanged questions.
+  const receipts = Object.entries(current.sent)
+  const sent = receipts.filter(([id, side]) => !current.parkedFirst || (st.decision.issues.includes(id)
+    && issueChoices(st.issues?.[id], st.kind === 'build')?.[side] === current.sentOutcomes?.[id]))
+  if (kept.length === picks.length && sent.length === receipts.length) return current
+  const sentOutcomes = Object.fromEntries(Object.entries(current.sentOutcomes ?? {}).filter(([id]) => sent.some(([key]) => key === id)))
+  return { ...current, picked: Object.fromEntries(kept), sent: Object.fromEntries(sent), sentOutcomes }
 }
 
 // Follow every owned escalation, including tasks outside the visible list. Switching focus or
 // reloading the pane keeps its rulings; a new round or a return from another phase starts fresh.
 async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
-  const active = seen.filter(({ st }) => isMine(st) && st.phase === 'escalated' && (isRequestDecision(st) || st.decision?.issues?.length))
+  const active = seen.filter(({ st }) => isMine(st) && st.phase === 'escalated'
+    && (isRequestDecision(st) || isContinuation(st) || st.decision?.issues?.length))
   const previous = await read($, escalationsAtom)
   if (Object.keys(previous).length === active.length && active.every(({ id, st }) => {
     const current = previous[id]
@@ -1312,7 +1367,12 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
   const imported = new Set<string>()
   const entries = active.map(({ id, st }) => {
     const fresh: DuetEscalation = { round: st.round ?? 0, openedAt: st.updatedAt, picked: {}, sent: {} }
-    if (isLimitDecision(st)) fresh.atLimit = true
+    if (parkedFirst(st)) fresh.parkedFirst = true
+    else if (isLimitDecision(st)) fresh.atLimit = true
+    if (isContinuation(st)) {
+      fresh.continuation = 'pending'
+      return { id, st, fresh }
+    }
     if (isRequestDecision(st)) {
       fresh.request = 'pending'
       return { id, st, fresh }
@@ -1338,6 +1398,7 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
 function sameEscalation(current: DuetEscalation | undefined, shown: DuetEscalation) {
   return current?.round === shown.round && current.openedAt === shown.openedAt
     && current.atLimit === shown.atLimit && !!current.request === !!shown.request
+    && !!current.continuation === !!shown.continuation && current.parkedFirst === shown.parkedFirst
 }
 
 // Check the demo both when a press arrives and after reading the ledger or focus.
@@ -1355,7 +1416,9 @@ function changeEscalation($: EngineInterface, id: string, shown: DuetEscalation,
 
 const sendingDecisions = new Set<string>()
 
-type OwnerAnswer = { request: DuetRequestChoice } | { issues: DuetIssue[]; singleChoice?: DuetChoice }
+type OwnerAnswer = { request: DuetRequestChoice } | { continuation: DuetContinuation } | { issues: DuetIssue[]; singleChoice?: DuetChoice }
+
+const continuationReceipt = (choice: DuetContinuation) => `${locale.sentStatus} · ${locale.continuation[choice]}`
 
 const checkText = (check: DuetView['requestChecks'][number]) => locale.requestCheck(check.who, check.status, check.notes, check.round)
 const requestOptions = (view: DuetView) => view.requestChecks?.[0]?.options ?? locale.requestOptions
@@ -1391,9 +1454,25 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
     if (!ledger || ledger.id !== view.id || !isMine(ledger) || (ledger.owner ?? null) !== view.owner
       || ledger.phase !== 'escalated' || (ledger.round ?? 0) !== view.round || ledger.updatedAt !== view.updatedAt
       || ledger.kind !== view.kind || (ledger.maxRounds ?? 10) !== view.maxRounds
-      || ledger.decision?.cause !== view.decision?.cause || isRequestDecision(ledger) !== ('request' in answer)) return
+      || ledger.decision?.cause !== view.decision?.cause || isRequestDecision(ledger) !== ('request' in answer)
+      || isContinuation(ledger) !== ('continuation' in answer) || parkedFirst(ledger) !== parkedFirst(view)) return
     const current = (await read($, escalationsAtom))[view.id]
     if (!current || !sameEscalation(current, shown) || !await canAnswer($, view)) return
+    if ('continuation' in answer) {
+      if (current.continuation !== 'pending' || ledger.decision.action !== 'escalate') return
+      const latest = buildView(ledger, 0, null, null, null)
+      if (JSON.stringify(latest.issues) !== JSON.stringify(view.issues) || latest.roundMinutes !== view.roundMinutes) return
+      const choice = answer.continuation
+      const answerFirst = choice === 'more' && unansweredByClaude(view)
+      const option = choice === 'more' ? `${answerFirst ? '--responses - ' : ''}--max-rounds ${view.round + 3}` : '--as-is'
+      const command = `${view.kind === 'build' ? 'review' : 'reply'} --session ${view.id} ${option}`
+      const text = locale.continueMessage(view.id, locale.continuation[choice], command, answerFirst)
+      const result = await $.prompt.submit({ text })
+      if (result.drop !== undefined) return
+      await changeEscalation($, view.id, shown, (state) => ({ ...state, continuation: choice }))
+      $.ui.toast(continuationReceipt(choice))
+      return
+    }
     if ('request' in answer) {
       if (current.request !== 'pending' || ledger.decision.action !== 'escalate') return
       const checks = requestChecksFor(ledger)
@@ -1427,7 +1506,7 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
       if (current.atLimit && (!side || side !== pickedSide(shown, issue))) return
       if (!side) continue
       const outcome = issue.choices?.[side]
-      if (issueChoices(ledger.issues?.[issue.id])?.[side] !== outcome) return
+      if (issueChoices(ledger.issues?.[issue.id], view.kind === 'build')?.[side] !== outcome) return
       sent[issue.id] = side
       if (outcome) sentOutcomes[issue.id] = outcome
       // In a build Claude reviews: siding with the delegate withdraws the issue.
@@ -1441,7 +1520,7 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
       return
     }
     const next = issueRound(view, Object.values(sent))
-    const step = current.atLimit ? locale.roundInstruction(next) : undefined
+    const step = current.parkedFirst ? locale.recordParked : current.atLimit ? locale.roundInstruction(next) : undefined
     const result = await $.prompt.submit({ text: locale.decisionsMessage(view.id, lines.join('\n'), step) })
     if (result.drop !== undefined) return
     await changeEscalation($, view.id, shown, (latest) => ({
@@ -1580,7 +1659,7 @@ async function refusal($: EngineInterface, hit: GuardHit, unknown: boolean) {
   const lines = [build ? locale.guardBuild(st.cwd, id) : locale.commitDenied(st.cwd, id), reviewState(hit, sent)]
   if (!mine) lines.push(build ? locale.guardForeignBuild : locale.guardForeign)
   if (st.phase === 'escalated' && !sent) {
-    const buttons = isRequestDecision(st) || st.decision?.issues?.length
+    const buttons = isRequestDecision(st) || isContinuation(st) || st.decision?.issues?.length
     lines.push(!buttons ? locale.guardTellClaude : mine ? locale.guardDecide : locale.guardDecideThere)
   }
   if (mine && (sent || st.phase === 'awaiting-author')) lines.push(locale.guardFinish)
@@ -1804,7 +1883,7 @@ function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<strin
     </Text>
   ))
   // The log confirms the exit. The reviewer must explain how it shows an open defect.
-  const reviewing = !['done', 'discarded'].includes(view.phase) && ['plan', 'code', 'file'].includes(view.kind)
+  const reviewing = (ownerEnded(view) || !['done', 'discarded'].includes(view.phase)) && ['plan', 'code', 'file'].includes(view.kind)
   const warnings: { check: VerificationCheck; status: CheckStatus; unavailable?: boolean }[] = []
   const probes: VerificationCheck[] = []
   for (const check of view.verification?.checks ?? []) {
@@ -1835,7 +1914,7 @@ function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<strin
       <Button key="fold-checks" label={locale.moreChecks(shown, warnings.length - CHECK_PREVIEW)} plain onPress={toggle(key)} />,
     )
   }
-  if (view.phase === 'done' && view.turnChanges?.length) {
+  if (view.phase === 'done' && !ownerEnded(view) && view.turnChanges?.length) {
     alerts.push(<Text key="turn-approval" color="warning" wrap="wrap">{locale.turnApproval(engineName(view))}</Text>)
   }
   const key = `${view.id}:probes`
@@ -1882,14 +1961,17 @@ function escalationFor(view: DuetView | null, all: Record<string, DuetEscalation
 }
 
 const sentRequest = (escalation?: DuetEscalation) => escalation?.request === 'pending' ? undefined : escalation?.request
+const sentContinuation = (escalation?: DuetEscalation) => escalation?.continuation === 'pending' ? undefined : escalation?.continuation
 
 const unanswered = (view: DuetView, escalation?: DuetEscalation) =>
   (view.decision?.issues ?? []).filter((id) => !escalation?.sent[id])
 
 const answered = (view: DuetView, escalation?: DuetEscalation) => !!escalation && (isRequestDecision(view)
-  ? !!sentRequest(escalation) : !!view.decision?.issues?.length && !unanswered(view, escalation).length)
+  ? !!sentRequest(escalation) : isContinuation(view) ? !!sentContinuation(escalation)
+    : !!view.decision?.issues?.length && !unanswered(view, escalation).length)
 
 function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string; tone: ThemeKey } {
+  if (ownerEnded(view)) return { text: view.phase === 'finished' ? `${locale.endedByOwner} · ${locale.chipFinished}` : locale.endedByOwner, tone: 'inactive' }
   if (view.isProcessGone || view.phase === 'codex-failed') return { text: locale.chipFailed, tone: 'error' }
   switch (view.phase) {
     case 'awaiting-codex': return { text: locale.chipRunning(clock(view.elapsedMs)), tone: 'suggestion' }
@@ -1953,7 +2035,9 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   else if (view.phase === 'escalated') {
     const remaining = unanswered(view, escalation)
     const sent = sentRequest(escalation)
+    const choice = sentContinuation(escalation)
     if (!view.isMine) detail = locale.otherSession
+    else if (isContinuation(view)) detail = choice ? locale.continuation[choice] : locale.continueQuestion(view.kind === 'build')
     else if (sent) detail = requestOptions(view)[sent]
     else if (isRequestDecision(view)) detail = view.requestChecks?.[0]?.notes || locale.requestGuidance
     else if (view.decision?.cause && !view.decision.issues.length) detail = view.decision.reason
@@ -1967,7 +2051,8 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   else if (CLAUDE_PHASES.includes(view.phase)) {
     const open = view.issues.filter((issue) => issue.status === 'open' && !issue.parked)
     detail = [locale.roundOf(view.round, view.maxRounds), open.length && locale.openIssues(open.length)].filter(Boolean).join(' · ')
-  } else if (view.phase === 'done') {
+  } else if (ownerEnded(view)) detail = ownerEnding(view)
+  else if (view.phase === 'done') {
     if (view.kind === 'audit') detail = view.result || locale.findings(view.findings.length)
     else if (view.verification) detail = failedChecks
       ? view.verification.checks.filter(confirmedFailure).map((check) => checkCommand(check.command)).join(', ')
@@ -1999,8 +2084,63 @@ function requestLabels(options: Record<DuetRequestChoice, string> | undefined, w
   }
 }
 
+function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalation: DuetEscalation | undefined, plain: boolean) {
+  const { Box, Text, Button } = kit
+  const build = view.kind === 'build'
+  const { author, reviewer } = view.roles
+  const open = view.issues.filter(i => i.status === 'open')
+  const dispute = (i: DuetIssue) => contested(i.parked, i.lastAction)
+  const cause = view.decision?.cause
+  let why = locale.policyStop
+  if (!open.length) why = locale.noChangesNamed(reviewer)
+  else if (cause === 'stall') why = open.some(dispute) ? locale.stalled : locale.agreeing(reviewer, author)
+  else if (cause === 'round-limit') {
+    why = locale.outOfRounds(Math.min(view.round, view.maxRounds), view.maxRounds)
+    if (!build && open.every(i => i.lastAction === 'fixed' && i.answerRound === view.round)) why += ' ' + locale.allFixed(author, reviewer)
+  }
+  const agreed = open.filter(i => !dispute(i))
+  const waiting = open.filter(i => i.parked || i.lastAction === 'needs-user')
+  const disputed = open.filter(i => dispute(i) && !waiting.includes(i))
+  const line = (i: DuetIssue) => <Text key={i.id} wrap="wrap">{[`${severityLabel(i.severity)} · ${i.plain || i.title.replace(/^Request: /, '')}`,
+    dispute(i) && i.authorPlain ? `${author}: ${i.authorPlain}` : ''].filter(Boolean).join(' · ')}</Text>
+  const sent = sentContinuation(escalation)
+  const button = (choice: DuetContinuation, shown: DuetEscalation) => {
+    const onPress = () => sendDecisions($, view, shown, { continuation: choice })
+    const hotkey = choice === 'more' ? '1' : '2'
+    const label = locale.continuation[choice]
+    return plain ? <Button key={choice} label={label} onPress={onPress} />
+      : <Button key={choice} label={label} onPress={onPress} variant="secondary" hotkey={hotkey} />
+  }
+  const more = !open.length ? locale.checkAgain(reviewer)
+    : build ? locale.fixAndReview(author) : locale.recheck(reviewer)
+  const contents = (
+    <Box flexDirection="column" gap={plain ? 0 : 'xs'}>
+      <Text wrap="wrap" {...(plain ? {} : { weight: 'semibold' as const })}>{locale.continueQuestion(build)}</Text>
+      <Text wrap="wrap">{why}</Text>
+      {agreed.length ? <Text wrap="wrap">{build ? locale.unfixed : unansweredByClaude(view) ? locale.openNow : locale.unchecked(author, reviewer)}</Text> : null}
+      {agreed.map(line)}
+      {disputed.length ? <Text wrap="wrap">{locale.disagrees(author)}</Text> : null}
+      {disputed.map(line)}
+      {waiting.length ? <Text wrap="wrap">{locale.parkedReason(author)}</Text> : null}
+      {waiting.map(line)}
+      {sent ? <Text wrap="wrap">{continuationReceipt(sent)}</Text>
+        : escalation ? <Box flexDirection="column">
+            {button('more', escalation)}
+            <Text wrap="wrap">{more + (view.roundMinutes ? ' ' + locale.roundTime(view.roundMinutes) : '')}</Text>
+          </Box> : null}
+      {!sent && escalation ? <Box flexDirection="column">
+        {button('as-is', escalation)}
+        <Text wrap="wrap">{build ? locale.endBuild : locale.endReview}</Text>
+      </Box> : null}
+      {!sent && escalation ? <Text wrap="wrap" color="subtle">{locale.replyInOwnWords}</Text> : null}
+    </Box>
+  )
+  return plain ? contents : card(kit, 'continuation', sent ? 'success' : 'warning', contents)
+}
+
 // The plain demo keeps its advertised hotkeys even without card styling.
 function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: number, escalation?: DuetEscalation, plain = false) {
+  if (isContinuation(view)) return continuationBlock($, kit, view, escalation, plain)
   const { Box, Button, Text } = kit
   const issues = (view.decision?.issues ?? []).flatMap((id) => view.issues.find((issue) => issue.id === id) ?? [])
   // Reserve the card edges, the gap and the button's brackets and hotkey.
@@ -2050,10 +2190,10 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     return plain ? reason : card(kit, 'decision-reason', 'warning', reason)
   }
   const engine = engineName(view)
-  const atLimit = isLimitDecision(view)
+  const atLimit = isLimitDecision(view) && !parkedFirst(view)
   const outside = outsideCard(view)
   const single = issues.length === 1
-  const direct = single && !atLimit
+  const direct = parkedFirst(view) || (single && !atLimit)
   const remaining = issues.filter((issue) => !escalation?.sent[issue.id])
   const picked = remaining.filter((issue) => pickedSide(escalation, issue)).length
   const left = unanswered(view, escalation).length - picked
@@ -2103,20 +2243,27 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
           return !side && detail ? <Text wrap="wrap">{detail}</Text> : null
         }
         const heading = `${issue.id} · ${severityLabel(issue.severity)}`
-        const delegate = view.kind === 'build' ? issue.authorNote : issue.codexReply
-        const claude = view.kind === 'build' ? issue.codexReply : issue.authorNote
+        const author = issue.authorPlain || issue.authorNote
+        const reviewer = issue.plain || issue.codexReply
+        const delegate = view.kind === 'build' ? author : reviewer
+        const claude = view.kind === 'build' ? reviewer : author
+        const why = view.id === DEMO ? '' : issue.parked || issue.lastAction === 'needs-user' ? locale.parkedReason(view.roles.author)
+          : view.decision?.cause === 'deadlock' || issue.disputes >= 2 ? locale.deadlock(engine)
+            : view.decision?.cause === 'stall' ? locale.stalled : atLimit ? '' : locale.policyStop
         const key = `esc-${issue.id}`
         if (plain) return (
           <Box key={key} flexDirection="column">
+            {why ? <Text wrap="wrap">{why}</Text> : null}
             <Text>{`${heading} · ${issue.title}`}</Text>
-            <Text>{`${engine}: ${delegate || '—'}`}</Text>
+            {delegate ? <Text>{`${engine}: ${delegate}`}</Text> : null}
             {fullChoice('codex')}
-            <Text>{`Claude: ${claude || '—'}`}</Text>
+            {claude ? <Text>{`Claude: ${claude}`}</Text> : null}
             {fullChoice('claude')}
             {choicesRow}
           </Box>
         )
         return card(kit, key, 'warning', [
+          why ? <Text wrap="wrap">{why}</Text> : null,
           <Box gap="sm" flexWrap="wrap" alignItems="center">
             {chip(kit, heading, severityColor(issue.severity))}
             {issue.disputes ? <Text size="caption" color="subtle">{locale.disputedTimes(issue.disputes)}</Text> : null}
@@ -2124,12 +2271,12 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
           <Text weight="semibold" wrap="wrap">{issue.title}</Text>,
           <Box flexDirection="column">
             <Text weight="semibold" color="suggestion">{engine}</Text>
-            <Text wrap="wrap">{delegate || '—'}</Text>
+            {delegate ? <Text wrap="wrap">{delegate}</Text> : null}
             {fullChoice('codex')}
           </Box>,
           <Box flexDirection="column">
             <Text weight="semibold" color="claude">Claude</Text>
-            <Text wrap="wrap">{claude || '—'}</Text>
+            {claude ? <Text wrap="wrap">{claude}</Text> : null}
             {fullChoice('claude')}
           </Box>,
           choicesRow,
@@ -2235,8 +2382,10 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
       : issue.quoteCheck?.mark.startsWith('partial:') ? locale.quotePartial : ''
     const answer = issue.lastAction ? ` (${actionLabel(issue.lastAction)})` : ''
     const said = [
+      issue.plain,
+      issue.authorPlain ? `${view.roles.author}: ${issue.authorPlain}` : '',
       issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
-      issue.lastAction || issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote || '—'}` : '',
+      issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote}` : '',
       view.id === DEMO && issue.id === 'C1' ? `Codex: ${locale.demo.rerun}` : '',
       issue.id === 'C3' ? ruling : '',
       [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
@@ -2294,7 +2443,8 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
   const report = `${root}/${view.id}/report.md`
   const hasReport = shown && root && (await $.fs.stat(report).catch(() => null))?.kind === 'file'
   const counts = view.rounds.map((r) => r.open)
-  const decision = view.decision && (view.id === DEMO ? view.decision.reason : locale.decision(view.decision.action, view.decision.reason))
+  const decision = ownerEnded(view) ? ownerEnding(view)
+    : view.decision && (view.id === DEMO ? view.decision.reason : locale.decision(view.decision.action, view.decision.reason))
   const history = shown && counts.length ? locale.openByRound(sparkline(counts), counts.join(' → ')) : ''
   const totals = shown ? tokenTotals(view) : ''
   const button = <Button key="details" label={locale.details(shown, view.rounds.length, elapsed)} plain dimColor onPress={toggle(key)} />
@@ -2330,7 +2480,8 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
           {view.rounds.map((round) => (
             <Box key={`round-${round.n}`}>
               <Text size="caption" color="subtle" wrap="wrap">
-                {locale.roundSummary(round.n, clock(round.seconds * 1000), round.verdict, view.kind === 'audit' ? null : round.open,
+                {locale.roundSummary(round.n, clock(round.seconds * 1000), ownerEnded(view) && round.n === view.round ? '' : round.verdict,
+                  view.kind === 'audit' ? null : round.open,
                   round.tokens === null ? '' : tokenCount(round.tokens, round.cached, true))}
               </Text>
             </Box>
@@ -2361,7 +2512,7 @@ function footerSummary(active: DuetView[], escalations: Record<string, DuetEscal
 }
 
 const escalationDetail = (v: DuetView, escalation?: DuetEscalation) =>
-  unanswered(v, escalation).join(', ') || v.decision?.reason || ''
+  isContinuation(v) ? locale.continueQuestion(v.kind === 'build') : unanswered(v, escalation).join(', ') || v.decision?.reason || ''
 
 // One line per task for the pane's list: what it is, where it stands, how long, on what model.
 function taskLine(v: DuetView, escalation?: DuetEscalation) {
@@ -2372,9 +2523,11 @@ function taskLine(v: DuetView, escalation?: DuetEscalation) {
   if (v.phase === 'escalated') {
     if (answered(v, escalation)) return `${v.label} · ${locale.sentStatus}`
     if (isRequestDecision(v)) return `🙋 ${v.label} · ${locale.requestDecision}`
+    if (isContinuation(v)) return `🙋 ${v.label} · ${locale.continueQuestion(v.kind === 'build')}`
     return locale.taskEscalated(v.label, unanswered(v, escalation).join(', '))
   }
   if (v.kind === 'audit' && v.phase === 'done') return locale.taskAuditDone(v.label, v.findings.length)
+  if (ownerEnded(v)) return `${v.label} · ${locale.endedByOwner}`
   return locale.taskOther(phaseWithVerification(v), v.label, v.phase === 'codex-failed' ? v.round + 1 : v.round, v.maxRounds)
 }
 
@@ -2789,7 +2942,7 @@ export const register: Register = (on, options) => {
     const below = await next(e)
     const view: DuetView | null = await read($, viewAtom)
     const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
-    const recentDone = view?.phase === 'done' && view.kind !== 'audit'
+    const recentDone = view && (view.phase === 'done' || ownerEnded(view)) && view.kind !== 'audit'
       && (await $.clock.now()) - Date.parse(view.updatedAt) < RECENT_MS
     if (e.props.hasSurvey || !view || (!activeInPane(view) && !recentDone) || !view.isMine || !prefs.band) return below
     const { Box, Button, Text } = $.ui.resolve(e)
@@ -2815,9 +2968,9 @@ export const register: Register = (on, options) => {
     } else if (view.phase === 'codex-failed') {
       line = locale.bandFailed(view.failure)
       color = 'error'
-    } else if (view.phase === 'done') {
+    } else if (view.phase === 'done' || ownerEnded(view)) {
       const status = paneStatus(view)
-      line = status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
+      line = ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
       color = status.tone
     }
     // the others go into a count; the pane lists them
@@ -2915,6 +3068,7 @@ export const register: Register = (on, options) => {
       <Box width={width} flexDirection="column" gap="md">
         {tasks}
         {headline}
+        {ownerEnded(view) ? <Text wrap="wrap">{ownerEnding(view)}</Text> : null}
         {warnings.length ? card(kit, 'needs-a-look', 'warning', [
           <Text size="heading" weight="semibold">{locale.needsALook}</Text>, ...warnings,
         ]) : null}
@@ -2956,6 +3110,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Text>{paneTitle(view)}</Text>
         {label}
+        {ownerEnded(view) ? <Text wrap="wrap">{ownerEnding(view)}</Text> : null}
         {view.phase === 'escalated' ? decisionBlock($, kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80, escalation, true) : null}
         {view.failure || view.isProcessGone ? <Text>{view.failure || locale.phaseGone}</Text> : null}
         {view.phase === 'codex-failed' || view.isProcessGone ? <Text wrap="wrap">{retryHint(view)}</Text> : null}

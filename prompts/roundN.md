@@ -31,6 +31,7 @@ Also:
 
 <output_contract>
 - For each open issue, set choice to the result of your recommendation. Use "" on closed issues.
+- For each open issue, write plain for an owner who will not read code. In one sentence in the session language, say what goes wrong for people if this stays. Use at most 160 characters and no file, function, test, field or command names. Keep evidence in body and reply. Use plain "" on closed issues.
 - In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
 - Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 - path: file relative to the repository root for code, or as listed in the subject for plan/file; "" when the issue is not about one file.

@@ -50,7 +50,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "status", "severity", "title", "body", "location", "recommendation", "choice", "confidence", "reply", "path", "line", "quote"],
+        "required": ["id", "status", "severity", "title", "body", "location", "recommendation", "choice", "plain", "confidence", "reply", "path", "line", "quote"],
         "properties": {
           "id": {
             "type": "string",
@@ -70,6 +70,7 @@
           "location": { "type": "string", "description": "path:start-end, plan step or document section; empty if not applicable." },
           "recommendation": { "type": "string", "description": "A concrete fix." },
           "choice": { "type": "string", "description": "For open issues, the outcome of your recommendation as a neutral action, at most 40 characters. Otherwise empty." },
+          "plain": { "type": "string", "description": "For open issues, one sentence in the session language about what goes wrong for people, at most 160 characters. No file, function, test, field or command names. Otherwise empty." },
           "confidence": { "type": "number", "description": "0..1, how sure you are that the issue is real." },
           "reply": { "type": "string", "description": "Your answer to the author's latest response on this issue; empty in round 1 and for new issues." },
           "path": { "type": "string", "description": "File relative to the repository root (code/build) or as listed in the subject (plan/file); empty when the issue is not about one file." },

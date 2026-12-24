@@ -133,6 +133,8 @@ const USAGE = `Usage: duet.mjs <command> [options]
           (inherit, the default: a review keeps the engine's own permissions; a Codex build asks for workspace-write unless your config sets a mode)
   reply   --responses <file>|- [--session <id>] [--max-rounds <n>]     (review sessions)
   review  --issues <file>|- [--session <id>] [--max-rounds <n>]        (build sessions)
+  reply|review --session <id> --max-rounds <n>   continue with the recorded answers or review
+  reply|review --session <id> --as-is            end on the owner's explicit word, leaving issues open
   finish  [--session <id>] [--unreviewed]   build: commit only approved content and remove the worktree
           --unreviewed: only on the owner's explicit word, commit without an approval check
           Ignored work stays in the session folder, except dependencies, caches, links and large output folders.
@@ -160,7 +162,7 @@ class BusySessionError extends UsageError {}
 
 // ---------------------------------------------------------------- CLI
 
-const BOOLEAN_FLAGS = new Set(['json', 'all', 'fresh', 'unreviewed', 'untrusted', 'allow-secrets']);
+const BOOLEAN_FLAGS = new Set(['json', 'all', 'fresh', 'unreviewed', 'untrusted', 'allow-secrets', 'as-is']);
 const cliError = (message) => Object.assign(new UsageError(message), { showUsage: true });
 
 function unsupportedOption(cmd, key, sessionId) {
@@ -430,6 +432,8 @@ function engineWarnings(st, newRound = false, report = false) {
     }
   }
   const snap = (st.pending ?? last)?.snapshot;
+  if (st.approval?.secretWarning) L.push(st.approval.secretWarning);
+  if (st.approval?.allowedSecrets) L.push('Owner snapshot with --allow-secrets: ' + quotedPaths(st.approval.allowedSecrets));
   if (snap?.secretWarning) L.push(snap.secretWarning);
   if (report) {
     for (const round of st.rounds) {
@@ -565,16 +569,23 @@ function loadState(id, { readOnly = false } = {}) {
   const reviewed = document ? st.rounds?.at(-1) : st.approval && st.rounds?.find((r) => r.n === st.approval.round);
   // An old runner could turn an explicit rejection into DONE. Reopen that active
   // review without rewriting history or revoking an owner's round-limit decision.
-  if (st.phase === 'done' && reviewed?.verdict === 'revise' && (document || ['code', 'build'].includes(st.kind))) {
+  if (st.phase === 'done' && st.decision?.cause !== 'as-is' && reviewed?.verdict === 'revise' && (document || ['code', 'build'].includes(st.kind))) {
     const ownerOverride = st.kind !== 'build' && (st.approval?.by === 'owner' || reviewed.request_ruling ||
       Object.values(st.issues).some((i) => i.history.some((h) => h.round === reviewed.n && h.by === 'duet'
-        && h.note?.startsWith('owner decision recorded at the round limit,'))));
+        && h.note?.startsWith('owner decision recorded '))));
     if (!ownerOverride) {
       delete st.approval;
       st.phase = st.kind === 'build' ? 'awaiting-review' : 'escalated';
       const reason = document ? REVISE_REASON : 'the reviewer requested changes';
       st.decision = st.kind === 'build' ? null : { action: 'escalate', reason, issues: [], enforced: true };
     }
+  }
+  if (st.phase === 'escalated') {
+    const d = st.decision;
+    // Older policies saved only the wording. It affects the explanation, never the choice of card.
+    const old = d?.cause === 'policy' && !d.question && /^(stall|deadlock):/.exec(d.reason)?.[1];
+    if (old) d.cause = old;
+    classifyStop(st, d);
   }
   return st;
 }
@@ -1145,6 +1156,7 @@ function removeSnapshotRefs(cwd, id) {
 function restoreSnapshotRefs(st) {
   if (!['code', 'build'].includes(st.kind)) return;
   const snapshots = st.rounds.map((r) => [r.n, r.snapshot?.tree]);
+  if (st.approval?.by === 'owner') snapshots.push([st.approval.round, st.approval.tree]);
   if (st.pending?.snapshot?.tree) snapshots.push([st.pending.round, st.pending.snapshot.tree]);
   if (!snapshots.length) return;
   const prefixes = refOwners().map((owner) => refPrefix(st.id, owner) + '/');
@@ -1198,6 +1210,7 @@ const closedSessionHint = (st) => st.kind === 'build'
 
 function missingSnapshot(st, tree) {
   if (st.phase === 'discarded') return `Snapshot ${tree} is no longer in the repository. ${closedSessionHint(st)}`;
+  if (st.kind === 'code' && st.endedRound) return `Snapshot ${tree} is no longer in the repository. ${roundPermissionError(st).message}`;
   const more = st.kind === 'code' && st.round >= st.maxRounds ? ` --max-rounds ${st.round + 1}` : '';
   return `Snapshot ${tree} is no longer in the repository. Review the current content again with ${st.kind === 'build' ? 'review' : 'reply'} --session ${st.id}${more}.`;
 }
@@ -1953,8 +1966,28 @@ function choiceText(value) {
   return [...text].length <= 60 ? text : '';
 }
 
-const answerChoice = (r) => ['disputed', 'needs-user'].includes(r.action) ? choiceText(r.choice) : '';
+const contestedAnswer = (action) => ['disputed', 'needs-user'].includes(action);
+const contested = (issue) => issue?.parked || contestedAnswer(issue?.author?.action);
+const answerChoice = (r) => contestedAnswer(r.action) ? choiceText(r.choice) : '';
+// Ask for 160 characters, but keep a longer explanation intact unless it runs away.
+function plainText(value) {
+  const text = typeof value === 'string' ? oneLine(value) : '';
+  const chars = [...text];
+  if (chars.length <= 300) return text;
+  const space = chars.lastIndexOf(' ', 299);
+  return chars.slice(0, space > 0 ? space : 299).join('') + '…';
+}
 const sameChoice = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
+
+function requireOwnerText(answers) {
+  const gaps = [];
+  for (const { id, choice, plain } of answers) {
+    const fields = [!choice && 'choice', !plain && 'plain'].filter(Boolean);
+    if (fields.length) gaps.push(`${id}: add ${fields.join(' and ')}`);
+  }
+  if (gaps.length) throw new UsageError(`${gaps.join('; ')}. The owner decides from them. `
+    + 'choice names the outcome of your side in at most 40 characters. plain says why it is better for people, in one sentence without code names.');
+}
 
 function normalizeRequestCheck(value, allowNoBrief = true) {
   if (!validRequestCheck(value, allowNoBrief)) return { status: 'unclear', notes: '(not reported)' };
@@ -2000,6 +2033,7 @@ function normalizeReply(raw) {
       body: String(it.body || '').trim(),
       location: String(it.location || '').trim(),
       recommendation: String(it.recommendation || '').trim(),
+      plain: it.status === 'open' ? plainText(it.plain) : '',
       choice: it.status === 'open' ? choiceText(it.choice) : '',
       confidence: Number.isFinite(it.confidence) ? it.confidence : null,
       reply: String(it.reply || '').trim(),
@@ -2053,10 +2087,11 @@ function refreshChoices(issue) {
   issue.choices = choices;
 }
 
-function recordAnswer(issue, { action, note, choice }, round, by) {
-  issue.author = { action, note, round };
+function recordAnswer(issue, { action, note, choice, plain }, round, by) {
+  issue.author = { action, note, round, ...(plain ? { plain } : {}) };
   issue.parked = action === 'needs-user';
-  recordPosition(issue, { round, by, action, note }, choice);
+  if (!contestedAnswer(action)) issue.disputes = 0;
+  recordPosition(issue, { ...issue.author, by }, choice);
 }
 
 function applyResponses(st, payload) {
@@ -2080,14 +2115,15 @@ function applyResponses(st, payload) {
     r.id = id;
     r.note = String(r.note).trim();
     if (Object.hasOwn(r, 'choice')) r.choice = answerChoice(r);
+    if (Object.hasOwn(r, 'plain')) r.plain = contestedAnswer(r.action) ? plainText(r.plain) : '';
   }
+  requireOwnerText(payload.responses.filter((r) => contestedAnswer(r.action)));
   // A scope ruling alone at the limit goes straight back to the stop policy.
   // It gives neither an answer on an issue nor permission for another turn.
   const scopeOnly = st.round >= st.maxRounds && payload.request_ruling && !payload.responses.length;
   if (!scopeOnly) {
-    const missing = Object.values(st.issues)
-      .filter((i) => i.status === 'open' && !i.parked && !seen.has(i.id))
-      .map((i) => i.id);
+    for (const r of st.decision?.answers?.responses ?? []) seen.add(r.id);
+    const missing = openIssues(st).filter(i => !seen.has(i.id)).map(i => i.id);
     if (missing.length) throw new UsageError(`answer every open issue; missing: ${missing.join(', ')}`);
   }
   if (Object.hasOwn(payload, 'request_ruling')) {
@@ -2113,6 +2149,7 @@ function mergeReply(st, reply, round) {
         id: it.id,
         severity: it.severity,
         title: it.title,
+        plain: it.plain,
         body: it.body,
         location: it.location,
         recommendation: it.recommendation,
@@ -2134,7 +2171,7 @@ function mergeReply(st, reply, round) {
       };
       // The first entry keeps the wording the issue was raised with: a later reply may restate it.
       recordPosition(st.issues[it.id], { round, by: reviewerOf(st), status: 'open', reply: it.reply, ...(owner ? { owner: true } : {}),
-        quoteCheck: it.quoteCheck, body: it.body, recommendation: it.recommendation }, it.choice);
+        quoteCheck: it.quoteCheck, body: it.body, recommendation: it.recommendation, plain: it.plain }, it.choice);
       added.push(it.id);
       continue;
     }
@@ -2178,6 +2215,7 @@ function mergeReply(st, reply, round) {
     }
     Object.assign(issue, {
       status,
+      plain: status === 'open' ? it.plain : '',
       severity: it.severity,
       location: it.location || issue.location,
       body: it.body || issue.body,
@@ -2188,12 +2226,12 @@ function mergeReply(st, reply, round) {
       quoteCheck: it.quoteCheck,
     });
     recordPosition(issue, { round, by: reviewerOf(st), status, reply: it.reply, ...(owner ? { owner: true } : {}),
-      quoteCheck: it.quoteCheck, ...restated }, status === 'open' ? it.choice : '');
+      quoteCheck: it.quoteCheck, plain: issue.plain, ...restated }, status === 'open' ? it.choice : '');
   }
   for (const issue of Object.values(st.issues)) {
     if (seen.has(issue.id) || issue.status !== 'open' || issue.openedRound >= round) continue;
     if (issue.author?.action === 'owner-decided') {
-      Object.assign(issue, { status: 'withdrawn', closedRound: round, parked: false });
+      Object.assign(issue, { status: 'withdrawn', closedRound: round, parked: false, plain: '' });
       closed.push(issue.id);
       recordPosition(issue, { round, by: 'duet', status: 'withdrawn', note: 'owner decision is final' });
     } else if (!issue.parked) {
@@ -2216,6 +2254,22 @@ function includeParkedAtLimit(st, decision) {
   }
 }
 
+// Keep the original question across replies in the same round. Older
+// escalations need the same classification before accepting either answer.
+function classifyStop(st, decision) {
+  if (decision?.action !== 'escalate' || decision.cause === 'request-check' || decision.question) return;
+  if (!decision.issues?.length || !decision.issues.every(id => contested(st.issues[id]))) {
+    decision.question = 'continue';
+  }
+}
+
+const pendingQuestion = (st) => st.phase === 'escalated' && st.decision?.question === 'continue';
+const nextLimit = (st) => st.round + 3;
+// Older reviews could ask the owner before Claude had answered.
+const unansweredIssues = (st) => st.kind === 'build' ? [] : openIssues(st).filter(i => i.author?.round !== st.round);
+const restartsCount = (st, more) => st.phase === 'escalated' && (!!more || st.decision?.cause !== 'request-check');
+const outstanding = (st) => Object.values(st.issues).filter(i => i.status === 'open').sort(byPriority);
+
 function buildView(st, reply) {
   const pick = (i) => ({
     id: i.id,
@@ -2232,7 +2286,7 @@ function buildView(st, reply) {
     open: openIssues(st).map(pick),
     parked: parkedIssues(st).map(pick),
     closedThisRound: Object.values(st.issues).filter((i) => i.closedRound === st.round).map((i) => ({ ...pick(i), status: i.status })),
-    history: st.rounds.map((r) => ({ round: r.n, open: r.open })),
+    history: st.rounds.filter((r) => r.n > (st.continuedAt ?? 0)).map((r) => ({ round: r.n, open: r.open })),
   };
 }
 
@@ -2251,7 +2305,7 @@ async function decide(st, reply, ownerOverride = false) {
   }
   d = {
     action: d.action,
-    cause: d.action === 'escalate' && d.cause === 'parked' ? 'parked' : 'policy',
+    cause: d.action === 'escalate' && ['parked', 'deadlock', 'stall'].includes(d.cause) ? d.cause : 'policy',
     reason: String(d.reason || '').trim() || '(no reason given)',
     issues: Array.isArray(d.issues) ? d.issues : [],
   };
@@ -2311,6 +2365,7 @@ async function decide(st, reply, ownerOverride = false) {
   }
   if (d.action === 'escalate' && !d.issues.length) d.issues = [...view.open, ...view.parked].map((i) => i.id);
   includeParkedAtLimit(st, d);
+  classifyStop(st, d);
   return d;
 }
 
@@ -2678,23 +2733,88 @@ async function settle(st, reply, ownerOverride = false) {
     for (const line of [...engineWarnings(st, true), ...changeLines(st, last, sessionDir(st.id), git)]) console.log(line);
     return runRound(st, round, payload);
   }
+  if (st.decision.question === 'continue' && openIssues(st).length) st.decision.action = 'continue';
   st.phase = PHASE_BY_ACTION[st.decision.action];
   recordApproval(st, ownerOverride);
-  saveState(st);
-  if (st.phase !== 'awaiting-author') fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
-  process.stdout.write(`${renderSummary(st, !ownerOverride)}\n`);
+  saveReview(st, !ownerOverride);
 }
 
-// At the round limit the owner's final word needs no reviewer: record it and decide again.
-async function recordOwnerDecisions(st, payload) {
-  if (st.kind === 'code') requireSnapshot(st, st.rounds.at(-1).snapshot.tree);
-  restoreSnapshotRefs(st);
+function saveReview(st, newRound = false) {
+  saveState(st);
+  if (st.phase !== 'awaiting-author' || st.decision.question) fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
+  process.stdout.write(`${renderSummary(st, newRound)}\n`);
+}
+
+function closeOwnerDecisions(st, payload) {
   for (const r of payload.responses) {
+    if (r.action !== 'owner-decided') continue;
     const issue = st.issues[r.id];
-    Object.assign(issue, { status: 'withdrawn', closedRound: st.round, parked: false });
-    recordPosition(issue, { round: st.round, by: 'duet', status: 'withdrawn', note: `owner decision recorded at the round limit, without another ${engineName(st)} round` });
+    Object.assign(issue, { status: 'withdrawn', closedRound: st.round, parked: false, plain: '' });
+    const when = st.round >= st.maxRounds ? 'at the round limit, ' : '';
+    recordPosition(issue, { round: st.round, by: 'duet', status: 'withdrawn', note: `owner decision recorded ${when}without another ${engineName(st)} round` });
   }
-  await settle(st, { verdict: st.rounds.at(-1).verdict }, true);
+}
+
+function combinedAnswers(saved, payload) {
+  if (!saved) return payload;
+  const answers = new Map([...saved.responses, ...payload.responses].map(r => [r.id, r]));
+  return { changes: [saved.changes, payload.changes].filter(Boolean).join('\n'), responses: [...answers.values()] };
+}
+
+function askAfterReply(st, answers) {
+  const parked = parkedIssues(st);
+  const askParked = parked.length > 0;
+  Object.assign(st.decision, {
+    action: 'escalate', question: askParked ? 'parked' : 'continue', answers,
+    issues: (askParked ? parked : outstanding(st)).map(i => i.id),
+  });
+  st.phase = 'escalated';
+  saveReview(st);
+}
+
+function checkAsIs(st, o) {
+  if (!o['as-is']) return;
+  const verb = st.kind === 'build' ? 'review --issues -' : 'reply --responses -';
+  if (st.phase !== 'escalated') {
+    throw new UsageError(`--as-is requires an escalated session (phase: ${st.phase}). Run status --session ${st.id} and follow its next step.`);
+  }
+  if (st.decision?.cause === 'request-check') {
+    const ruling = st.kind === 'build' ? 'request_check with owner: true' : 'request_ruling';
+    throw new UsageError(`--as-is cannot settle a request check. Relay the owner's decision in ${ruling} using ${verb}.`);
+  }
+  if (o.responses || o.issues || o['max-rounds']) throw new UsageError('Use --as-is alone, without new answers, issues or --max-rounds.');
+}
+
+function endAsIs(st, allowSecrets) {
+  const last = st.rounds.at(-1);
+  const open = outstanding(st);
+  const issues = open.map(i => i.id);
+  const build = st.kind === 'build';
+  const unrechecked = build ? [] : open.filter(i => i.author?.round === st.round && i.author.action === 'fixed').map(i => i.id);
+  const left = issues.filter(id => !unrechecked.includes(id));
+  for (const i of open) i.parked = false;
+  const reason = `Owner ended the ${build ? 'build' : 'review'} as is.`
+    + (unrechecked.length ? ` Fixed but not rechecked: ${unrechecked.join(', ')}.` : '')
+    + (left.length ? ` Still open: ${left.join(', ')}.` : '');
+  st.decision = { action: 'done', cause: 'as-is', reason, issues, unrechecked };
+  st.endedRound = st.round; // Survives a worktree edit that sends a build back to Claude.
+  if (st.kind === 'code') {
+    // Keep the reviewed snapshot intact. The owner's tree includes later fixes.
+    const previous = last.snapshot.tree;
+    const secrets = checkSecrets(st, git, snapshotExists(st, previous) ? [previous] : [], allowSecrets);
+    if (secrets.refusal) throw new UsageError(secrets.refusal);
+    st.approval = { tree: snapshotTree(st, 'owner'), round: st.round, at: now(), by: 'owner' };
+    if (secrets.warning) st.approval.secretWarning = secrets.warning;
+    if (secrets.sent) st.approval.allowedSecrets = secrets.sent;
+  } else if (build) recordApproval(st, true);
+  const checks = [codexRequestCheck(st).status, build && last.request_check?.status];
+  if (st.brief && checks.some(status => ['narrowed', 'unclear'].includes(status))) {
+    recordRequestRuling(st, { status: 'narrowed-accepted', notes: 'The owner accepted the result and its current scope as is.' });
+  }
+  restoreSnapshotRefs(st);
+  st.phase = 'done';
+  if (!build) return saveReview(st);
+  saveBuildReview(st);
 }
 
 // ---------------------------------------------------------------- build mode
@@ -2852,7 +2972,8 @@ function normalizeAuthorReply(raw) {
     const id = `C${Number(m[1])}`;
     if (responses.has(id)) throw new Error(`issue ${id} is answered more than once`);
     if (!['fixed', 'disputed', 'needs-user'].includes(r.action)) throw new Error(`bad action for ${id}: ${r.action}`);
-    responses.set(id, { id, action: r.action, note: String(r.note || '').trim(), choice: answerChoice(r) });
+    responses.set(id, { id, action: r.action, note: String(r.note || '').trim(), choice: answerChoice(r),
+      plain: contestedAnswer(r.action) ? plainText(r.plain) : '' });
   }
   return {
     summary: String(raw.summary || '').trim() || '(no summary)',
@@ -3175,13 +3296,16 @@ function needsForce(worktree) {
     || [...gitlinks(worktree).keys()].some(file => fs.existsSync(path.join(worktree, file, '.git')));
 }
 
+// A worktree-only review can be recorded after the delegate budget ran out.
+const roundCount = (st) => st.round > st.maxRounds ? `${st.round} (limit ${st.maxRounds})` : `${st.round}/${st.maxRounds}`;
+
 function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = false) {
   boundary = newBoundary();
   const last = st.rounds.at(-1);
   const requestDecision = st.decision?.cause === 'request-check';
   const { worktree, branch, base } = st.subject;
   const L = [
-    `## agent-duet ${st.id} · build · round ${st.round}/${st.maxRounds} (${duration(last.startedAt, last.finishedAt)})`,
+    `## agent-duet ${st.id} · build · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
     ...(requestDecision ? requestQuestionLines(st) : []),
     `Worktree: ${worktree} (branch ${branch})`,
     ...warnings,
@@ -3253,13 +3377,14 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
       '',
       "Next: read the verification receipt, review (read files in the worktree where needed, run the tests there), independently check the owner's request and accepted amendments in the spec, then run:",
       'Approval requires request_check; if narrowed, raise an issue for each gap instead of approving.',
+      'For each open issue give a choice and a plain sentence about the impact on people, without technical names. Both are required when contesting an answer.',
       "Include path, line (1-based; 0 if unknown), and a verbatim quote of 1–3 lines; use an empty quote for something missing. New or changed citations on open issues are checked against this round's snapshot. Closing replies may repeat the earlier citation or use an empty quote; closing or unchanged citations keep their earlier check.",
       '```bash',
       `node "${SELF}" review --session ${st.id} --issues - <<'DUET_JSON'`,
       '{"verdict": "approve|revise", "summary": "<one or two sentences>",',
       ` "request_check": {"status": "matches|narrowed|unclear", "notes": "<your independent check>"${labels ? ', "require": "", "accept": ""' : ''}}, "issues": [`,
       '  {"id": "C1", "status": "open|resolved|withdrawn", "severity": "critical|high|medium|low", "title": "…", "body": "…", '
-        + (labels ? '"choice": "", ' : '')
+        + '"choice": "", "plain": "", '
         + '"location": "path:line", "recommendation": "…", "confidence": 0.8, "reply": "", "owner": false, "path": "path", "line": 0, "quote": "…"}',
       ']}',
       'DUET_JSON',
@@ -3273,12 +3398,12 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
   }
   L.push(...advice);
   const d = st.decision;
-  if (last.verdict) L.push(`Your verdict: ${last.verdict} — ${last.summary}`);
+  if (last.verdict && d?.cause !== 'as-is') L.push(`Your verdict: ${last.verdict} — ${last.summary}`);
   if (d) L.push(decisionLine(st));
   L.push(...verificationLines(codexVerification(st), 'Tests', lastCodexRound(st)?.author?.tests));
   const open = openIssues(st);
   const parked = parkedIssues(st);
-  if (open.length) {
+  if (open.length && !pendingQuestion(st)) {
     L.push('', `### Open (${open.length})`);
     for (const i of open) {
       L.push(`- ${i.id} [${i.severity}] ${i.title}`);
@@ -3286,7 +3411,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
       if (quote) L.push(`  ${quote}`);
     }
   }
-  if (parked.length) {
+  if (parked.length && !pendingQuestion(st)) {
     L.push('', `### Parked for the owner (${parked.length})`);
     for (const i of parked) {
       L.push(`- ${i.id} [${i.severity}] ${i.title} — ${engineName(st)}: ${indent(i.author?.note || '')}`);
@@ -3296,7 +3421,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
   }
   if (d?.action === 'escalate' && !requestDecision) L.push(...ownerDecisionLines(st));
   if (d?.action === 'done') {
-    L.push('', `Base: ${base}`, `Approved tree: ${st.approval?.tree ?? 'none'}`);
+    L.push('', `Base: ${base}`, `Approved tree: ${st.approval?.tree ?? 'none'}${acceptedNote(st)}`);
     if (approvalCheck && !approvalCheck.matches) {
       L.push('The worktree already differs from the reviewed snapshot; finish will send these paths back for review.',
         ...pathStateLines(approvalCheck.paths));
@@ -3308,11 +3433,8 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
   return L.join('\n');
 }
 
-async function cmdReview(o) {
-  if (!o.issues) throw new UsageError('pass --issues <file>, or --issues - with a heredoc');
-  const { id } = resolveSession(o.session);
-  const raw = o.issues === '-' ? await readStdin() : fs.readFileSync(path.resolve(o.issues), 'utf8');
-  let review;
+async function readReview(file) {
+  const raw = file === '-' ? await readStdin() : fs.readFileSync(path.resolve(file), 'utf8');
   try {
     const parsed = JSON.parse(raw);
     const check = parsed?.request_check;
@@ -3331,22 +3453,45 @@ async function cmdReview(o) {
         throw new Error('approve with request_check narrowed is refused: raise an issue for each gap instead');
       }
     }
-    review = normalizeReply(parsed);
+    const review = normalizeReply(parsed);
     review.request_check = normalizeBuildReviewCheck(check);
+    return review;
   } catch (err) {
     throw new UsageError(`the review is not valid: ${err.message}`);
   }
+}
+
+function saveBuildReview(st, previousLimit = st.maxRounds) {
+  const approvalCheck = st.approval ? currentApprovalCheck(st) : null;
+  saveState(st);
+  fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
+  if (st.phase === 'escalated' && st.maxRounds > previousLimit) {
+    const pending = st.decision.cause === 'request-check' ? "the owner's request" : st.decision.issues.join(', ');
+    console.log(`Limit raised to ${st.maxRounds}, but no delegate turn started. The owner still needs to decide ${pending}.`);
+  }
+  process.stdout.write(`${renderBuildSummary(st, approvalCheck)}\n`);
+}
+
+async function cmdReview(o) {
+  const { id } = resolveSession(o.session);
+  const review = o.issues && !o['as-is'] ? await readReview(o.issues) : null;
   const release = acquireLock(id);
   try {
     const st = loadState(id);
     await stopOrphan(st);
     guardEngine(st, o);
+    checkAsIs(st, o);
     guardDiscarded(st);
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
     if (st.kind !== 'build') throw new UsageError(`review is for --kind build sessions; answer a ${engineName(st)} review with reply`);
     guardIdle(st);
     guardStateHome(st.subject.repo);
     if (!['awaiting-review', 'escalated', 'done'].includes(st.phase)) throw new UsageError(`nothing to review now (phase: ${st.phase})`);
+    const continuing = pendingQuestion(st) && !!o['max-rounds'];
+    const restart = restartsCount(st, o['max-rounds']);
+    const asked = pendingQuestion(st) && !continuing ? st.decision : null;
+    if (!review && !continuing && !o['as-is']) throw new UsageError('pass --issues <file>, or --issues - with a heredoc to review or settle the decision');
+    requireOwnerText((review?.issues ?? []).filter(i => i.status === 'open' && !i.owner && contested(st.issues[i.id])));
     checkBuildWorktree(st, { forTurn: true });
     const submitted = st.rounds.at(-1).snapshot.tree;
     if (!snapshotExists(st, submitted)) {
@@ -3356,18 +3501,30 @@ async function cmdReview(o) {
       recordWorktreeRound(st, current, 'snapshot-recovery', missingSnapshot(st, submitted), st.subject.base);
       return;
     }
+    if (o['as-is']) return endAsIs(st);
     switchCodex(st, o);
     const previousLimit = st.maxRounds;
     if (o['max-rounds']) st.maxRounds = toInt(o['max-rounds'], 'max-rounds');
+    if (continuing || (st.endedRound && o['max-rounds'])) {
+      if (st.maxRounds <= st.round) throw roundPermissionError(st);
+      st.continuedAt = st.round;
+      delete st.endedRound;
+      if (!review) {
+        const { verdict, summary, request_check } = st.rounds.at(-1);
+        st.decision = null;
+        await runBuildTurn(st, st.round + 1, { verdict, summary, request_check });
+        return;
+      }
+    }
     if (review.request_check.owner === true) recordRequestRuling(st, review.request_check);
     const quoteChecks = checkQuotes(st, review, st.rounds.at(-1)?.snapshot, st.round);
     mergeReply(st, review, st.round);
+    if (review.verdict === 'revise' && !outstanding(st).length) {
+      throw new UsageError('revise needs an open issue: approve the build or raise an issue describing the change');
+    }
     if (st.phase === 'escalated' && st.decision?.cause === 'round-limit' && st.round >= st.maxRounds) {
       const remaining = openIssues(st);
       if (remaining.length) throw roundPermissionError(st, remaining);
-    }
-    if (review.verdict === 'revise' && !Object.values(st.issues).some((i) => i.status === 'open')) {
-      throw new UsageError('revise needs an open issue: approve the build or raise an issue describing the change');
     }
     Object.assign(st.rounds.at(-1), {
       verdict: review.verdict,
@@ -3377,22 +3534,26 @@ async function cmdReview(o) {
       parked: parkedIssues(st).length,
       quoteChecks,
     });
+    if (restart && !asked && review.issues.some(i => i.owner && st.decision?.issues?.includes(i.id))) st.continuedAt = st.round;
     st.decision = await decide(st, review);
+    if (continuing && st.decision.question === 'continue') {
+      st.decision = { action: 'continue', cause: 'owner', reason: 'the owner chose to continue', issues: [] };
+    }
+    // Updating or withdrawing findings does not authorize another turn.
+    if (st.decision.action === 'continue' && (asked || st.endedRound)) {
+      const stop = asked ?? { action: 'escalate', cause: 'policy', question: 'continue',
+        reason: 'the owner ended this build; another turn needs their word' };
+      st.decision = { ...stop, issues: outstanding(st).map(i => i.id) };
+    }
     recordApproval(st);
     if (st.decision.action === 'continue') {
+      if (restart) st.continuedAt = st.round;
       await runBuildTurn(st, st.round + 1, review);
       return;
     }
     restoreSnapshotRefs(st);
     st.phase = PHASE_BY_ACTION[st.decision.action];
-    const approvalCheck = st.approval ? currentApprovalCheck(st) : null;
-    saveState(st);
-    fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
-    if (st.phase === 'escalated' && st.maxRounds > previousLimit) {
-      const pending = st.decision.cause === 'request-check' ? "the owner's request" : st.decision.issues.join(', ');
-      console.log(`Limit raised to ${st.maxRounds}, but no delegate turn started. The owner still needs to decide ${pending}.`);
-    }
-    process.stdout.write(`${renderBuildSummary(st, approvalCheck)}\n`);
+    saveBuildReview(st, previousLimit);
   } finally {
     release();
   }
@@ -3479,17 +3640,21 @@ async function cmdFinish(o) {
       return;
     }
     const finish = { unreviewed: Boolean(o.unreviewed), round: st.round, phase: st.phase, at: now() };
-    const unreviewedNote = `Owner finished without an approval (round ${st.round}, phase ${st.phase}); session ${st.id}.`;
+    const accepted = st.decision?.cause === 'as-is' && !o.unreviewed;
+    const madeBy = `Implemented by ${engineName(st)}, reviewed by Claude in ${st.round} round(s); session ${st.id}.`;
+    const ownerNote = o.unreviewed ? `Owner finished without an approval (round ${st.round}, phase ${st.phase}); session ${st.id}.`
+      : accepted ? `Owner accepted the result as is with these issues open: ${st.decision.issues.join(', ') || 'none'}.`
+        .replace(/(.{1,100})(?: |$)/g, '$1\n').trimEnd() : '';
     // A rejected commit leaves the session and the user's staging as they were.
     const index = path.resolve(worktree, git(['rev-parse', '--git-path', 'index'], { cwd: worktree }).stdout.trim());
     const indexBefore = fs.existsSync(index) ? { data: fs.readFileSync(index), stat: fs.statSync(index) } : null;
     let madeCommit = false;
     try {
       git(['add', '-A'], { cwd: worktree });
-      if (o.unreviewed || gitChanged(['--cached'], worktree)) {
+      if (ownerNote || gitChanged(['--cached'], worktree)) {
         checkBuildWorktree(st, { expectedHead: previousHead, removing: true });
-        git(['commit', '-q', ...(o.unreviewed ? ['--allow-empty'] : []), '-m', commitSubject(specTitle(st)), '-m', o.unreviewed ? unreviewedNote
-          : `Implemented by ${engineName(st)}, reviewed by Claude in ${st.round} round(s); session ${st.id}.`], { cwd: worktree });
+        const body = o.unreviewed ? ownerNote : [madeBy, ownerNote].filter(Boolean).join('\n\n');
+        git(['commit', '-q', ...(ownerNote ? ['--allow-empty'] : []), '-m', commitSubject(specTitle(st)), '-m', body], { cwd: worktree });
         madeCommit = true;
       }
     } catch (err) {
@@ -3515,9 +3680,10 @@ async function cmdFinish(o) {
       if (o.unreviewed) throw new UsageError('the commit left edits in the worktree. The files were kept; inspect them before finishing again');
       postApprovalRound(st, snapshotTree(st, `hooks-${process.pid}`), 'The worktree or commit hooks changed the approved content during finish.');
     };
-    if (o.unreviewed && !git(['log', '-1', '--format=%B', head], { cwd: repo }).stdout.includes(unreviewedNote)) {
+    if (ownerNote && !git(['log', '-1', '--format=%B', head], { cwd: repo }).stdout.includes(ownerNote)) {
       undoCommit();
-      throw new UsageError('the commit hook removed the unreviewed finish note; the worktree was kept');
+      const label = accepted ? 'owner acceptance' : 'unreviewed finish';
+      throw new UsageError(`the commit hook removed the ${label} note; the worktree was kept`);
     }
     if ((!o.unreviewed && committedTree !== st.approval.tree) || dirty()) return returnChanges();
     if (o.unreviewed) {
@@ -3558,6 +3724,7 @@ async function cmdFinish(o) {
     fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
     console.log([
       `agent-duet ${st.id}: ${branch} is at ${head.slice(0, 10)}; the worktree is removed.`,
+      ...(accepted ? [st.decision.reason] : []),
       ...approvalReportLines(st),
       `Look:  git -C ${shellQuote(repo)} log --stat ${base.slice(0, 10)}..${branch}`,
       `Merge: git -C ${shellQuote(repo)} merge --no-overwrite-ignore ${branch}`,
@@ -3818,14 +3985,16 @@ function renderIssue(issue, round, st) {
 
 function renderPositions(issue, st) {
   const build = st.kind === 'build';
-  const delegate = build ? issue.author?.note || '(no answer)' : issue.codexReply || issue.body;
-  const claude = build ? issue.codexReply || issue.recommendation || issue.body : issue.author?.note || '(no answer yet)';
+  const author = issue.author?.plain || issue.author?.note;
+  const reviewer = issue.plain || issue.codexReply || (build && issue.recommendation) || issue.body || issue.title;
+  const delegate = build ? author : reviewer;
+  const claude = build ? reviewer : author;
   const choices = issue.choices;
   return [
     `- **${issue.id}** [${issue.severity}] ${issue.title}${!build && issue.location ? ` — ${issue.location}` : ''}`,
-    `  ${engineName(st)}: ${indent(delegate)}`,
+    ...(delegate ? [`  ${engineName(st)}: ${indent(delegate)}`] : []),
     ...(choices?.codex ? [`    Choice: ${choices.codex.text}`] : []),
-    `  Claude: ${indent(claude)}`,
+    ...(claude ? [`  Claude: ${indent(claude)}`] : []),
     ...(choices?.claude ? [`    Choice: ${choices.claude.text}`] : []),
   ];
 }
@@ -3864,21 +4033,77 @@ function decisionLine(st) {
 
 function roundPermissionError(st, remaining = []) {
   const open = remaining.length ? ` Issues still open: ${remaining.map((i) => i.id).join(', ')}.` : '';
-  return new UsageError(`round limit reached (${st.round}/${st.maxRounds}).${open} Another round needs the owner's explicit permission. `
-    + `Only with that permission pass --max-rounds ${st.round + 1}. Final owner decisions are recorded without another round.`);
+  const why = st.endedRound ? `the owner ended this ${st.kind === 'build' ? 'build' : 'review'}.` : `round limit reached (${roundCount(st)}).`;
+  return new UsageError(`${why}${open} Another round needs the owner's explicit permission. `
+    + `Only with that permission pass --max-rounds ${st.round + 1}.`
+    + (st.endedRound ? '' : ' Final owner decisions are recorded without another round.'));
+}
+
+function continuationLines(st) {
+  const build = st.kind === 'build';
+  const engine = engineName(st);
+  const reviewer = build ? 'Claude' : engine;
+  const author = build ? engine : 'Claude';
+  const open = outstanding(st);
+  const limit = nextLimit(st);
+  const command = `node "${SELF}" ${build ? 'review' : 'reply'} --session ${st.id}`;
+  const lines = ['', `### Continue the ${build ? 'build' : 'review'} or end here?`];
+  if (!open.length) lines.push(`${reviewer} did not approve the result but gave no specific change to make.`);
+  else if (st.decision.cause === 'round-limit') {
+    lines.push(`The rounds ran out (${Math.min(st.round, st.maxRounds)} of ${st.maxRounds}).`);
+    if (!build && open.every(i => i.author?.action === 'fixed' && i.author.round === st.round)) {
+      lines.push(`No dispute. ${author} fixed everything ${reviewer} found.`);
+    }
+  } else if (st.decision.cause === 'stall') {
+    lines.push(open.some(contested) ? 'The number of open issues has not fallen for two rounds.'
+      : `No dispute. ${author} keeps agreeing and fixing, but ${reviewer} still finds problems.`);
+  } else lines.push('The stop policy calls for your decision.');
+  const waiting = unansweredIssues(st).map(i => i.id);
+  if (open.length) lines.push(build ? 'Still open if you finish:' : waiting.length || open.some(contested) ? 'Open now:'
+    : `${engine} has not rechecked the latest fixes. Still open:`);
+  for (const i of open) {
+    const text = i.plain || oneLine(i.title).replace(/^Request: /, '');
+    const side = i.parked || i.author?.action === 'needs-user' ? `${author} asks the owner to decide` : 'contested';
+    const dispute = contested(i) ? ` (${side}${i.author?.plain ? `, ${author}: ${i.author.plain}` : ''})` : '';
+    lines.push(`- ${i.id} [${i.severity}] ${text}${dispute}`);
+  }
+  return [...lines,
+    "Ask this one question in the owner's language. Use plain words without file or function names. Explain the consequences and recommend one answer.",
+    'Run only the command the owner explicitly chooses:',
+    '', `Three more rounds. ${!open.length ? reviewer + ' takes another look.' : build ? engine + ' fixes the issues and Claude reviews.' : engine + ' checks the fixes and looks for more issues.'}`,
+    ...(waiting.length ? [`Claude has not answered ${waiting.join(', ')} yet. Once the owner agrees, answer every open issue and pass the answers with this command.`] : []),
+    '```bash', `${command}${waiting.length ? ' --responses -' : ''} --max-rounds ${limit}`, '```',
+    '', 'End as is. The report keeps the open issues without another check or reviewer approval.',
+    '```bash', `${command} --as-is`, '```',
+  ];
 }
 
 function ownerDecisionLines(st) {
-  const lines = ['', "### Needs the owner's decision"];
-  const { issues: ids, cause, reason } = st.decision;
+  const { issues: ids, cause, question } = st.decision;
+  const lines = [];
+  // These stops replace the technical issue list. Keep citation warnings separate from the owner's question.
+  if (question) {
+    for (const issue of outstanding(st)) {
+      const quote = quoteCheckLine(issue);
+      if (quote) lines.push(`- ${issue.id}: ${quote}`);
+    }
+  }
+  if (pendingQuestion(st)) return [...lines, ...continuationLines(st)];
+  lines.push('', "### Needs the owner's decision");
   for (const id of ids) if (st.issues[id]) lines.push(...renderPositions(st.issues[id], st));
   const build = st.kind === 'build';
+  if (question === 'parked') {
+    return [...lines, 'Ask only about the parked issues. Each decision authorizes no round, even at the limit.',
+      `Record each with reply --session ${st.id} --responses - without --max-rounds. Fix and answer fixed, or record owner-decided to keep it.`,
+      'Answers already recorded still count. Ask whether to continue once the parked decisions are in, if anything remains open.',
+      `If the owner would rather end the whole review as it is, run reply --session ${st.id} --as-is.`];
+  }
   // review checks the policy before launching a turn. reply runs a turn first.
   if (build && cause !== 'round-limit') {
-    if (reason.startsWith('deadlock:')) {
+    if (cause === 'deadlock') {
       lines.push("This dispute needs the owner's decision: withdrawn or open, with owner: true.");
-    } else if (reason.startsWith('stall:')) {
-      lines.push('The review has stalled. Resolve issues or relay an owner decision to make a change (open with owner: true).');
+    } else if (cause === 'stall') {
+      lines.push("Ask the owner to decide the contested issues (withdrawn or open with owner: true).");
     } else if (cause === 'parked') {
       lines.push('Ask the owner to decide the parked issues (withdrawn or open with owner: true).');
     }
@@ -3907,11 +4132,11 @@ function ownerDecisionLines(st) {
       request_check: { status: more ? 'matches|narrowed|unclear' : 'matches|unclear', notes: '<your independent check>' },
       issues: decisions.map((id) => ({
         id, status: more ? 'open|withdrawn' : 'withdrawn', severity: st.issues[id].severity, owner: true, reply: '<owner decision>',
-      })).concat(ordinary.map(({ id, severity }) => ({ id, status: 'open|resolved|withdrawn', severity, owner: false, reply: '<your review>' }))),
+      })).concat(ordinary.map(({ id, severity }) => ({ id, status: 'open|resolved|withdrawn', severity, owner: false, reply: '<your review>', choice: '', plain: '' }))),
     } : {
       changes: more ? '<what changed>' : '<owner decisions>',
       responses: decisions.map((id) => ({ id, action: more ? 'fixed|owner-decided' : 'owner-decided', note: '<owner decision>' }))
-        .concat(ordinary.map(({ id }) => ({ id, action: 'fixed|disputed|needs-user', note: '<your answer>' }))),
+        .concat(ordinary.map(({ id }) => ({ id, action: 'fixed|disputed|needs-user', note: '<your answer>', choice: '', plain: '' }))),
     };
     return ['```bash', `node "${SELF}" ${verb} --session ${st.id}${option} ${input} - <<'DUET_JSON'`,
       JSON.stringify(payload, null, 2), 'DUET_JSON', '```'];
@@ -4011,18 +4236,18 @@ function renderSummary(st, newRound = false, check) {
   const parked = parkedIssues(st);
   const closedNow = Object.values(st.issues).filter((i) => i.closedRound === st.round).sort(byPriority);
   const L = [
-    `## agent-duet ${st.id} · ${st.kind} · round ${st.round}/${st.maxRounds} (${duration(last.startedAt, last.finishedAt)})`,
+    `## agent-duet ${st.id} · ${st.kind} · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
     ...(requestDecision ? requestQuestionLines(st) : []),
     `Subject: ${subjectLine(st)}`,
     ...(!check && last.snapshot?.stagedDifferences ? [`Note: this review covers the working files. The staged version differs for ${pathList(last.snapshot.stagedDifferences)}.`] : []),
     modelLine(st),
     ...engineWarnings(st, newRound),
-    `${engineName(st)} verdict: ${last.verdict} — ${last.summary}`,
+    ...(d.cause === 'as-is' ? [] : [`${engineName(st)} verdict: ${last.verdict} — ${last.summary}`]),
     ...(last.kind === 'clarification' ? [`The runner asked for specifics once after round ${last.n - 1} returned revise with no open issue.`] : []),
     ...(requestDecision ? [] : requestCheckLines(st)),
     decisionLine(st),
     ...verificationLines(codexVerification(st)),
-    ...changeLines(st, last, sessionDir(st.id), git, { done, check, staged }),
+    ...(d.cause === 'as-is' ? [] : changeLines(st, last, sessionDir(st.id), git, { done, check, staged })),
     ...stagedAdvice(st, staged, check?.matches),
   ];
   if (closedNow.length) {
@@ -4033,11 +4258,11 @@ function renderSummary(st, newRound = false, check) {
       if (quote) L.push(`  ${quote}`);
     }
   }
-  if (open.length) {
+  if (open.length && !pendingQuestion(st) && d.question !== 'parked') {
     L.push('', `### Open (${open.length})`);
     for (const i of open) L.push(...renderIssue(i, st.round, st));
   }
-  if (parked.length) {
+  if (parked.length && !pendingQuestion(st) && d.question !== 'parked') {
     L.push('', `### Parked for the owner (${parked.length})`);
     for (const i of parked) {
       L.push(`- ${i.id} [${i.severity}] ${i.title} — ${indent(i.author?.note || '')}`);
@@ -4047,17 +4272,20 @@ function renderSummary(st, newRound = false, check) {
   }
   if (d.askForSpecifics || st.pending) return L.join('\n');
   if (d.action === 'continue') {
-    const labels = last.request_check?.require !== undefined || open.some((i) => i.choices);
+    if (d.question === 'continue') L.push('', `Review stopped: ${d.reason}.`,
+      'Claude must answer every open issue first. This reply starts no round. Ask the owner only after recording these answers.',
+      'Pass --max-rounds only if the owner already authorized another round.');
     L.push(
       '',
       'Next: fix or dispute every open issue (see references/protocol.md), then run:',
       '```bash',
       `node "${SELF}" reply --session ${st.id} --responses - <<'DUET_JSON'`,
       '{"changes": "<what changed since the last round>", "responses": [',
-      `  {"id": "C1", "action": "fixed|disputed|needs-user|owner-decided", "note": "<evidence>"${labels ? ', "choice": ""' : ''}}`,
+      '  {"id": "C1", "action": "fixed|disputed|needs-user|owner-decided", "note": "<evidence>", "choice": "", "plain": ""}',
       ']}',
       'DUET_JSON',
       '```',
+      'For disputed and needs-user, include both choice and plain. Keep technical evidence in note.',
     );
     return L.join('\n');
   }
@@ -4082,7 +4310,7 @@ function renderReport(st) {
     '',
     `- Kind: ${st.kind}`,
     `- Subject: ${subjectLine(st)}`,
-    `- Rounds: ${st.round}/${st.maxRounds}`,
+    `- Rounds: ${roundCount(st)}`,
     `- Outcome: ${discarded ? discardOutcome(st) : decisionText(st)}`,
     ...(discarded && st.decision ? [`- Last decision: ${decisionText(st)}`] : []),
     ...(discarded && st.kind === 'build' ? [`- ${buildDeletion(st)}`] : []),
@@ -4119,6 +4347,8 @@ function renderReport(st) {
   ];
   for (const i of all) {
     L.push('', `### ${i.id} [${i.severity}] ${i.title}`);
+    if (i.plain) L.push(i.plain);
+    if (i.status === 'open' && i.author?.plain) L.push(`${st.kind === 'build' ? engineName(st) : 'Claude'}: ${i.author.plain}`);
     if (i.location) L.push(`Location: ${i.location}`);
     L.push(quoteCheckLine(i, { includeOk: true, includeUnchecked: true }));
     L.push('', i.body || '(no description)', '');
@@ -4144,22 +4374,26 @@ function renderReport(st) {
       if (r.snapshot?.tree) L.push(`Snapshot tree: ${r.snapshot.tree}`);
       if (r.diffBase) L.push(`This round: ${r.diffBase} → ${r.snapshot.tree}`);
       if (r.pathStates) L.push(...pathStateLines(r.pathStates));
-      if (r.verdict) L.push(`${st.kind === 'build' ? 'Claude' : engineName(st)}: ${r.verdict} — ${r.summary}`);
+      if (r.verdict && !(r.n === st.round && st.decision?.cause === 'as-is')) {
+        L.push(`${st.kind === 'build' ? 'Claude' : engineName(st)}: ${r.verdict} — ${r.summary}`);
+      }
     }
   }
   return `${L.join('\n')}\n`;
 }
 
+const acceptedNote = (st) => st.approval?.by === 'owner' && st.endedRound ? ' (accepted by the owner as is)' : '';
+
 function approvalReportLines(st) {
   if (!['code', 'build'].includes(st.kind)) return [];
-  const L = [`Base: ${st.subject.base}`, `Approved tree: ${st.approval?.tree ?? 'none'}`];
+  const L = [`Base: ${st.subject.base}`, `Approved tree: ${st.approval?.tree ?? 'none'}${acceptedNote(st)}`];
   if (st.subject.committedTree) {
     L.push(`Committed tree: ${st.subject.committedTree}`);
     if (st.approval) L.push(`Approved and committed trees are ${st.approval.tree === st.subject.committedTree ? 'equal' : 'not equal'}.`);
   }
   if (st.finish) {
     L.push(...(st.finish.ignored ?? []));
-    L.push(st.finish.unreviewed
+    if (st.decision?.cause !== 'as-is' || st.finish.unreviewed) L.push(st.finish.unreviewed
       ? `Owner finished without an approval (round ${st.finish.round}, phase ${st.finish.phase}).`
       : 'Owner finished unreviewed: no.');
     if (st.finish.unreviewed) {
@@ -4554,33 +4788,64 @@ const isOwnerDecisionsOnly = (payload) => Array.isArray(payload?.responses)
   && payload.responses.every((r) => r?.action === 'owner-decided');
 
 async function cmdReply(o) {
-  if (!o.responses) throw new UsageError('pass --responses <file>, or --responses - with a heredoc');
   const { id } = resolveSession(o.session);
-  const raw = o.responses === '-' ? await readStdin() : fs.readFileSync(path.resolve(o.responses), 'utf8');
   let payload;
-  try {
-    payload = JSON.parse(raw);
-  } catch (err) {
-    throw new UsageError(`responses are not valid JSON: ${err.message}`);
+  if (o.responses && !o['as-is']) {
+    const raw = o.responses === '-' ? await readStdin() : fs.readFileSync(path.resolve(o.responses), 'utf8');
+    try {
+      payload = JSON.parse(raw);
+    } catch (err) {
+      throw new UsageError(`responses are not valid JSON: ${err.message}`);
+    }
   }
   const release = acquireLock(id);
   try {
     const st = loadState(id);
     await stopOrphan(st);
     guardEngine(st, o);
+    checkAsIs(st, o);
     guardDiscarded(st);
     if (o['allow-secrets'] && st.kind !== 'code') throw new UsageError('--allow-secrets is only for code reviews.');
     if (st.kind === 'build') throw new UsageError('a build session is answered with: review --issues -');
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
     guardIdle(st);
     guardStateHome(st.cwd);
+    if (o['as-is']) return endAsIs(st, o['allow-secrets']);
+    const stop = ['awaiting-author', 'escalated'].includes(st.phase) && st.decision?.question;
+    if (!o.responses && !(pendingQuestion(st) && o['max-rounds'])) {
+      throw new UsageError('pass --responses <file>, or --responses - with a heredoc to answer the open issues');
+    }
+    if (stop === 'parked' && o['max-rounds']) {
+      throw new UsageError('Record the parked decisions with reply --responses - without --max-rounds. The owner chooses whether to continue afterwards.');
+    }
+    const waiting = o.responses ? [] : unansweredIssues(st).map(i => i.id);
+    if (waiting.length) {
+      throw new UsageError(`answer ${waiting.join(', ')} first, then pass --responses - together with --max-rounds. No round was started.`);
+    }
     switchCodex(st, o);
     if (o['max-rounds']) st.maxRounds = toInt(o['max-rounds'], 'max-rounds');
-    applyResponses(st, payload);
-    if (st.round >= st.maxRounds) {
-      if (!isOwnerDecisionsOnly(payload)) throw roundPermissionError(st);
-      await recordOwnerDecisions(st, payload);
+    if (o.responses) applyResponses(st, payload);
+    // At the limit a scope ruling can still be recorded after DONE. Never replace an as-is snapshot.
+    const final = !st.endedRound && isOwnerDecisionsOnly(payload) && (st.round >= st.maxRounds ||
+      (!o['max-rounds'] && (stop || st.phase === 'escalated') && payload.responses.length
+        && outstanding(st).every(i => i.author?.action === 'owner-decided')));
+    if (final || (stop && !o['max-rounds'])) {
+      closeOwnerDecisions(st, payload);
+      restoreSnapshotRefs(st);
+      if (final && (!stop || !st.decision.answers || !outstanding(st).length)) {
+        if (st.kind === 'code') requireSnapshot(st, st.rounds.at(-1).snapshot.tree);
+        await settle(st, { verdict: st.rounds.at(-1).verdict }, true);
+      } else {
+        askAfterReply(st, combinedAnswers(st.decision.answers, payload));
+      }
       return;
+    }
+    if (st.round >= st.maxRounds || (st.endedRound && !o['max-rounds'])) throw roundPermissionError(st);
+    if (stop || st.endedRound || restartsCount(st, o['max-rounds'])) st.continuedAt = st.round;
+    delete st.endedRound;
+    if (stop) {
+      payload = combinedAnswers(st.decision.answers, payload ?? { responses: [] });
+      delete st.decision.answers;
     }
     await runRound(st, st.round + 1, payload, o['allow-secrets']);
   } finally {
@@ -4621,6 +4886,7 @@ function cmdStatus(o) {
   if (st.phase === 'discarded' || (st.kind === 'build' && st.phase === 'finished')) {
     if (st.phase === 'finished') {
       console.log(`agent-duet ${st.id}: build finished (${st.subject.branch}${st.subject.commit ? ` at ${st.subject.commit}` : ''})`);
+      if (st.decision?.cause === 'as-is') console.log(st.decision.reason);
       for (const line of st.finish?.ignored ?? []) console.log(line);
     } else {
       console.log(`agent-duet ${st.id}: ${st.kind} ${discardOutcome(st)}.`);
@@ -4680,7 +4946,8 @@ function cmdVerify(o) {
     guardStateHome(snapshotRepo(st));
     const check = currentApprovalCheck(st);
     const L = [
-      `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}`,
+      `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}${acceptedNote(st)}`,
+      ...(st.decision?.cause === 'as-is' ? [st.decision.reason] : []),
       `${check.source}: ${check.tree}`,
       ...pathStateLines(check.paths),
     ];
@@ -4709,17 +4976,17 @@ function cmdVerify(o) {
       const approved = st.rounds.find(r => r.n === st.approval.round);
       L.push(...changeLines(st, approved, sessionDir(id), git, { done: true, check, staged: unapproved }));
     } else if (st.kind === 'code') {
-      const approved = st.rounds.find(r => r.n === st.approval?.round);
+      const approved = st.endedRound ? undefined : st.rounds.find(r => r.n === st.approval?.round);
       const differing = check.paths.filter(p => p.state !== 'covered');
       const duringReview = reviewPaths(approved, sessionDir(id), differing);
       if (duringReview || approved?.changeWarning) {
         L.push(...changeLines(st, approved, sessionDir(id), git, { done: true, check, staged: unapproved }));
       }
       const responses = openIssues(st).map(({ id }) =>
-        `  {"id": ${JSON.stringify(id)}, "action": "${ACTIONS.join('|')}", "note": "<evidence>"}`);
+        `  {"id": ${JSON.stringify(id)}, "action": "${ACTIONS.join('|')}", "note": "<evidence>", "choice": "", "plain": ""}`);
       const list = responses.length ? `[\n${responses.join(',\n')}\n]` : '[]';
-      const more = st.round >= st.maxRounds ? ` --max-rounds ${st.round + 1}` : '';
-      if (more) L.push(`The round limit has been reached, so another round requires${more}. Get the owner's explicit permission first.`);
+      const more = st.round >= st.maxRounds || st.endedRound ? ` --max-rounds ${st.round + 1}` : '';
+      if (more) L.push(`${st.endedRound ? 'The owner ended this review' : 'The round limit has been reached'}, so another round requires${more}. Get the owner's explicit permission first.`);
       L.push(`${duringReview ? 'Only for edits that should stay, send' : 'Send'} the changes back to ${engineName(st)}:`, '```bash',
         `node "${SELF}" reply --session ${st.id}${more} --responses - <<'DUET_JSON'`,
         `{"changes": "<what changed after the approval>", "responses": ${list}}`,
@@ -4768,7 +5035,8 @@ function cmdList(o) {
   }
   for (const s of rows) {
     const project = s.kind === 'build' ? `${s.subject.repo} (${s.subject.branch})` : s.cwd;
-    console.log(`${s.id}  ${s.kind.padEnd(4)}  round ${s.round}/${s.maxRounds}  ${phaseDescription(s).padEnd(15)}  ${project}${engineOf(s) === 'agy' ? '  agy' : ''}`);
+    const ended = s.decision?.cause === 'as-is' ? `  ${s.decision.reason}` : '';
+    console.log(`${s.id}  ${s.kind.padEnd(4)}  round ${s.round}/${s.maxRounds}  ${phaseDescription(s).padEnd(15)}  ${project}${engineOf(s) === 'agy' ? '  agy' : ''}${ended}`);
   }
 }
 
@@ -4776,8 +5044,8 @@ const ENGINE_OPTIONS = ['engine', 'model', 'effort', 'timeout-min'];
 const COMMANDS = {
   doctor: { run: cmdDoctor, options: ['json'] },
   start: { run: cmdStart, options: ['kind', 'subject', 'base', 'branch', 'focus', 'brief', 'language', 'max-rounds', 'sandbox', 'untrusted', 'allow-secrets', ...ENGINE_OPTIONS] },
-  reply: { run: cmdReply, options: ['responses', 'allow-secrets', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
-  review: { run: cmdReview, options: ['issues', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
+  reply: { run: cmdReply, options: ['responses', 'allow-secrets', 'as-is', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
+  review: { run: cmdReview, options: ['issues', 'as-is', 'session', 'max-rounds', ...ENGINE_OPTIONS] },
   retry: { run: cmdRetry, options: ['session', 'fresh', 'allow-secrets', ...ENGINE_OPTIONS] },
   stop: { run: cmdStop, options: ['session'] },
   status: { run: cmdStatus, options: ['session'] },

@@ -25,7 +25,7 @@ Another model catches what the first one missed. Getting that second opinion usu
 
 - **No copy-paste.** Claude hands your plan, diff or files to the delegate (Codex or agy) and gets structured issues back.
 - **Every issue is tracked.** Claude can fix it, dispute it with evidence or leave it for you to decide. The report includes issues that stay open.
-- **You decide only what they cannot.** A deadlock, a stalled loop, a decision that is yours to make, a narrowed request or the round limit comes to you with both positions side by side.
+- **You decide when to stop.** If the two agree but the reviewer keeps finding new issues, you get one question about continuing. You choose sides only for disputes. A gap in your request gets its own question.
 - **A second allowance.** In build mode the delegate explores, codes and tests, while Claude writes the specification and reviews. The heavy work runs on the other subscription.
 
 ## First run in a minute
@@ -141,7 +141,10 @@ Rules are checked from top to bottom; the first match wins:
 4. The number of open issues did not decrease for two consecutive rounds → **escalate** (stall).
 5. Otherwise → **continue**.
 
-In a plan, code or file review, you can authorize more rounds without deciding individual issues. With a higher `--max-rounds`, `reply` runs the reviewer before checking the policy again. In a build, `review` checks first. A higher limit alone helps only if the limit itself stopped the build. A deadlock needs your decision on the dispute. Claude sends `withdrawn` to keep the result or `open` to require changes, both with `owner: true`. A stall needs progress or a decision on what to change. Parked issues and a disagreement about the request still need your decision.
+If all the listed issues are disputed or parked, you decide which outcome to keep. Otherwise Claude answers the open issues first, even at the limit. Saving those answers takes no round. If Claude needs your decision on a specific issue, settle it first. You can then decide whether to continue the whole review. In a build, Claude has already reviewed the work, so you get the question immediately.
+
+- **3 more rounds** sends the saved answers (`reply`) or build review (`review`) with `--max-rounds` set to the current round plus three. If the session has not ended by then, you are asked again. In a build, raising the limit alone cannot resolve a deadlock, parked issue or disagreement about the request.
+- **End as is** tells Claude to use `--as-is` on your explicit instruction. The report lists open issues and fixes awaiting a check, and credits you with accepting the result and its scope. The reviewer gets no further turn. For code, `verify` checks the files you accepted, including the latest fixes. In a build, ordinary `finish` records your acceptance and the open issues in the commit.
 
 The thresholds are the `MAX_DISPUTES` and `STALL_ROUNDS` constants. If you change the rules, update the `policy …` tests in `tests/run.mjs` too.
 

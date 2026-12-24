@@ -812,7 +812,12 @@ export async function agyTests(test, parent) {
     assert.match(x.calls()[2].prompt, /Evidence/);
     const fresh = x.state().codex.threadId;
     assert.notEqual(fresh, original);
-    assert.equal(x.run(['reply', '--session', sid, '--responses', '-'], input).code, 0);
+    const saved = x.run(['reply', '--session', sid, '--responses', '-'], input);
+    assert.equal(saved.code, 0, saved.err);
+    assert.match(saved.out, /Continue the review or end here/);
+    assert.equal(x.calls().length, 3);
+    const continued = x.run(['reply', '--session', sid, '--max-rounds', '10']);
+    assert.equal(continued.code, 0, continued.err);
     assert.equal(x.calls()[3].args[x.calls()[3].args.indexOf('--conversation') + 1], fresh);
   });
 

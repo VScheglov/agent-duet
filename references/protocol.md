@@ -11,18 +11,18 @@ node "<base>/scripts/duet.mjs" reply --session <id> --responses - <<'DUET_JSON'
 {
   "changes": "Guarded empty input in parse(); kept the retry loop as is.",
   "responses": [
-    {"id": "C1", "action": "fixed", "choice": "", "note": "parse() returns [] for empty input: src/parse.js:41-47, test added in parse.test.js:88."},
-    {"id": "C2", "action": "disputed", "choice": "Keep the three-retry limit", "note": "The retry is bounded: MAX_RETRIES = 3 (src/net.js:12) and the caller times out after 5 s (src/api.js:88). An unbounded loop is not reachable."},
-    {"id": "C3", "action": "needs-user", "choice": "Delete accounts permanently", "note": "The delegate wants soft delete; the user explicitly asked for hard delete. This is a product decision."}
+    {"id": "C1", "action": "fixed", "choice": "", "plain": "", "note": "parse() returns [] for empty input: src/parse.js:41-47, test added in parse.test.js:88."},
+    {"id": "C2", "action": "disputed", "choice": "Keep the three-retry limit", "plain": "People already get a clear error after a short wait.", "note": "The retry is bounded: MAX_RETRIES = 3 (src/net.js:12) and the caller times out after 5 s (src/api.js:88). An unbounded loop is not reachable."},
+    {"id": "C3", "action": "needs-user", "choice": "Delete accounts permanently", "plain": "People who delete their accounts expect their data to be gone for good.", "note": "The delegate wants soft delete; the user explicitly asked for hard delete. This is a product decision."}
   ]
 }
 DUET_JSON
 ```
 
 - Answer every open issue exactly once, except for a request ruling alone at the round limit. Parked issues need no answer until the user decides.
-- `note` is mandatory and is what the delegate sees. Make it verifiable: paths with lines, commands with their key output, quotes of requirements.
-- For `disputed` and `needs-user`, fill the optional `choice` with the result of siding with Claude. Use a neutral action of at most 40 characters. Repeat the outcome if your position still holds. Leave `choice` empty for `fixed` and `owner-decided`. This clears your earlier outcome even if the delegate keeps the issue open.
-- Write notes and choices in the language of the issue text.
+- `note` is mandatory. It is the technical answer to the reviewer. Make it verifiable: paths with lines, commands with their key output, quotes of requirements.
+- For `disputed` and `needs-user`, both `choice` and `plain` are mandatory. Give the outcome of taking your side as a neutral action of at most 40 characters. In `plain`, explain in one sentence why this is better for people. Use at most 160 characters in the session language without file, function, test, field or command names. Repeat both if the position holds. Use `""` for both on `fixed` and `owner-decided`.
+- Write notes and choices in the language of the issue text. The reviewer supplies a separate `plain` sentence about the consequence of leaving each issue open.
 
 Issues whose titles start with `Request: ` identify something dropped, narrowed or contradicted from the owner's request, accepted amendments or claimed result. Answer them like any other issue: fix, dispute with evidence, or park for the owner. A dispute must quote the owner's words (and the accepted amendment with its source when relevant) to show why the requirement is still met; the author's narrower specification alone is not evidence. The delegate re-assesses `request_check` each round. Once the reviewer reports `narrowed`, an otherwise complete review escalates until a later check reports `matches` or an owner ruling covers the narrowing's round. A later `unclear`, `no-brief` or missing check leaves the gap open. An `unclear` with no outstanding narrowing still allows `DONE`.
 
@@ -66,7 +66,7 @@ For `MISSING`, ask the delegate to re-cite. Inspect the evidence before using an
 
 ## Fix, dispute or park
 
-**Fix** when the issue is correct and the fix stays within the task. When only part of an issue is right, fix that part and say in the note why the rest is not needed; the delegate keeps the issue open if that is not enough.
+**Fix** when the issue is correct and the fix stays within the task. If only part is right, fix that part and use `disputed` for the part you decline. Explain both in `note`. Never hide a disagreement the reviewer has already rejected in a `fixed` answer.
 
 **Dispute** only with evidence, when one of these holds:
 - the claim is factually wrong: show the code, a command and its output, or documentation;
@@ -88,18 +88,18 @@ Concede as soon as the delegate brings evidence that was not considered: fix and
 
 A `revise` verdict requires a later approval or an owner decision before `DONE`. In a plan or file review, when there are no open or parked issues and a round remains, the runner starts one more reviewer round in the same command. It asks the reviewer to approve or raise each required change as an issue with its path, line and quote. The summary records the request, and `retry` repeats it if that round is interrupted. Handle any issues raised through the normal review loop. A second empty `revise` escalates to the owner. If the first empty `revise` comes at the round limit, it escalates immediately.
 
-Use the user's language. Offer both outcomes from the summary in chat. If either is missing, describe both positions and invite a text answer. For each issue:
+**Continue or end here?** When the policy or limit stops a review and the listed issues are not all contested, answer every unparked issue first. The summary says `CONTINUE` and the session waits in `awaiting-author`. Run `reply --session <id> --responses -` without `--max-rounds`. This saves the answers without a reviewer turn. Get a decision on each parked issue first, including any parked in an earlier round. Record each with an ordinary reply (`owner-decided` to keep it, `fixed` after making the requested fix). Even at the limit these decisions grant no round. Earlier answers at this stop still count. If owner decisions alone settle every issue, the review ends.
 
-**C3 [high] Soft or hard delete** (`src/users/delete.ts:40`)
-- Delegate: …one or two sentences…
-- Claude: …one or two sentences…
-- Decide between “Keep accounts for recovery” and “Delete accounts permanently”.
+When the summary asks whether to continue, ask one question in the owner's language. Explain why the review stopped, list the effects of open issues and say which fixes await a check. Use plain words without file or function names. Recommend an answer. Offer both options and run only the one the owner chooses:
 
-Recommend an option when one is clearly better, and say why.
+- **3 more rounds**: `reply --session <id> --max-rounds <N>` sends the recorded answers. Use the printed total, the current round plus three, even if the old limit was higher. The owner is asked again after these rounds unless the review has ended. Include `--responses -` to update answers or if the owner gave permission before you replied, including on an older ledger.
+- **End as is**: `reply --session <id> --as-is` on explicit instruction ends the review with no further check. Report who accepted it, open issues and unchecked fixes. This covers any parked issues and current scope gap. Get fresh permission before starting another round. For code, `verify` now checks the owner's snapshot, including your fixes. The usual secret check applies. Get permission before using `--allow-secrets`. A separate request decision needs a request ruling instead.
 
-In plan, code and file reviews, the owner can explicitly authorize more rounds without deciding individual issues, including at a deadlock, stall, parked decision or request check. Send an ordinary `reply` with `--max-rounds` set to the agreed total. Answer every unparked issue as usual. The reviewer gets a turn before the policy runs again. Reserve `owner-decided` for actual rulings. In a [build](build.md), `review` checks the policy first. A higher limit alone only helps when the limit itself stopped the build.
+**Disputes.** A parked issue or an author's latest `disputed` or `needs-user` answer counts as contested. If every listed issue is contested, give both plain explanations in the user's language. Offer each outcome, explaining whether a choice means making a fix or leaving things as they are if a label is missing. For example, “Should people be able to recover deleted accounts, or should deletion be permanent?” Recommend an option and say why.
 
-At the limit the issue card includes all issues parked for the owner. If the owner chooses to settle the issues at the limit, collect their decision on **every listed issue** before sending a single `reply`. For each issue where the owner sides with Claude, use `owner-decided`. If the decisions settle every open issue in favor of the current version, record them without another round. If other issues still need your answer, get permission for another round and answer them as usual. If the owner sides with the delegate on any issue or requires the full request, ask explicitly for permission to run one more review unless the pane message already grants it. Make the changes and send `fixed` for the affected issues alongside any `owner-decided` answers. Use `--max-rounds <N+1>` for that review (for example, `--max-rounds 2` at round 1 of 1). Never raise the limit without the owner's permission.
+Outside the parked step above, the owner can explicitly authorize more rounds in plan, code and file reviews without deciding individual issues. Send an ordinary `reply` with `--max-rounds` set to the agreed total. Answer each unparked issue as usual. The reviewer gets a turn before the policy runs again. Reserve `owner-decided` for actual rulings. In a [build](build.md), a higher limit alone cannot settle a deadlock, parked issue or request check.
+
+At the limit the ordinary dispute card includes all issues parked for the owner. If the owner chooses to settle the issues at the limit, collect their decision on **every listed issue** before sending a single `reply`. For each issue where the owner sides with Claude, use `owner-decided`. If the decisions settle every open issue in favor of the current version, record them without another round. If other issues still need your answer, get permission for another round and answer them as usual. If the owner sides with the delegate on any issue or requires the full request, ask explicitly for permission to run one more review unless the pane message already grants it. Make the changes and send `fixed` for the affected issues alongside any `owner-decided` answers. Use `--max-rounds <N+1>` for that review (for example, `--max-rounds 2` at round 1 of 1). Never raise the limit without the owner's permission.
 
 For a request-check escalation, present the reviewer's notes even when there are no issue IDs. Offer the deciding check's `require` and `accept` outcomes, such as “Add JSON export” and “Ship with CSV only”. If either is missing, describe what the owner asked for and what the current result provides. If the owner accepts the narrower result or clarifies that the request is met, relay their decision in a structured field:
 
@@ -107,7 +107,7 @@ For a request-check escalation, present the reviewer's notes even when there are
 {"changes": "Owner settled the scope.", "request_ruling": "The owner accepts CSV only for this release.", "responses": []}
 ```
 
-`request_ruling` must be a non-empty string conveying the owner's actual decision. It is allowed before an escalation too, persists across later replies, and is shown in summaries, `status` and the report as `Owner decision (final)`. Every later delegate turn, even after `retry --fresh`, receives all rulings as accepted amendments in order with their rounds. The later one applies in a conflict. The latest covers checks through its round. If a later check reports `narrowed`, an otherwise complete review escalates again. Report each new gap as a `Request: ` issue and answer every open issue. At the round limit, a ruling with only `owner-decided` responses (or no responses) is recorded without another delegate turn. With `"responses": []` at the limit the runner leaves all issues untouched and applies the stop policy again. An approved review can finish with Low issues open. A blocker returns to the owner. With rounds left, include ordinary answers to all unparked open issues. If the owner requires the full scope instead, fix the subject and reply with the change.
+`request_ruling` must be a non-empty string conveying the owner's actual decision. It is allowed before an escalation too, persists across later replies, and is shown in summaries, `status` and the report as `Owner decision (final)`. Every later delegate turn, even after `retry --fresh`, receives all rulings as accepted amendments in order with their rounds. The later one applies in a conflict. The latest covers checks through its round. If a later check reports `narrowed`, an otherwise complete review escalates again. Report each new gap as a `Request: ` issue and answer every open issue. At the round limit, a ruling with only `owner-decided` responses (or no responses) is recorded without another delegate turn. With `"responses": []` at the limit the runner leaves all issues untouched. It keeps any answers already saved at the stop and the pending question. Otherwise it applies the stop policy again. An approved review can finish with Low issues open. A blocker returns to the owner. With rounds left, include ordinary answers to all unparked open issues. If the owner requires the full scope instead, fix the subject and reply with the change.
 
 ## Recovery
 

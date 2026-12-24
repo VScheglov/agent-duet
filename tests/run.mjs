@@ -429,7 +429,7 @@ await test('both engine schemas require the outcome strings, including empty one
     const receipt = schema.properties.checks.items;
     for (const group of [item, check, receipt]) assert.deepEqual(group.required, Object.keys(group.properties));
     assert.equal(receipt.properties.issue?.type, mode === 'review' ? 'string' : undefined);
-    for (const field of [item.properties.choice, check.properties.require, check.properties.accept]) assert.equal(field.type, 'string');
+    for (const field of [item.properties.choice, item.properties.plain, check.properties.require, check.properties.accept]) assert.equal(field.type, 'string');
   }
 });
 
@@ -625,7 +625,7 @@ await test('start refuses an empty diff and leaves no session behind', () => {
   assert.equal(fs.existsSync(home) ? fs.readdirSync(home).length : 0, 0);
 });
 
-await test('legacy review replies and responses keep the exact decision summary', () => {
+await test('legacy reviewer falls back to the body alongside the author\'s plain answer', () => {
   const old = issue('C1', 'open');
   delete old.choice;
   const reply = { verdict: 'revise', summary: 'Check the name.', issues: [old], request_check: { status: 'matches', notes: 'Checked.' } };
@@ -635,10 +635,10 @@ await test('legacy review replies and responses keep the exact decision summary'
   fs.writeFileSync(file, 'Names\n');
   const start = duet(['start', '--kind', 'file', '--subject', file], { env });
   assert.equal(start.code, 0, start.err);
-  assert.doesNotMatch(start.out, /"choice"/);
+  assert.match(start.out, /"choice": "", "plain": ""/);
   const sid = sessionId(start.out);
   const result = duet(['reply', '--session', sid, '--responses', '-'], {
-    env, input: responses('No change.', [{ id: 'C1', action: 'disputed', note: 'Already correct.' }]),
+    env, input: responses('No change.', [{ id: 'C1', action: 'disputed', note: 'Already correct.', choice: 'Keep names', plain: 'Spelling stays intact.' }]),
   });
   assert.equal(result.code, 0, result.err);
   assert.equal(result.out.replace(/\(\d+s\)/, '(0s)'), [
@@ -657,7 +657,7 @@ await test('legacy review replies and responses keep the exact decision summary'
     "### Needs the owner's decision",
     '- **C1** [high] Issue C1 — a.js:1',
     '  Codex: Body of C1',
-    '  Claude: Already correct.', '',
+    '  Claude: Spelling stays intact.', '    Choice: Keep names', '',
     `Report: ${path.join(home, sid, 'report.md')}`, '',
   ].join('\n'));
 });
@@ -681,12 +681,12 @@ await test('review choices follow each side across rounds, with a history and no
   const answer = (choices) => {
     const r = duet(['reply', '--session', sid, '--responses', '-'], {
       env, input: responses('Review the options.', choices.map(([id, choice, action = 'disputed']) =>
-        ({ id, action, note: 'Keep our approach.', choice }))),
+        ({ id, action, note: 'See the parser.', plain: 'Keep our approach.', choice }))),
     });
     assert.equal(r.code, 0, r.err);
     return r.out;
   };
-  answer([['C1', ' Lowercase\tall columns '], ['C2', 'keep\nCSV'], ['C3', 'x'.repeat(61)]]);
+  answer([['C1', ' Lowercase\tall columns '], ['C2', 'keep\nCSV'], ['C3', 'Use defaults']]);
   const result = answer([['C1', 'Lowercase all columns'], ['C2', 'keep CSV'], ['C3', 'y'.repeat(60)]]);
   const { C1, C2, C3 } = state(sid).issues;
   assert.deepEqual(C1.choices, { codex: { text: 'Keep name case', round: 3 }, claude: { text: 'Lowercase all columns', round: 2 } });
@@ -700,12 +700,12 @@ await test('review choices follow each side across rounds, with a history and no
   assert.match(positions, /Codex: Body of C1\n    Choice: Keep name case\n  Claude: Keep our approach\.\n    Choice: Lowercase all columns/);
   assert.doesNotMatch(positions, /keep csv|x{61}/i);
   assert.ok(positions.includes('y'.repeat(60)), 'a single valid choice still follows its position');
-  answer([['C1', 'Ignore me', 'fixed'], ['C2', 'Accept JSON'], ['C3', '']]);
+  answer([['C1', 'Ignore me', 'fixed'], ['C2', 'Accept JSON'], ['C3', '', 'fixed']]);
   const closed = state(sid).issues;
   assert.equal(closed.C1.choices, undefined);
   assert.ok(!closed.C1.history.some((h) => h.choice === 'Ignore me'));
   assert.deepEqual(closed.C2.choices, { claude: { text: 'Accept JSON', round: 3 } });
-  answer([['C2', ''], ['C3', '']]);
+  answer([['C2', '', 'fixed'], ['C3', '', 'fixed']]);
   assert.equal(state(sid).issues.C1.choices, undefined, 'reopening starts a new pair');
 });
 
@@ -811,7 +811,7 @@ await test('round 2: resume inherits the sandbox too, interdiff is sent, dispute
     env: { FIXTURE_DECISIONS: decisions },
     input: responses('changed a', [
       { id: 'C1', action: 'fixed', note: 'fixed in a.js:1' },
-      { id: 'c2', action: 'disputed', note: 'not reachable' },
+      { id: 'c2', action: 'disputed', note: 'not reachable', choice: 'Keep the check', plain: 'People cannot reach this screen.' },
     ]),
   });
   assert.equal(r.code, 0, r.err);
@@ -839,8 +839,8 @@ await test('round 3: parked issue stays out of the way, policy escalates', () =>
   const r = duet(['reply', '--session', id, '--responses', '-'], {
     env: { FIXTURE_DECISIONS: decisions },
     input: responses('none', [
-      { id: 'C2', action: 'disputed', note: 'still not reachable' },
-      { id: 'C3', action: 'needs-user', note: 'product decision' },
+      { id: 'C2', action: 'disputed', note: 'still not reachable', choice: 'Keep the check', plain: 'People cannot reach this screen.' },
+      { id: 'C3', action: 'needs-user', note: 'product decision', choice: 'Keep names', plain: 'Names will remain as entered.' },
     ]),
   });
   assert.equal(r.code, 0, r.err);
@@ -896,7 +896,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
   assertCheckDirectoryRule(calls()[0].prompt);
-  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '0e49464449756f00720be7019dd9abb3797d04d796c322bbb1025d274392cbb6',
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '2009baba151fe3aa97165b2097607fabe92eaca67561cbb54456480ce7852ac3',
     'a review without a language keeps the default prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
@@ -908,7 +908,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   assert.equal(r2.code, 0, r2.err);
   const second = calls()[1];
   assert.equal(second.args[1], 'resume');
-  assert.equal(promptHash(second.prompt.replaceAll(tmp, '<tmp>')), '0cda1ae805adb58dfdbd78a3b74c966ae3e801ce78a3aace93aeb7563dc1fba4',
+  assert.equal(promptHash(second.prompt.replaceAll(tmp, '<tmp>')), 'ad22922ab191a3e13aa68be52f11b9beb6ef044a3614daf5920db4b1164a2282',
     'a resumed file review keeps the default round-2 prompt');
   assert.equal(second.prompt.match(/<subject_file\b/g)?.length, 1);
   assert.doesNotMatch(second.prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
@@ -933,7 +933,7 @@ await test('an issue keeps the wording it was raised with when the reviewer rest
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
   const reply = (note) => duet(['reply', '--session', sid, '--responses', '-'], {
-    cwd: tmp, env, input: responses('no change', [{ id: 'C1', action: 'disputed', note }]),
+    cwd: tmp, env, input: responses('no change', [{ id: 'C1', action: 'disputed', note, choice: 'Keep the reader', plain: 'People still see all rows.' }]),
   });
   assert.deepEqual(state(sid).issues.C1.history[0].body, raised.body, 'the first entry carries the wording as raised');
 
@@ -986,7 +986,7 @@ await test('plan on stdin; the round limit overrides the policy', () => {
     cwd: tmp, input: '# Plan\n1. Do it\n', env: { FIXTURE_DECISIONS: JSON.stringify({ 1: 'continue' }) },
   });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Decision: ESCALATE — round limit 1 reached \(enforced by duet\.mjs\)/);
+  assert.match(r.out, /Decision: CONTINUE — round limit 1 reached \(enforced by duet\.mjs\)/);
   assert.equal(state(sessionId(r.out)).decision.cause, 'round-limit');
   assert.match(r.out, /plan\.md \(edit this file between rounds\)/);
   assert.match(calls()[0].prompt, /1\. Do it/);
@@ -1001,7 +1001,7 @@ await test('a throwing policy escalates instead of crashing', () => {
     cwd: tmp, env: { AGENT_DUET_POLICY: path.join(HERE, 'throwing-policy.mjs') },
   });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Decision: ESCALATE — policy error: boom/);
+  assert.match(r.out, /Decision: CONTINUE — policy error: boom/);
   assert.equal(state(sessionId(r.out)).decision.cause, 'policy');
 });
 
@@ -1316,7 +1316,7 @@ await test('C3: the reviewer cannot close an issue parked for the owner', () => 
   const start = duet(['start', '--kind', 'file', '--subject', 'parked.md'], { cwd: tmp, env });
   const sid = sessionId(start.out);
   const r = duet(['reply', '--session', sid, '--responses', '-'], {
-    cwd: tmp, env, input: responses('none', [{ id: 'C1', action: 'needs-user', note: 'owner call', choice: 'Keep CSV' }]),
+    cwd: tmp, env, input: responses('none', [{ id: 'C1', action: 'needs-user', note: 'owner call', choice: 'Keep CSV', plain: 'Existing reports will still work.' }]),
   });
   assert.equal(r.code, 0, r.err);
   const c1 = state(sid).issues.C1;
@@ -1365,8 +1365,8 @@ await test('C6: at the round limit owner decisions are recorded without another 
   const fix = duet(['reply', '--session', sid, '--responses', '-'], {
     cwd: tmp, input: responses('x', [{ id: 'C1', action: 'fixed', note: 'done' }]),
   });
-  assert.equal(fix.code, 2);
-  assert.match(fix.err, /round limit reached/);
+  assert.equal(fix.code, 0, fix.err);
+  assert.match(fix.out, /Continue the review or end here/);
   const r = duet(['reply', '--session', sid, '--responses', '-'], {
     cwd: tmp, input: responses('owner ruled', [{ id: 'C1', action: 'owner-decided', note: 'keep as is' }]),
   });
@@ -1390,7 +1390,7 @@ await test('C6: owner decisions at the limit end the review even when the histor
     assert.equal(r.code, 0, r.err);
   }
   assert.deepEqual(state(sid).rounds.map((r) => r.open), [1, 1, 1]);
-  assert.equal(state(sid).phase, 'escalated');
+  assert.equal(state(sid).phase, 'awaiting-author');
   const r = duet(['reply', '--session', sid, '--responses', '-'], {
     cwd: tmp, env, input: responses('owner ruled', [{ id: 'C1', action: 'owner-decided', note: 'keep as is' }]),
   });
@@ -1429,7 +1429,7 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
   assertCheckDirectoryRule(call.prompt);
   assert.match(call.prompt, /Stop any servers, watchers and daemons.*Never detach.*setsid.*nohup.*detached: true.*after submission/);
   assert.match(call.prompt, /The branch receives only files Git can see.*\.gitignore/);
-  assert.equal(promptHash(legacyPrompt), '5e983ec0be88b90be4fb30c06c26de4c07e3a63f6939ef1d9941f093ef00840d',
+  assert.equal(promptHash(legacyPrompt), 'b6d6b39cd22cf8c57fbc3ec4350cc6152cc471a84dfc4e43923f9b5084ef4fe6',
     'a build without a language keeps the default prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);
@@ -1566,9 +1566,9 @@ for (const kind of ['code', 'build']) {
     const retired = build ? 'Keep CSV only' : 'Lowercase every name';
     const current = build ? 'Add JSON' : 'Keep original names';
     const edit = build ? 'Added JSON export' : 'Changed the code to use title case';
-    const disputed = { id: 'C1', action: 'disputed', note: 'Keep the current behavior.', choice: retired };
+    const disputed = { id: 'C1', action: 'disputed', note: 'Keep the current behavior.', choice: retired, plain: 'Existing imports still work.' };
     const fixed = { id: 'C1', action: 'fixed', note: edit, choice: '' };
-    const open = issue('C1', 'open', 'high', { choice: current, reply: 'Still incomplete.' });
+    const open = issue('C1', 'open', 'high', { choice: current, reply: 'Still incomplete.', plain: 'Some imports still fail.' });
     const review = turn('revise', [open]);
     scriptCodex(build ? [author('Initial build'), author('Dispute', [disputed]),
       { ...author(edit, [fixed]), write: { 'file.txt': 'JSON export\n' } }] : [review, review, review]);
@@ -1590,12 +1590,13 @@ for (const kind of ['code', 'build']) {
     }
     const st = saved(sid);
     assert.deepEqual(st.issues.C1.choices, { [other]: { text: current, round: 3 } });
-    assert.ok(summary.includes(edit) && summary.includes(`Choice: ${current}`) && !summary.includes(retired), summary);
+    assert.match(summary, build ? /Continue the build/ : /reply starts no round/);
+    assert.doesNotMatch(summary, /Choice:/);
     // Recreate 0.17.2's stale cache without changing the saved positions.
     st.issues.C1.choices[side] = previous;
     fs.writeFileSync(path.join(dir, sid, 'state.json'), JSON.stringify(st));
     const status = ok(['status', '--session', sid]);
-    assert.ok(status.includes(`Choice: ${current}`) && !status.includes(retired), status);
+    assert.ok(!status.includes(retired) && !status.includes('Choice:'), status);
   });
 }
 
@@ -1607,14 +1608,14 @@ await test('build: an owner ruling ends a deadlock and reaches Codex as final', 
   const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: "Owner ruling test\n\n## Owner's request\n> Follow the owner's ruling.\n", env });
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
-  const keepOpen = (reply, owner = false, choice = '') => reviewJSON('revise', [reviewIssue('C1', 'open', { reply, owner, choice })]);
+  const keepOpen = (reply, owner = false, choice = '') => reviewJSON('revise', [reviewIssue('C1', 'open', { reply, owner, choice, plain: 'People cannot export JSON.' })]);
   for (const n of [1, 2]) {
     const r = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen(`no ${n}`, false, 'Add JSON'), env });
     assert.equal(r.code, 0, r.err);
   }
   const third = duet(['review', '--session', sid, '--issues', '-'], { input: keepOpen('still no', false, 'Add the\nJSON export'), env });
   assert.match(third.out, /Decision: ESCALATE — deadlock/);
-  assert.match(third.out, /Codex: the spec allows it\n    Choice: Keep CSV only\n  Claude: still no\n    Choice: Add the JSON export/);
+  assert.match(third.out, /Codex: the spec allows it\n    Choice: Keep CSV only\n  Claude: People cannot export JSON.\n    Choice: Add the JSON export/);
   const disputed = state(sid).issues.C1;
   assert.deepEqual(disputed.choices, { codex: { text: 'Keep CSV only', round: 3 }, claude: { text: 'Add the JSON export', round: 3 } });
   assert.deepEqual(disputed.history.filter((h) => h.choice).map((h) => [h.by, h.round, h.choice]), [
@@ -1679,23 +1680,429 @@ function approveBuild(sid, issues = []) {
   return r;
 }
 
+function stalledFile() {
+  const first = [issue('C1', 'open'), issue('C2', 'open')];
+  const next = [issue('C1', 'open', 'high', { plain: '  People lose\ntheir names. ' }),
+    issue('C3', 'open', 'medium', { title: 'Request: Missing dates' })];
+  scriptCodex([turn('revise', first), turn('revise', first), turn('revise', [...next, issue('C2', 'resolved')]),
+    ...Array(3).fill(turn('revise', next))]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const send = (...flags) => duet(['reply', '--session', sid, ...flags], { env: realPolicy });
+  const answer = (issues, note) => {
+    const input = responses('Revised the document.', issues.map(({ id }) => ({ id, action: 'fixed', note })));
+    const result = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+    assert.equal(result.code, 0, result.err);
+    return result.out;
+  };
+  answer(first, 'First pass.');
+  const stop = answer(first, 'Second pass.');
+  assert.deepEqual(state(sid).rounds.map(r => r.open), [2, 2, 2]);
+  assert.equal(state(sid).phase, 'awaiting-author');
+  assert.equal(state(sid).issues.C3.author, null);
+  assert.match(stop, /stall:.*\n[\s\S]*answer every open issue first.*reply starts no round/i);
+  assert.doesNotMatch(stop, /no answer yet|--as-is/);
+  return { sid, send, fix: () => answer(next, 'Restored names and dates.') };
+}
+
+await test('continuation: answer before asking, resume once and count only later rounds for stalls', () => {
+  const { sid, send, fix } = stalledFile();
+  assert.match(send('--as-is').err, /escalated.*status/);
+  const question = fix();
+  assert.equal(state(sid).phase, 'escalated');
+  assert.equal(calls().length, 3);
+  assert.match(question, /Continue the review.*\nNo dispute/);
+  assert.match(question, /\[high\] People lose their names\.\n- C3 \[medium\] Missing dates/);
+  assert.doesNotMatch(question, /no answer yet|Restored names|Choice:/);
+  for (const option of ['--max-rounds 6', '--as-is']) assert.ok(question.includes(`reply --session ${sid} ${option}`));
+  assert.match(duet(['report', '--session', sid]).out, /### C1 .*\nPeople lose their names\./);
+  const go = send('--max-rounds', '6');
+  assert.equal(go.code, 0, go.err);
+  assert.equal(calls().length, 4);
+  assert.match(calls()[3].prompt, /Revised the document\.[\s\S]*C1 .*Restored names and dates\.[\s\S]*C3 /s);
+  assert.doesNotMatch(go.out, /stall:/);
+  assert.doesNotMatch(fix(), /stall:/);
+  assert.match(fix(), /stall:/);
+  assert.equal(state(sid).round, 6);
+  fix();
+  assert.equal(send('--as-is').code, 0);
+  for (const cmd of ['status', 'report']) {
+    const { out } = duet([cmd, '--session', sid]);
+    assert.match(out, /Owner ended the review as is\. Fixed but not rechecked: C1, C3\./);
+    assert.doesNotMatch(out, /Still open/);
+  }
+  assert.equal(state(sid).requestRuling, undefined, 'without a brief there is no request to settle');
+  assert.equal(calls().length, 6);
+});
+
+for (const more of [false, true]) {
+  await test(`continuation: 0.20 file ledger accepts ${more ? 'the recorded review' : 'new answers and an as-is decision'}`, () => {
+    const { sid, send, fix } = stalledFile();
+    const old = state(sid);
+    old.phase = 'escalated';
+    old.decision = { action: 'escalate', cause: 'policy', reason: 'stall: open issue count has not fallen for 2 consecutive rounds', issues: ['C1', 'C3'] };
+    for (const i of Object.values(old.issues)) {
+      delete i.plain;
+      for (const h of i.history) delete h.plain;
+    }
+    fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(old));
+    assert.match(duet(['status', '--session', sid]).out, /Continue the review/);
+    if (more) {
+      const early = send('--max-rounds', '6');
+      assert.equal(early.code, 2);
+      assert.match(early.err, /answer C1, C3 first.*--responses - together with --max-rounds.*No round was started/);
+      assert.equal(calls().length, 3);
+      assert.match(duet(['status', '--session', sid]).out, /No dispute[\s\S]*Open now:[\s\S]*has not answered C1, C3[\s\S]*--responses - --max-rounds 6/);
+    }
+    assert.match(fix(), /Continue the review/);
+    const result = more ? send('--max-rounds', '6') : send('--as-is');
+    assert.equal(result.code, 0, result.err);
+    assert.equal(calls().length, more ? 4 : 3);
+    if (more) assert.match(calls()[3].prompt, /C3 .*Missing dates/);
+    else assert.equal(state(sid).phase, 'done');
+  });
+}
+
+await test('continuation: a parked decision at the limit costs no turn and keeps other answers', () => {
+  const open = [issue('C1', 'open'), issue('C2', 'open'), issue('C3', 'open')];
+  scriptCodex([turn('revise', open), turn('approve', open.map(i => ({ ...i, status: 'resolved' })))]);
+  const sid = sessionId(duet(['start', '--kind', 'plan', '--subject', 'a.js', '--max-rounds', '1'], { env: realPolicy }).out);
+  const send = (items) => duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input: responses('Updated.', items) });
+  const park = id => ({ id, action: 'needs-user', choice: 'Keep names', plain: '  Names stay\treadable. ', note: 'See src/parser.js' });
+  const first = send([{ id: 'C1', action: 'fixed', note: 'Fixed the export.' }, park('C2'), park('C3')]);
+  assert.equal(first.code, 0, first.err);
+  assert.match(first.out, /Claude: Names stay readable\./);
+  assert.deepEqual(state(sid).decision.issues, ['C2', 'C3']);
+  assert.doesNotMatch(first.out, /src\/parser|--max-rounds \d/);
+  assert.match(first.out, new RegExp(`end the whole review as it is, run reply --session ${sid} --as-is`));
+  assert.equal(send([{ id: 'C2', action: 'owner-decided', note: 'Keep this.' }]).code, 0);
+  assert.deepEqual(state(sid).decision.issues, ['C3']);
+  const question = send([{ id: 'C3', action: 'fixed', note: 'Added dates.' }]);
+  assert.match(question.out, /Continue the review/);
+  assert.deepEqual(state(sid).decision.issues, ['C1', 'C3']);
+  assert.equal(calls().length, 1);
+  assert.equal(duet(['reply', '--session', sid, '--max-rounds', '4'], { env: realPolicy }).code, 0);
+  assert.equal(calls().length, 2);
+  assert.match(calls()[1].prompt, /Fixed the export\.[\s\S]*Keep this\.[\s\S]*Added dates\./);
+});
+
+await test('continuation: owner accepts the fixed code tree after the secret check and covers a narrowing', () => {
+  const cwd = approvalRepo();
+  const file = path.join(cwd, 'reviewed.txt');
+  fs.writeFileSync(file, 'first draft\n');
+  const check = { status: 'narrowed', notes: 'JSON is missing.' };
+  scriptCodex([turn('revise', [issue('C1', 'open')], check)]);
+  const sid = sessionId(duet(['start', '--kind', 'code', '--brief', '-', '--max-rounds', '1'], { cwd, env: realPolicy, input: ownerBrief }).out);
+  const command = (cmd, ...args) => duet([cmd, '--session', sid, ...args], { cwd, env: realPolicy });
+  fs.writeFileSync(file, 'fixed\n');
+  const input = responses('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }]);
+  assert.equal(duet(['reply', '--session', sid, '--responses', '-'], { cwd, env: realPolicy, input }).code, 0);
+  const before = state(sid);
+  fs.writeFileSync(path.join(cwd, '.env'), 'sample\n');
+  assert.match(command('reply', '--as-is').err, /Possible secrets.*[\s\S]*--allow-secrets/);
+  assert.deepEqual(state(sid), before);
+  const end = command('reply', '--as-is', '--allow-secrets');
+  assert.equal(end.code, 0, end.err);
+  const st = state(sid);
+  assert.equal(st.approval.by, 'owner');
+  assert.notEqual(st.approval.tree, st.rounds[0].snapshot.tree);
+  assert.equal(st.requestRuling.round, 1);
+  assert.equal(st.issues.C1.status, 'open');
+  assert.match(duet(['list'], { cwd }).out, /done.*Owner ended.*C1/);
+  assert.match(command('status').out, /Decision: DONE.*Owner ended.*not rechecked: C1/);
+  assert.equal(command('verify').code, 0);
+  fs.appendFileSync(file, 'later\n');
+  assert.equal(command('verify').code, 1);
+  const late = responses('Changed.', [{ id: 'C1', action: 'owner-decided', note: 'Leave it.' }]);
+  const refused = duet(['reply', '--session', sid, '--responses', '-'], { cwd, env: realPolicy, input: late });
+  assert.equal(refused.code, 2);
+  assert.deepEqual(state(sid), st, 'a late decision cannot replace the accepted tree with the earlier snapshot');
+  assert.equal(calls().length, 1);
+});
+
+await test('continuation: an earlier parked issue waits for the owner and a scope ruling preserves the answers', () => {
+  const open = [issue('C1', 'open', 'medium'), issue('C2', 'open')];
+  scriptCodex([turn('revise', open, matchingRequest), turn('revise', open, matchingRequest)]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js', '--max-rounds', '2', '--brief', '-'], { env: realPolicy, input: ownerBrief });
+  const sid = sessionId(start.out);
+  const send = (items, request_ruling) => duet(['reply', '--session', sid, '--responses', '-'],
+    { env: realPolicy, input: JSON.stringify({ changes: 'Updated.', responses: items, request_ruling }) });
+  const fixed = { id: 'C2', action: 'fixed', note: 'Fixed.' };
+  assert.equal(send([{ id: 'C1', action: 'needs-user', note: 'Two currencies.', choice: 'Show euros', plain: 'People are used to euros.' }, fixed]).code, 0);
+  const parked = send([fixed]);
+  assert.equal(parked.code, 0, parked.err);
+  assert.deepEqual([state(sid).decision.question, state(sid).decision.issues], ['parked', ['C1']]);
+  const ruled = send([], 'CSV only.');
+  assert.equal(ruled.code, 0, ruled.err);
+  const { decision, requestRuling } = state(sid);
+  assert.deepEqual([decision.question, decision.issues, decision.answers.responses], ['parked', ['C1'], [fixed]]);
+  assert.equal(requestRuling.notes, 'CSV only.');
+  assert.match(send([{ id: 'C1', action: 'owner-decided', note: 'Euros.' }]).out, /Continue the review/);
+  assert.deepEqual(state(sid).decision.issues, ['C2']);
+  assert.equal(calls().length, 2);
+});
+
+await test('continuation: the owner can end the review while a parked issue waits', () => {
+  scriptCodex([turn('revise', [issue('C1', 'open'), issue('C2', 'open')], matchingRequest)]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js', '--max-rounds', '1', '--brief', '-'], { env: realPolicy, input: ownerBrief });
+  const sid = sessionId(start.out);
+  const send = (input) => duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+  send(responses('Updated.', [{ id: 'C1', action: 'fixed', note: 'Fixed.' },
+    { id: 'C2', action: 'needs-user', note: 'Two formats.', choice: 'Keep both', plain: 'People know both.' }]));
+  assert.equal(send(JSON.stringify({ changes: '', request_ruling: 'CSV only.', responses: [] })).code, 0);
+  const { decision } = state(sid);
+  assert.deepEqual([decision.question, decision.issues, decision.answers.responses.map(r => r.id)], ['parked', ['C2'], ['C1', 'C2']]);
+  const end = duet(['reply', '--session', sid, '--as-is'], { env: realPolicy });
+  assert.equal(end.code, 0, end.err);
+  assert.match(end.out, /Fixed but not rechecked: C1\. Still open: C2\./);
+  assert.equal(state(sid).issues.C2.parked, false);
+  assert.equal(calls().length, 1);
+});
+
+await test('continuation: an owner ruling after DONE does not wave through an edited plan', () => {
+  scriptCodex([turn('approve', [issue('C1', 'open', 'low')]), turn('revise', [issue('C2', 'open')])]);
+  const plan = path.join(tmp, 'edited-plan.md');
+  fs.writeFileSync(plan, 'Add a column.\n');
+  const sid = sessionId(duet(['start', '--kind', 'plan', '--subject', plan], { env: realPolicy }).out);
+  assert.equal(state(sid).phase, 'done');
+  fs.writeFileSync(plan, 'Drop the table.\n');
+  const input = responses('Changed the plan.', [{ id: 'C1', action: 'owner-decided', note: 'Leave it.' }]);
+  const next = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+  assert.equal(next.code, 0, next.err);
+  assert.equal(calls().length, 2);
+  assert.equal(state(sid).phase, 'awaiting-author');
+});
+
+await test('continuation: updating a build review and hook drift after acceptance both need permission for a turn', () => {
+  const step = author('Changed.', ['C1', 'C2'].map(id => ({ id, action: 'fixed', note: 'Edited.' })));
+  const { dir, sid } = approvalBuild({ steps: [step, step, author('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Restored.' }])] });
+  const review = (...issues) => duet(['review', '--session', sid, '--issues', '-'], { env: realPolicy, input: reviewJSON('revise', issues) });
+  for (let n = 0; n < 3; n++) assert.equal(review(reviewIssue('C1', 'open'), reviewIssue('C2', 'open')).code, 0);
+  assert.equal(state(sid).decision.question, 'continue');
+  const dropped = review(reviewIssue('C1', 'open'), reviewIssue('C2', 'withdrawn', { owner: true, reply: 'Owner decision: leave it.' }));
+  assert.equal(dropped.code, 0, dropped.err);
+  assert.deepEqual([state(sid).phase, state(sid).decision.question, state(sid).decision.issues], ['escalated', 'continue', ['C1']]);
+  assert.equal(calls().length, 3);
+  assert.equal(duet(['review', '--session', sid, '--as-is'], { env: realPolicy }).code, 0);
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nprintf "hook edit\\n" >> reviewed.txt\ngit add reviewed.txt\n', { mode: 0o755 });
+  assert.match(duet(['finish', '--session', sid], { env: gitIdentity }).out, /commit hooks/);
+  assert.equal(state(sid).phase, 'awaiting-review');
+  assert.match(review(reviewIssue('C1', 'open')).out, /Continue the build/);
+  assert.equal(calls().length, 3);
+  assert.equal(duet(['review', '--session', sid, '--max-rounds', '7'], { env: realPolicy }).code, 0);
+  assert.equal(calls().length, 4);
+});
+
+await test('continuation: a review the owner ended needs --max-rounds for another turn', () => {
+  const cwd = approvalRepo();
+  const file = path.join(cwd, 'reviewed.txt');
+  fs.writeFileSync(file, 'draft\n');
+  const one = turn('revise', [issue('C1', 'open')]);
+  scriptCodex([one, one, { ...one, write: { 'reviewed.txt': 'draft\nformatted by a check\n' } }, turn('approve', [issue('C1', 'resolved')])]);
+  const sid = sessionId(duet(['start', '--kind', 'code', '--max-rounds', '5'], { cwd, env: realPolicy }).out);
+  const command = (cmd, input, ...args) => duet([cmd, '--session', sid, ...args], { cwd, env: realPolicy, input });
+  const input = responses('Edited.', [{ id: 'C1', action: 'fixed', note: 'Edited.' }]);
+  for (let n = 0; n < 3; n++) assert.equal(command('reply', input, '--responses', '-').code, 0);
+  const end = command('reply', '', '--as-is');
+  assert.equal(end.code, 0, end.err);
+  assert.doesNotMatch(end.out, /Undo|apply .*-R|Approval does not cover/, 'the owner accepted these files');
+  for (const cmd of ['verify', 'report']) assert.match(command(cmd).out, /Approved tree: [0-9a-f]{40} \(accepted by the owner as is\)/);
+  assert.equal(command('verify').code, 0);
+  fs.appendFileSync(file, 'later\n');
+  const verify = command('verify');
+  assert.match(verify.out, /The owner ended this review, so another round requires --max-rounds 4\. Get the owner's explicit permission/);
+  assert.match(verify.out, /"note": "<evidence>", "choice": "", "plain": ""/);
+  const refused = command('reply', input, '--responses', '-');
+  assert.equal(refused.code, 2);
+  assert.match(refused.err, /the owner ended this review\. Another round needs the owner's explicit permission/);
+  assert.equal(calls().length, 3);
+  assert.equal(command('reply', input, '--responses', '-', '--max-rounds', '4').code, 0);
+  assert.equal(calls().length, 4);
+});
+
+await test('continuation: a settled deadlock and an allowed round start the counts afresh', () => {
+  const dispute = { id: 'C1', action: 'disputed', note: 'See the spec.', choice: 'Keep it', plain: 'People expect it.' };
+  const start = (steps, ...flags) => {
+    scriptCodex(steps);
+    const sid = sessionId(duet(['start', '--kind', 'file', '--subject', 'a.js', ...flags], { env: realPolicy }).out);
+    return { sid, send: (items, ...more) => duet(['reply', '--session', sid, '--responses', '-', ...more], { env: realPolicy, input: responses('x', items) }) };
+  };
+  const one = turn('revise', [issue('C1', 'open')]);
+  const deadlock = start(Array(4).fill(one));
+  deadlock.send([dispute]);
+  assert.match(deadlock.send([dispute]).out, /deadlock:/);
+  const later = deadlock.send([{ id: 'C1', action: 'fixed', note: 'By owner decision.' }]);
+  assert.equal(state(deadlock.sid).issues.C1.disputes, 0);
+  assert.match(later.out, /Decision: CONTINUE — open: 1/, later.out);
+  const limit = start([one, one, turn('revise', [issue('C1', 'resolved'), issue('C2', 'open')])], '--max-rounds', '2');
+  assert.match(limit.send([dispute]).out, /round limit 2/);
+  assert.match(limit.send([dispute], '--max-rounds', '5').out, /Decision: CONTINUE — open: 1/);
+});
+
+await test('continuation: withdrawing a deadlocked build issue does not immediately stall on a new one', () => {
+  const dispute = author('Disagree.', [{ id: 'C1', action: 'disputed', note: 'See the spec.', choice: 'Keep CSV', plain: 'Everyone can open CSV.' }]);
+  const fixed = author('Fixed.', [{ id: 'C2', action: 'fixed', note: 'Corrected dates.' }]);
+  const { sid } = approvalBuild({ steps: [dispute, dispute, fixed] });
+  const review = (...items) => duet(['review', '--session', sid, '--issues', '-'], { env: realPolicy, input: reviewJSON('revise', items) });
+  const open = reviewIssue('C1', 'open', { choice: 'Add JSON', plain: 'Customers cannot import CSV.' });
+  assert.equal(review(open).code, 0);
+  assert.equal(review(open).code, 0);
+  assert.match(review(open).out, /deadlock:/);
+  const next = review(reviewIssue('C1', 'withdrawn', { owner: true, reply: 'Keep CSV.' }), reviewIssue('C2', 'open'));
+  assert.equal(next.code, 0, next.err);
+  assert.equal(state(sid).phase, 'awaiting-review');
+  assert.equal(calls().length, 4);
+});
+
+await test('continuation: worktree-only review after the limit reports the exhausted budget separately', () => {
+  const { sid, worktree } = approvalBuild({ maxRounds: 1 });
+  approveBuild(sid);
+  fs.writeFileSync(path.join(worktree, 'reviewed.txt'), 'edited\n');
+  assert.equal(duet(['finish', '--session', sid]).code, 0);
+  const result = duet(['review', '--session', sid, '--issues', '-'], { env: realPolicy, input: reviewJSON('revise', [reviewIssue('C1', 'open')]) });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /round 2 \(limit 1\)[\s\S]*The rounds ran out \(1 of 1\)/);
+  assert.doesNotMatch(result.out, /2 of 1|round 2\/1/);
+  assert.equal(calls().length, 1);
+});
+
+await test('continuation: the acceptance note fits a commit-msg hook that limits lines to 100 characters', () => {
+  const { dir, sid, branch } = approvalBuild({ maxRounds: 1 });
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'commit-msg'), '#!/bin/sh\nawk \'length > 100 { exit 1 }\' "$1"\n', { mode: 0o755 });
+  const ids = Array.from({ length: 28 }, (_, i) => `C${i + 1}`);
+  duet(['review', '--session', sid, '--issues', '-'], { env: realPolicy, input: reviewJSON('revise', ids.map(id => reviewIssue(id, 'open'))) });
+  assert.equal(duet(['review', '--session', sid, '--as-is'], { env: realPolicy }).code, 0);
+  const finish = duet(['finish', '--session', sid], { env: gitIdentity });
+  assert.equal(finish.code, 0, finish.err);
+  assert.match(git(['log', '-1', '--format=%B', branch], dir).replaceAll('\n', ' '), new RegExp(`issues open: ${ids.join(', ')}\\.`));
+});
+
+await test('continuation: a long plain sentence stays whole and a runaway one ends at a word', () => {
+  const long = 'People lose their saved orders. '.repeat(7).trim();
+  scriptCodex([turn('revise', [issue('C1', 'open', 'high', { plain: long }), issue('C2', 'open', 'high', { plain: 'word '.repeat(90) })])]);
+  const sid = sessionId(duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy }).out);
+  const { C1, C2 } = state(sid).issues;
+  assert.equal(C1.plain, long);
+  assert.ok(C2.plain.length <= 300 && C2.plain.endsWith('word…'), C2.plain.slice(-12));
+});
+
+await test('continuation: a final owner ruling settles a parked issue before the limit without another turn', () => {
+  const open = [issue('C1', 'open')];
+  scriptCodex([turn('revise', open), turn('revise', open)]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  const sid = sessionId(start.out);
+  const answer = r => duet(['reply', '--session', sid, '--responses', '-'], {
+    env: realPolicy, input: responses('Checked the format.', [{ id: 'C1', ...r }]),
+  });
+  const park = answer({ action: 'needs-user', choice: 'Keep both names',
+    plain: 'People will recognize their old reports.', note: 'Two formats were requested.' });
+  assert.match(park.out, /Needs the owner's decision/);
+  const settled = answer({ action: 'owner-decided', note: 'Keep both names.' });
+  assert.equal(settled.code, 0, settled.err);
+  assert.equal(state(sid).issues.C1.status, 'withdrawn');
+  assert.match(duet(['status', '--session', sid]).out, /Decision: DONE/);
+  assert.equal(calls().length, 2);
+});
+
+await test('continuation: a build with no changes records acceptance without claiming approval', () => {
+  const cwd = approvalRepo();
+  scriptCodex([author('No edits.')]);
+  const start = duet(['start', '--kind', 'build', '--subject', '-', '--max-rounds', '1'], { cwd, env: realPolicy, input: requestSpec });
+  const sid = sessionId(start.out);
+  const review = (...args) => duet(['review', '--session', sid, ...args], { env: realPolicy,
+    input: reviewJSON('revise', [reviewIssue('C1', 'open', { plain: 'Export is unavailable.' })]) });
+  assert.match(review('--as-is').err, /requires an escalated session/);
+  assert.match(review('--issues', '-').out, /Continue the build/);
+  assert.equal(review('--as-is').code, 0);
+  const finish = duet(['finish', '--session', sid], { env: gitIdentity });
+  assert.equal(finish.code, 0, finish.err);
+  const message = git(['log', '-1', '--format=%B', state(sid).subject.branch], cwd);
+  assert.match(message, /Implemented by Codex, reviewed by Claude in 1 round\(s\); session .*\n\nOwner accepted.*issues open: C1\./);
+  assert.match(duet(['status', '--session', sid]).out, /Owner ended the build.*C1/);
+  assert.equal(calls().length, 1);
+});
+
+for (const limit of [1, 10]) {
+  await test(`continuation: a build at limit ${limit} resumes the saved review and finish records open issues`, () => {
+    const step = author('Changed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }]);
+    const stop = limit === 1 ? 1 : 3;
+    const { dir, sid, branch } = approvalBuild({ maxRounds: limit, steps: Array(stop + 2).fill(step) });
+    const input = reviewJSON('revise', [reviewIssue('C1', 'open', { plain: 'Reports lose dates.' })]);
+    const review = (...args) => duet(['review', '--session', sid, ...args], { env: realPolicy, input });
+    for (let n = 1; n < stop; n++) assert.equal(review('--issues', '-').code, 0);
+    const question = review('--issues', '-');
+    assert.match(question.out, /Continue the build[\s\S]*Reports lose dates/);
+    const max = stop + 3;
+    assert.ok(question.out.includes(`review --session ${sid} --max-rounds ${max}`));
+    if (limit === 10) {
+      const old = state(sid);
+      old.decision.cause = 'policy';
+      delete old.decision.question;
+      delete old.issues.C1.plain;
+      for (const h of old.issues.C1.history) delete h.plain;
+      fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(old));
+    }
+    const resumed = review('--max-rounds', String(max));
+    assert.equal(resumed.code, 0, resumed.err);
+    assert.equal(calls().length, stop + 1);
+    assert.match(calls().at(-1).prompt, /review: revise[\s\S]*C1 \[high\]/);
+    for (let n = 1; n < 3; n++) assert.equal(review('--issues', '-').code, 0);
+    assert.match(review('--issues', '-').out, /Continue the build/);
+    assert.equal(review('--as-is').code, 0);
+    assert.equal(state(sid).approval.by, 'owner');
+    assert.match(duet(['status', '--session', sid]).out, /DONE.*Owner ended the build.*C1/);
+    const finish = duet(['finish', '--session', sid], { env: gitIdentity });
+    assert.equal(finish.code, 0, finish.err);
+    assert.match(git(['log', '-1', '--format=%B', branch], dir), /Owner accepted.*issues open: C1/);
+    assert.equal(calls().length, stop + 3);
+  });
+}
+
+await test('continuation: contested answers and opposing reviews require choice and plain before a turn', () => {
+  for (const build of [false, true]) {
+    const wait = { id: 'C1', action: 'disputed', note: 'The spec permits it.' };
+    const open = reviewIssue('C1', 'open');
+    scriptCodex(build ? [author('Implemented.'), author('Disagree.', [wait])] : [turn('revise', [open])]);
+    const start = duet(['start', '--kind', build ? 'build' : 'file', '--subject', build ? '-' : 'a.js'], { env: realPolicy, input: requestSpec });
+    const sid = sessionId(start.out);
+    const send = item => duet([build ? 'review' : 'reply', '--session', sid, build ? '--issues' : '--responses', '-'],
+      { env: realPolicy, input: build ? reviewJSON('revise', [item]) : responses('No change.', [item]) });
+    if (build) assert.equal(send(open).code, 0);
+    const before = state(sid);
+    for (const field of ['choice', 'plain']) {
+      const bad = send({ ...(build ? open : wait), choice: 'Keep names', plain: 'People keep their names.', [field]: ' \n ' });
+      assert.equal(bad.code, 2);
+      assert.match(bad.err, new RegExp(`C1: add ${field}\\. The owner decides`));
+      assert.deepEqual(state(sid), before);
+    }
+    assert.match(send({ ...(build ? open : wait), choice: '', plain: '' }).err, /C1: add choice and plain\. The owner decides/);
+    assert.equal(calls().length, build ? 2 : 1);
+    assert.equal(duet(['discard', '--session', sid]).code, 0);
+  }
+});
+
 for (const kind of ['code', 'build']) {
   await test(`round limit: both printed ${kind} commands work, with every decision and explicit permission for changes`, () => {
     const build = kind === 'build';
-    const open = [issue('C1', 'open'), issue('C2', 'open')];
+    const open = [issue('C1', 'open'), issue('C2', 'open')].map(i => ({ ...i, choice: 'Check the input', plain: 'An incorrect name could be saved.' }));
+    const objections = open.map(({ id }) => ({ id, action: 'disputed', note: 'Already validated.', choice: 'Keep names', plain: 'Existing reports will still work.' }));
     for (const allow of [false, true]) {
       const cwd = approvalRepo();
       const file = path.join(cwd, 'reviewed.txt');
       fs.writeFileSync(file, 'changed\n');
       scriptCodex(build
-        ? [author('Implemented.'), author('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }])]
-        : [turn('revise', open), turn('approve', [issue('C1', 'resolved')])]);
-      const start = duet(['start', '--kind', kind, '--max-rounds', '1', ...(build ? ['--subject', '-'] : [])],
+        ? [author('Implemented.'), author('Disagree.', objections), author('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }])]
+        : [turn('revise', open), turn('revise', open), turn('approve', [issue('C1', 'resolved')])]);
+      const start = duet(['start', '--kind', kind, '--max-rounds', '2', ...(build ? ['--subject', '-'] : [])],
         { cwd, env: realPolicy, input: requestSpec });
       assert.equal(start.code, 0, start.err);
       const sid = sessionId(start.out);
+      const first = duet([build ? 'review' : 'reply', '--session', sid, build ? '--issues' : '--responses', '-'],
+        { cwd, env: realPolicy, input: build ? reviewJSON('revise', open) : responses('No change.', objections) });
+      assert.equal(first.code, 0, first.err);
       const summary = build ? duet(['review', '--session', sid, '--issues', '-'],
-        { cwd, env: realPolicy, input: reviewJSON('revise', open) }) : start;
+        { cwd, env: realPolicy, input: reviewJSON('revise', open) }) : first;
       assert.equal(summary.code, 0, summary.err);
       assert.match(summary.out, /owner's decision on every listed issue.*C1, C2/);
       assert.match(summary.out, /allow more rounds without deciding individual issues/);
@@ -1706,7 +2113,7 @@ for (const kind of ['code', 'build']) {
       const commands = [...summary.out.matchAll(/^```bash\n([\s\S]+?)\n```$/gm)].map((m) => m[1]);
       assert.equal(commands.length, 2, summary.out);
       assert.doesNotMatch(commands[0], /--max-rounds/);
-      assert.match(commands[1], /--max-rounds 2\b/);
+      assert.match(commands[1], /--max-rounds 3\b/);
       const filled = commands.map((command, more) => {
         const [header, ...lines] = command.split('\n');
         const end = lines.pop();
@@ -1734,21 +2141,21 @@ for (const kind of ['code', 'build']) {
         assert.equal(missing.status, 2, missing.stderr);
         assert.match(missing.stderr, build ? /still open: C2/ : /missing: C2/);
       }
-      const refused = send({ ...filled[1], header: filled[1].header.replace(' --max-rounds 2', '') });
+      const refused = send({ ...filled[1], header: filled[1].header.replace(' --max-rounds 3', '') });
       assert.equal(refused.status, 2, refused.stderr);
-      assert.match(refused.stderr, /owner's explicit permission.*--max-rounds 2/);
+      assert.match(refused.stderr, /owner's explicit permission.*--max-rounds 3/);
       assert.deepEqual(state(sid), before);
-      assert.equal(calls().length, 1);
+      assert.equal(calls().length, 2);
       if (allow && !build) fs.writeFileSync(file, 'fixed\n');
       const result = send(filled[Number(allow)]);
       assert.equal(result.status, 0, result.stderr);
       const after = state(sid);
-      assert.equal(after.round, allow ? 2 : 1);
+      assert.equal(after.round, allow ? 3 : 2);
       assert.equal(after.maxRounds, after.round);
       assert.equal(calls().length, after.round);
       assert.equal(after.phase, allow && build ? 'awaiting-review' : 'done');
       assert.equal(after.issues.C2.status, 'withdrawn');
-      if (allow && build) assert.match(calls()[1].prompt, /Owner decision \(final\): Owner decision\./);
+      if (allow && build) assert.match(calls()[2].prompt, /Owner decision \(final\): Owner decision\./);
       if (!allow) assert.equal(after.issues.C1.status, 'withdrawn');
       if (build) assert.equal(duet(['discard', '--session', sid]).code, 0);
     }
@@ -1757,10 +2164,10 @@ for (const kind of ['code', 'build']) {
 
 for (const kind of ['file', 'build']) {
   await test('round limit: ' + kind + ' includes parked decisions alongside ordinary issues without another turn', () => {
-    const open = [issue('C1', 'open'), issue('C2', 'open', 'medium')];
+    const open = [issue('C1', 'open'), issue('C2', 'open', 'medium')].map(i => ({ ...i, choice: 'Add JSON', plain: 'People need both formats.' }));
     const answers = [
-      { id: 'C1', action: 'disputed', note: 'Keep the original input.' },
-      { id: 'C2', action: 'needs-user', note: 'The owner must choose the format.' },
+      { id: 'C1', action: 'disputed', note: 'Keep the original input.', choice: 'Keep names', plain: 'Names are preserved.' },
+      { id: 'C2', action: 'needs-user', note: 'The owner must choose the format.', choice: 'Keep CSV', plain: 'Existing reports will still work.' },
     ];
     const build = kind === 'build';
     scriptCodex(build ? [author('Implemented.'), author('Answered.', answers)] : [turn('revise', open), turn('revise', open)]);
@@ -1816,12 +2223,12 @@ for (const parked of [true, false]) {
       const sid = sessionId(start.out);
       const reply = (list, ...args) => duet(['reply', '--session', sid, '--responses', '-', ...args],
         { env: realPolicy, input: responses('Checked the input.', list) });
-      const answer = [{ id: 'C1', action: parked ? 'needs-user' : 'disputed', note: 'Keep the original input.' }];
+      const answer = [{ id: 'C1', action: parked ? 'needs-user' : 'disputed', note: 'Keep the original input.', choice: 'Keep names', plain: 'Names are preserved.' }];
       if (!parked) assert.equal(reply(answer).code, 0);
       const stop = reply(answer);
       assert.equal(stop.code, 0, stop.err);
       const before = state(sid);
-      assert.equal(before.decision.cause, parked ? 'parked' : 'policy');
+      assert.equal(before.decision.cause, parked ? 'parked' : 'deadlock');
       assert.deepEqual(before.decision.issues, ['C1']);
       assert.match(stop.out, parked ? /critical\/high decision parked/ : /deadlock/);
       if (last) assert.match(stop.out, /ordinary reply with --max-rounds/);
@@ -1847,7 +2254,7 @@ for (const parked of [true, false]) {
   }
 }
 
-for (const cause of ['deadlock', 'stall', 'parked', 'request-check']) {
+for (const cause of ['deadlock', 'parked', 'request-check']) {
   await test(`build ${cause}: raising the limit alone leaves the decision pending`, () => {
     const request = cause === 'request-check';
     const action = { deadlock: 'disputed', stall: 'fixed', parked: 'needs-user' }[cause];
@@ -1856,7 +2263,7 @@ for (const cause of ['deadlock', 'stall', 'parked', 'request-check']) {
     const { sid } = approvalBuild({ maxRounds: rounds, steps: Array(rounds - 1).fill(step) });
     const review = (input, ...flags) => duet(['review', '--session', sid, '--issues', '-', ...flags], { input, env: realPolicy });
     const input = request ? reviewJSON('approve', [], { status: 'unclear', notes: 'Which format?' })
-      : reviewJSON('revise', [reviewIssue('C1', 'open')]);
+      : reviewJSON('revise', [reviewIssue('C1', 'open', { choice: 'Add JSON', plain: 'Some exports fail.' })]);
     for (let n = 1; n < rounds; n++) assert.equal(review(input).code, 0);
     const stop = review(input);
     assert.equal(stop.code, 0, stop.err);
@@ -1926,7 +2333,7 @@ await test('round limit: permission alone lets a file review continue with fixed
   assert.equal(state(sid).decision.cause, 'round-limit');
   const input = responses('Fixed C1.', [
     { id: 'C1', action: 'fixed', note: 'Changed the implementation.' },
-    { id: 'C2', action: 'disputed', note: 'Already correct.' },
+    { id: 'C2', action: 'disputed', note: 'Already correct.', choice: 'Keep names', plain: 'Names stay readable.' },
   ]);
   const result = duet(['reply', '--session', sid, '--responses', '-', '--max-rounds', '3'], { input, env: realPolicy });
   assert.equal(result.code, 0, result.err);
@@ -2268,7 +2675,7 @@ function runVerifyReply(output, cwd, ids) {
   const filled = command.replace('<what changed after the approval>', 'Changed after approval.')
     .replaceAll('fixed|disputed|needs-user|owner-decided', 'fixed').replaceAll('<evidence>', 'Edited reviewed.txt.');
   const payload = JSON.parse(filled.split('\n').slice(1, -1).join('\n'));
-  assert.deepEqual(payload.responses, ids.map((id) => ({ id, action: 'fixed', note: 'Edited reviewed.txt.' })));
+  assert.deepEqual(payload.responses, ids.map((id) => ({ id, action: 'fixed', note: 'Edited reviewed.txt.', choice: '', plain: '' })));
   const reply = spawnSync('sh', ['-c', filled], { cwd, env: { ...baseEnv, ...realPolicy }, encoding: 'utf8' });
   assert.equal(reply.status, 0, reply.stderr);
 }
@@ -2372,7 +2779,7 @@ await test('verify leaves parked issues to the owner and skips closed issues', (
   const approved = duet(['reply', '--session', sid, '--responses', '-'], {
     cwd, env: { FIXTURE_DECISIONS: '{"2":"done"}' },
     input: responses('fixed C2', [
-      { id: 'C1', action: 'needs-user', note: 'Awaiting the owner.' },
+      { id: 'C1', action: 'needs-user', note: 'Awaiting the owner.', choice: 'Keep names', plain: 'Names are preserved.' },
       { id: 'C2', action: 'fixed', note: 'Fixed C2.' },
     ]),
   });
@@ -2682,6 +3089,10 @@ await test('review shows the JSON question from the deciding round while C1 is o
   const ledger = state(sid);
   assertRequestDecision(ledger, { reviewer: 1 });
   assert.equal(ledger.rounds[1].request_check.status, 'unclear');
+  const refused = duet(['reply', '--session', sid, '--as-is']);
+  assert.equal(refused.code, 2);
+  assert.match(refused.err, /request check.*request_ruling/);
+  assert.deepEqual(state(sid), ledger);
   for (const result of [second, duet(['status', '--session', sid])]) {
     assertRequestFirst(result, checks, unrelated);
     assert.match(result.out, /Ask the owner first.*\n  Require: Add JSON\n  Accept: Keep CSV/);
@@ -2705,7 +3116,7 @@ await test('review shows the JSON question from the deciding round while C1 is o
   const legacy = duet(['status', '--session', sid]);
   assert.equal(legacy.code, 0, legacy.err);
   assert.match(legacy.out, /Owner's request: unclear/);
-  assert.match(legacy.out, /### Needs the owner's decision\n- \*\*C1\*\*/);
+  assert.match(legacy.out, /### Continue the review or end here\?[\s\S]*C1 \[low\] Name casing/);
 });
 
 await test('incomplete, duplicate or oversized request labels do not suggest options', () => {
@@ -2797,7 +3208,7 @@ await test('build disagreement escalates with both checks, including missing and
     scriptCodex([{ reply }]);
     const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
     assert.equal(start.code, 0, start.err);
-    assert.doesNotMatch(start.out, /"choice"|"require"|"accept"/, 'legacy build reply keeps the original review template');
+    assert.match(start.out, /"choice": "", "plain": ""/);
     const sid = sessionId(start.out);
     const status = ['narrowed', 'unclear'].includes(request_check?.status) ? request_check.status : 'unclear';
     const approved = duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('approve', []), env: realPolicy });
@@ -3046,7 +3457,7 @@ await test('request ruling: a review narrowing without issues can be settled and
   assert.match(report, /Owner decision \(final\).*The owner accepts CSV only/);
   const next = duet(['reply', '--session', sid, '--responses', '-'], { input: responses('Check CSV again.', []), env: realPolicy });
   assert.equal(next.code, 0, next.err);
-  assert.match(next.out, /Decision: ESCALATE — stall:/, 'a ruling does not waive the ordinary stall policy for new issues');
+  assert.match(next.out, /Decision: CONTINUE — stall:/, 'a ruling does not waive the ordinary stall policy for new issues');
   assert.equal(state(sid).issues.C1.status, 'open');
   assert.ok(calls()[2].prompt.includes(decision));
 });
@@ -3153,7 +3564,7 @@ for (const ruling of ['withdrawn', 'open']) {
       assert.equal(result.code, 0, result.err);
       return state(sid);
     };
-    const issues = [first('open', { choice: 'Add JSON' }), second('open')];
+    const issues = [first('open', { choice: 'Add JSON', plain: 'People need JSON.' }), second('open')];
     const afterSecond = review('revise', issues);
     assert.equal(afterSecond.issues.C1.parked, true);
     const afterThird = review('revise', issues);
@@ -3168,7 +3579,7 @@ for (const ruling of ['withdrawn', 'open']) {
     assert.equal(parked.history.at(-1).round, 3);
     assert.match(parked.history.at(-1).note, /still awaits the owner's decision/);
     for (const status of ['resolved', 'withdrawn', 'open', null]) {
-      const result = review('approve', [second('resolved'), ...(status ? [first(status)] : [])]);
+      const result = review('approve', [second('resolved'), ...(status ? [first(status, { choice: 'Add JSON', plain: 'People need JSON.' })] : [])]);
       assert.equal(result.phase, 'escalated');
       assert.deepEqual(result.decision.issues, ['C1']);
       assert.equal(result.approval, undefined);
@@ -3199,8 +3610,8 @@ for (const ruling of ['withdrawn', 'open']) {
 }
 
 await test('a request ruling does not override an unrelated parked build issue', () => {
-  const first = reviewIssue('C1', 'open');
-  const second = reviewIssue('C2', 'open');
+  const first = reviewIssue('C1', 'open', { choice: 'Keep both', plain: 'Some reports fail.' });
+  const second = reviewIssue('C2', 'open', { choice: 'Add JSON', plain: 'People need JSON.' });
   scriptCodex([
     author('Done.'),
     author('Needs an owner decision.', [
@@ -3267,9 +3678,9 @@ for (const cause of ['stall', 'request-check']) {
     let stop = start;
     for (let n = 1; n < rounds; n++) stop = reply();
     assert.equal(stop.code, 0, stop.err);
-    assert.equal(state(sid).phase, 'escalated');
+    assert.equal(state(sid).phase, scope ? 'escalated' : 'awaiting-author');
     assert.match(stop.out, scope ? /Owner decision on the request/ : /stall:/);
-    assert.match(stop.out, /ordinary reply .*--max-rounds/);
+    assert.match(stop.out, scope ? /ordinary reply .*--max-rounds/ : /reply starts no round/);
     const raised = reply('--max-rounds', String(rounds + 1));
     assert.equal(raised.code, 0, raised.err);
     assert.equal(calls().length, rounds + 1);
@@ -3346,7 +3757,7 @@ await test('request rulings validate before saving and leave blocking issues for
     input: JSON.stringify({ changes: '', responses: [], request_ruling: 'Accept CSV only.' }), env: realPolicy,
   });
   assert.equal(skipped.code, 0, skipped.err);
-  assert.match(skipped.out, /Decision: ESCALATE — round limit 1 reached/);
+  assert.match(skipped.out, /Decision: CONTINUE — round limit 1 reached/);
   assert.deepEqual(state(rid).decision.issues, ['C1']);
   assert.deepEqual(state(rid).issues, reviewBefore.issues);
   assert.equal(state(rid).requestRuling.notes, 'Accept CSV only.');
@@ -4448,7 +4859,7 @@ await test('integrity/source repository finds builds and asks which session to u
 
 await test('integrity/build counts a disputed response only in its own round', () => {
   const { sid } = approvalBuild({ steps: [author('disputed', [{ id: 'C1', action: 'disputed', note: 'allowed' }]), author('no answer'), author('later')] });
-  const review = () => duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('revise', [reviewIssue('C1', 'open')]) });
+  const review = () => duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('revise', [reviewIssue('C1', 'open', { choice: 'Fix names', plain: 'People see incorrect names.' })]) });
   assert.equal(review().code, 0);
   assert.equal(review().code, 0);
   assert.equal(state(sid).issues.C1.disputes, 1);
@@ -5650,7 +6061,7 @@ await test('quotes: MISSING needs an answer; later citations use their own snaps
     quotedIssue('C15', snapshotQuote),
   ])]);
   const r = duet(['reply', '--session', quoteSession, '--responses', '-'], {
-    input: responses('checked each citation', Object.keys(before.issues).map((iid) => ({ id: iid, action: 'disputed', note: 'Please re-cite against the saved tree.' }))),
+    input: responses('checked each citation', Object.keys(before.issues).map((iid) => ({ id: iid, action: 'disputed', choice: 'Keep text', plain: 'People see the correct wording.', note: 'Please re-cite against the saved tree.' }))),
     env: realPolicy,
   });
   assert.equal(r.code, 0, r.err);
@@ -5783,7 +6194,7 @@ await test('quotes: multi-file reviews search only saved subject copies, with no
 await test('quotes: build review checks the reviewed tree, sends anomalies to Codex, and accepts legacy Claude reviews', () => {
   const { sid, worktree } = approvalBuild({ steps: [author('answered the review', [
     { id: 'C1', action: 'fixed', note: 'Checked the reviewed snapshot.' },
-    { id: 'C2', action: 'disputed', note: 'Please re-cite.' },
+    { id: 'C2', action: 'disputed', choice: 'Keep text', plain: 'People see the correct wording.', note: 'Please re-cite.' },
   ])] });
   const tree = state(sid).rounds[0].snapshot.tree;
   fs.writeFileSync(path.join(worktree, 'reviewed.txt'), `${changedQuote}\n`);
@@ -5830,7 +6241,8 @@ await test('quotes: Claude checks post-approval review citations against that ro
   assert.equal(s.issues.C1.quoteCheck.round, 2);
   assert.equal(s.rounds.at(-1).kind, 'post-approval');
   assert.equal(calls().length, 1);
-  assert.match(r.out, /Quote check: MISSING/);
+  assert.match(r.out, /C2: Quote check: MISSING[\s\S]*### Continue the build/);
+  assert.doesNotMatch(r.out.split('### Continue the build')[1], /reviewed\.txt|Quote check/);
   assert.equal(duet(['discard', '--session', sid]).code, 0);
 });
 

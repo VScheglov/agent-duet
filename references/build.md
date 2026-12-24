@@ -57,18 +57,19 @@ node "<base>/scripts/duet.mjs" review --session <id> --issues - <<'DUET_JSON'
   {"id": "C1", "status": "open", "severity": "high", "title": "Request: parse('') throws TypeError",
    "body": "parse.js:12 indexes the first token without a length check; node -e \"require('./parse')('')\" throws.",
    "location": "parse.js:12", "recommendation": "Return [] for empty input and add a test.",
-   "choice": "Return [] for empty input", "confidence": 0.9, "reply": "", "owner": false,
+   "choice": "Accept empty input", "plain": "People lose their work if they submit an empty form.", "confidence": 0.9, "reply": "", "owner": false,
    "path": "parse.js", "line": 12, "quote": "return tokens[0].value;"},
   {"id": "C2", "status": "resolved", "severity": "medium", "title": "Missing README section",
-   "body": "", "location": "", "recommendation": "", "choice": "", "confidence": 0.9, "reply": "Verified.", "owner": false,
+   "body": "", "location": "", "recommendation": "", "choice": "", "plain": "", "confidence": 0.9, "reply": "Verified.", "owner": false,
    "path": "README.md", "line": 0, "quote": ""}
  ]}
 DUET_JSON
 ```
 
-- `verdict`: `approve` when nothing is left that should block the merge, otherwise `revise`.
+- `verdict`: `approve` when nothing is left that should block the merge, otherwise `revise`. A `revise` must leave at least one issue open.
 - `request_check`: `{"status": "matches|narrowed|unclear", "notes": "…", "require": "", "accept": ""}`. `matches` means every owner requirement and accepted amendment is delivered as far as you verified; `narrowed` means something is dropped, narrowed or contradicted (quote each gap); `unclear` means you cannot tell (say why and what would settle it). The runner refuses an `approve` with a missing or invalid check or with `narrowed`. For `narrowed`, raise an issue. An `approve` with `unclear` goes to the owner unless a ruling covers that check. The field is optional for `revise`; `no-brief` is for review kinds only.
 - For `narrowed` or `unclear`, set `require` to what meeting the request would add and `accept` to what the owner would keep. For each issue you raise or keep open, set `choice` to the result of following your recommendation. Repeat the outcome if it still applies. An empty `choice` clears that side's previous outcome. Use `""` elsewhere. Write all three labels as neutral actions in the session language, at most 40 characters each.
+- For every open issue, give the owner a `plain` sentence saying what goes wrong for people if it stays. Use the session language, at most 160 characters, without file, function, test, field or command names. Use `""` on closed issues. Keep technical evidence in `reply`. Keeping an issue open against a `disputed` or `needs-user` response requires both `plain` and `choice` unless `owner: true`.
 - An ordinary approval needs `matches` from both the delegate's latest check and your current check. If either check reports anything else and no owner ruling covers its round, the runner enforces `ESCALATE` and shows both statuses. A request ruling in your review settles the checks through that round. Summaries, `status` and the report show the checks; the report also records the spec's path as the owner brief.
 - Ids are permanent: new issues take the next free number; never reuse one.
 - Include `path` relative to the repository root, `line` (1-based in the reviewed snapshot, or 0 when unknown), and `quote` (one to three consecutive verbatim file lines, without diff markers unless they are file content; `""` for something missing). The runner checks new or changed citations on open issues against the snapshot of the round you reviewed, including a post-approval round. Closing replies and unchanged citations retain their earlier check. Older review JSON without these fields remains accepted; see [protocol.md](protocol.md) for the marks.
@@ -77,7 +78,12 @@ DUET_JSON
 
 ## Owner rulings
 
-On `ESCALATE`, offer both outcomes from the summary as the options in chat. If either is missing, describe both positions and invite a text answer. Relay the decision in the next review with `"owner": true` on that issue:
+On `ESCALATE`, follow the summary. If it asks whether to continue, the review is already recorded. Ask one question about the whole build in the owner's language. Explain the stop and what would remain unfixed without file or function names. Recommend an answer. Wait for explicit permission:
+
+- **3 more rounds**: `review --session <id> --max-rounds <N>` sends the saved review. Use the printed total, the current round plus three. Include `--issues -` to update the review. The owner is asked again after these rounds unless the build is approved.
+- **End as is**: `review --session <id> --as-is` ends without another turn. It records acceptance of the current scope and keeps issues open. Say the owner accepted the result. After consent to commit, use ordinary `finish` without `--unreviewed`. The commit names the open issues. If a hook changes the files, review the edits and get explicit permission before another delegate turn.
+
+For a real dispute, explain the consequences of each option using both sides' `plain` sentences. If a label is missing, explain whether the choice requires a fix or keeps the result. Relay the decision in the next review with `"owner": true` on that issue:
 
 - the user sides with the delegate: `"status": "withdrawn", "owner": true, "reply": "Owner decision: leave it as is"`;
 - the user sides with Claude: `"status": "open", "owner": true, "reply": "Owner decision: make this change"`. The delegate sees it as final and must comply.
@@ -86,9 +92,7 @@ Write the reply in the user's language: “Owner decision”, “Решение 
 
 An owner ruling resets the issue's dispute count, and the runner gives the delegate a turn to act on it even when the stall rule would stop the loop.
 
-In a build, `review` runs the stop policy before starting a turn. If the round limit alone stopped the build, the owner can authorize more rounds without deciding individual issues. Send an ordinary `review` with `revise`, the open issues and `--max-rounds` set to the agreed total. Reserve `"owner": true` for actual owner rulings.
-
-A higher limit alone cannot break a deadlock. Ask the owner to decide the dispute and send `withdrawn` or `open` with `"owner": true`. For a stall, review any progress or relay a decision on what to change. For parked critical/high issues or a request check, ask the owner for the outstanding decision. If the limit increases but `review` still reports `ESCALATE`, no turn ran. Follow the listed decisions before continuing.
+A higher limit alone cannot break a deadlock or settle parked issues or a request check. Ask for the outstanding decision. If the limit increases but `review` still reports `ESCALATE`, no turn ran. Follow the listed decisions before continuing.
 
 At the limit the issue card includes all issues parked for the owner. If the owner chooses to settle the issues at the limit, collect their decision on **every listed issue** before sending a single `review`. If all issues are withdrawn, send `approve` with the request check to record the decisions without another round. If other issues still need your review, obtain permission for another round and give your own review status for each of them. If any issue stays open by the owner's decision or the owner requires the full request, the delegate needs one more round to make changes. Ask the owner explicitly for permission unless the pane message already grants it. Send `revise` with all the decisions and `--max-rounds <N+1>` (for example, `--max-rounds 2` at round 1 of 1). Never raise the limit without the owner's permission.
 

@@ -29,6 +29,7 @@ Also:
 - gaps: parts of the task not examined, or examined only partly; [] when none.
 - request_check: {"status": "matches|narrowed|unclear", "notes": "your independent check", "require": "", "accept": ""} is required. matches = every requirement and accepted amendment is delivered as far as verified; narrowed = something is dropped, narrowed or contradicted; unclear = cannot tell (say why and what would settle it).
 - In each response, set choice to the result of your position for disputed or needs-user, otherwise "".
+- For disputed and needs-user, write plain for an owner who will not read code. In one sentence in the session language, explain why your proposal is better for people. Use at most 160 characters and no file, function, test, field or command names. Keep technical evidence in note. Use plain "" for fixed.
 - In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
 - Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 - Return only JSON that matches the provided schema.

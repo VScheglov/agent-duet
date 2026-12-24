@@ -3,7 +3,7 @@
 // duet.mjs calls decideNextStep() after each Codex reply and follows its decision:
 //   continue — Claude responds to open issues, followed by another round;
 //   done     — negotiations are complete, and Claude presents the result;
-//   escalate — stop: Claude brings the owner the `issues` with both sides' positions.
+//   escalate — stop: the runner asks about disputes or continuing the session.
 //
 // Safeguards in duet.mjs (no need to repeat them here):
 //   • continue on the last round (round >= maxRounds) becomes escalate;
@@ -34,8 +34,8 @@ const ids = (issues) => issues.map((issue) => issue.id);
  * @param {Issue[]} view.open          Open issues Claude must answer (most severe first).
  * @param {Issue[]} view.parked        Issues parked for the owner (Claude answered needs-user).
  * @param {Issue[]} view.closedThisRound  Issues closed this round (resolved or withdrawn).
- * @param {{round: number, open: number}[]} view.history  The number of open issues after each round.
- * @returns {{action: 'continue'|'done'|'escalate', reason: string, cause?: 'parked', issues?: string[]}}
+ * @param {{round: number, open: number}[]} view.history  Counts since the owner last chose to continue.
+ * @returns {{action: 'continue'|'done'|'escalate', reason: string, cause?: 'parked'|'deadlock'|'stall', issues?: string[]}}
  *          issues — Which issues to show the owner on escalation (all open and parked by default).
  */
 export function decideNextStep({ verdict, open, parked, history }) {
@@ -51,12 +51,12 @@ export function decideNextStep({ verdict, open, parked, history }) {
 
   // 3. Deadlock: Codex rejected Claude's disputes MAX_DISPUTES times.
   const deadlocked = open.filter((i) => i.disputes >= MAX_DISPUTES);
-  if (deadlocked.length) return { action: 'escalate', reason: `deadlock: reviewer rejected the author's disputes ${MAX_DISPUTES} times`, issues: ids(deadlocked) };
+  if (deadlocked.length) return { action: 'escalate', cause: 'deadlock', reason: `deadlock: reviewer rejected the author's disputes ${MAX_DISPUTES} times`, issues: ids(deadlocked) };
 
   // 4. Stall: the open issue count has not fallen for STALL_ROUNDS consecutive rounds.
   const recent = history.slice(-(STALL_ROUNDS + 1)).map((h) => h.open);
   const stalled = open.length > 0 && recent.length > STALL_ROUNDS && recent.every((n, k) => k === 0 || n >= recent[k - 1]);
-  if (stalled) return { action: 'escalate', reason: `stall: open issue count has not fallen for ${STALL_ROUNDS} consecutive rounds`, issues: ids(open) };
+  if (stalled) return { action: 'escalate', cause: 'stall', reason: `stall: open issue count has not fallen for ${STALL_ROUNDS} consecutive rounds`, issues: ids(open) };
 
   return { action: 'continue', reason: `open: ${open.length}, including critical/high: ${open.filter(isBlocking).length}` };
 }
