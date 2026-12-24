@@ -73,3 +73,5 @@ Claude 会修复问题，或在有异议时给出依据。审查方会复核修�
 ## 了解更多
 
 [使用指南](docs/guide.zh-CN.md) · [面板](docs/pane.zh-CN.md) · [验证](docs/verification.zh-CN.md) · [引擎](docs/engines.zh-CN.md) · [配置](docs/configuration.zh-CN.md) · [安全](docs/security.zh-CN.md) · [故障排查](docs/troubleshooting.zh-CN.md) · [开发](docs/development.zh-CN.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [MIT](LICENSE)
+
+**致谢。** 审查提示词和回复结构借鉴了 [OpenAI 的 Codex 插件](https://github.com/openai/codex-plugin-cc)（Apache-2.0）。[详情](docs/development.zh-CN.md#致谢)

@@ -50,6 +50,10 @@ claude plugin validate .
 
 `tests/pane.test.tsx` 通过 Claude Code 自带的插件测试工具（`claude plugin test`），在 terminal、desktop 和 mobile 三种界面上以英语、俄语和简体中文渲染面板。每种界面的组件表都会校验渲染树，这是模拟环境做不到的。审查会话保存在测试内存中。测试检查长标题和“其他会话的审查”标记是否完整可见、问题能否展开，以及引擎的消息是否按 Markdown 渲染；44 列的窄布局还会检查双倍宽度的中文字符能否正确换行。
 
+## 致谢
+
+审查提示词和回复结构借鉴了 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) 的对抗式审查：问题的认定标准、“能否发布”式的总结，以及 severity、title、body、recommendation 和 confidence 字段。两者都已针对多轮审查重写。Copyright 2026 OpenAI，[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。
+
 ## 许可证
 
 MIT，见 [LICENSE](../LICENSE)。

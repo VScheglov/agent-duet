@@ -73,3 +73,5 @@ Claude исправляет ошибки или объясняет, почему
 ## Подробнее
 
 [Руководство](docs/guide.ru.md) · [Панель](docs/pane.ru.md) · [Проверки](docs/verification.ru.md) · [Движки](docs/engines.ru.md) · [Настройка](docs/configuration.ru.md) · [Безопасность](docs/security.ru.md) · [Неполадки](docs/troubleshooting.ru.md) · [Разработка](docs/development.ru.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [MIT](LICENSE)
+
+**Благодарности.** Промпт ревью и схема ответа частично взяты из [плагина Codex от OpenAI](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Подробнее](docs/development.ru.md#благодарности)

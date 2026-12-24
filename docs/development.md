@@ -50,6 +50,10 @@ Run `node tests/safeguards.mjs` for just the Codex setup, review changes, ignore
 
 `tests/pane.test.tsx` renders the pane through Claude Code's own plugin test kit (`claude plugin test`) on the terminal, desktop and mobile surfaces in English, Russian and Chinese. Each surface's component registry validates the tree, which the stand-in cannot do. The review session lives in test memory. The tests check that long titles and the label for another session's review are fully visible, that issues expand, and that the delegate's words render as Markdown; the narrow 44-column layout also checks wrapping with double-width Chinese characters.
 
+## Acknowledgements
+
+The review prompt and the reply schema borrow from the adversarial review in [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc): the bar for a finding, the ship or no-ship summary, and the severity, title, body, recommendation and confidence fields. Both were rewritten for reviews with several rounds. Copyright 2026 OpenAI, [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
 ## License
 
 MIT; see [LICENSE](../LICENSE).
