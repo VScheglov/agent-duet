@@ -40,7 +40,7 @@ claude plugin test .
 claude plugin validate .
 ```
 
-Run these from the plugin directory. All four also run in GitHub Actions (`.github/workflows/tests.yml`) on macOS and Linux.
+Run these from the plugin directory. All four also run in GitHub Actions (`.github/workflows/tests.yml`) on Linux. The author runs them on macOS before every release.
 
 `run.mjs` tests the runner with a fake Codex (`tests/fake-codex.mjs`): the ledger, disputes, escalation, `retry`, read-only on `resume`, diffs between rounds and the policy's English reasons. It also runs the verification and compatibility suites and the agy suite on a fake agy (`tests/agy.mjs`); the agy suite also runs on its own with `node tests/agy.mjs` and needs neither a real agy nor the network.
 

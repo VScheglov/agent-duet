@@ -5,12 +5,9 @@ on:
   pull_request:
 
 jobs:
+  # Linux only: macOS jobs often wait here for a free machine. The author runs all of this on a Mac before each release.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     env:
       # the runner's tests make commits in throwaway repositories
       GIT_AUTHOR_NAME: ci

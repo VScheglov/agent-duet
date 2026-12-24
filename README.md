@@ -68,7 +68,7 @@ While a code review is open, the plugin stops Claude from committing, pushing or
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
 - **Limits are explicit.** Codex runs with your own sandbox settings, so it may be able to edit files. Where it has none for a project, a build asks for write access itself. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
 - **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there, and web search, which Codex has on by default. The plugin makes no network calls of its own and has no telemetry. Sessions are plain files on your disk.
-- **Tested and audited.** Over 1,600 automated tests run on macOS and Linux on every push. The [changelog](CHANGELOG.md) records audits the author ran with Codex and agy.
+- **Tested and audited.** Over 1,600 automated tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records audits the author ran with Codex and agy.
 
 ## Learn more
 

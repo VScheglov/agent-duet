@@ -40,7 +40,7 @@ claude plugin test .
 claude plugin validate .
 ```
 
-Запускать из папки плагина. Все четыре команды идут и в GitHub Actions (`.github/workflows/tests.yml`) на macOS и Linux.
+Запускать из папки плагина. Все четыре команды идут и в GitHub Actions (`.github/workflows/tests.yml`) на Linux. На macOS автор запускает их перед каждым выпуском.
 
 `run.mjs` проверяет раннер на фейковом Codex (`tests/fake-codex.mjs`): журнал, споры, эскалацию, `retry`, read-only на `resume`, diff между раундами и причины решений политики на английском. В него входят и наборы проверок, совместимости и agy на фейковом agy (`tests/agy.mjs`); набор agy можно запустить и отдельно через `node tests/agy.mjs`, ему не нужны ни настоящий agy, ни сеть.
 

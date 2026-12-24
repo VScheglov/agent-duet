@@ -40,7 +40,7 @@ claude plugin test .
 claude plugin validate .
 ```
 
-在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 macOS 和 Linux 上运行这四条命令。
+在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 Linux 上运行这四条命令。每次发布前，作者会在 macOS 上运行它们。
 
 `run.mjs` 使用模拟 Codex（`tests/fake-codex.mjs`）测试运行器：问题记录、争议、升级处理、`retry`、`resume` 时的 read-only、轮次之间的 diff，以及策略的英语原因消息。它还会运行验证测试、兼容性测试，以及基于模拟 agy 的 agy 测试（`tests/agy.mjs`）；agy 测试也可以用 `node tests/agy.mjs` 单独运行，既不需要真实的 agy，也不需要网络。
 
