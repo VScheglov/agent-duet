@@ -2,6 +2,48 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.20.0 (2026-12-24)
+
+Fixes from an audit before a wider announcement: a first build that works without setup, a review that survives `/clear`, and a stop when a new file looks like a secret or a merge would replace your files.
+
+### Added
+
+- **`--untrusted` for someone else's code.** A pull request or a downloaded folder can bring its own `.codex/config.toml`, `AGENTS.md` and skills. In a project you trust in Codex, it used them even with `--sandbox read-only`, including commands of MCP servers. With `--untrusted` Codex starts in an empty folder with a read-only shell and loads none of them. For reviews and audits with Codex.
+- **`/duet close`.** Lists the open reviews of this window or folder. `/duet close <id>` ends one for good and keeps its report.
+- **A stop before possible secrets leave.** A code review checks new files by name and content before storing or sending them, and names what it found. In a `secrets.yaml`, every value must look like a template or encrypted text. In a Kubernetes file this applies to the Secrets, and other objects are checked for passwords, tokens and common key names. `--allow-secrets` sends the files on your word.
+- **Files changed while the reviewer worked.** The summary, the report and the pane name them, and approval does not cover them. The next prompt tells the reviewer that the edits may not be the author's. For edits and deletions the runner prints tested undo commands. New files are only listed.
+- `doctor` shows whether Codex is signed in and which access it will get in this project.
+
+### Changed
+
+- **A Codex build asks for write access itself** when you have set none. Before, a first build in a project that Codex did not know ran read-only, used a paid turn and wrote nothing. An explicit read-only setting now stops the build before it starts.
+- **`finish` keeps files that Git ignores.** They used to disappear with the worktree. Now they move to the session folder and are named. Caches, dependencies, links and large build output are still removed. Nothing cleans that folder later.
+- **`finish` stops before a merge that would replace your files:** ignored files, a submodule, or untracked files in a sparse checkout. If the delegate linked `node_modules` or `data` to your folder, merging the branch replaced the real folder with a link to itself.
+- The README and `doctor` no longer ask you to allow 12-hour background commands. The terminal, desktop app and VS Code have no limit. Unattended sessions still stop them after two hours by default.
+
+### Fixed
+
+- **A review stays in its window after `/clear`, `/branch`, `/resume` and a plugin reload**, with its decision buttons, Stop button, selected task and settings. Before, `/clear` lost it.
+- **A failed or stopped review no longer blocks commits.** The guard also leaves linked worktrees and nested repositories alone, and its message says how to go on.
+- **Builds work in projects with submodules.** `finish` failed for good once a submodule was checked out in the worktree. Now a clean checkout is fine. `finish` stops when it finds files, commits or stashes there that would be lost.
+- **A paid answer is kept** when the runner is interrupted while Codex exits, and when Git cannot read the worktree after a build turn. The Stop button still discards the current answer.
+- The line above the prompt says `Sent to Claude` once you have decided.
+- Advice after a failure fits the failure: sign in, wait for the limit to reset, or wait for your word after a stop. The pane and `status` show the reason from Codex, not just an exit code.
+- Node below 22 is refused before a paid turn, not after it.
+
+### Upgrading from 0.19.0
+
+- Let running rounds finish first. The new pane shows a round started by 0.19.0 as lost, although it still runs.
+- Then run `/reload-plugins` or open a new session and ask Claude for `status`. Commands printed earlier still call 0.19.0, whose `finish` deletes ignored files.
+- A build in a project Codex does not know needs Codex CLI 0.169 or newer. Older versions are now refused.
+- `doctor` now exits with 1 when Node is below 22, or when Codex is your default engine and signed out.
+
+### Not verified
+
+- Checked on macOS with Codex CLI 0.179.0 and a local stand-in for the model. The pane was checked in a live Claude Code 2.1.356 window. No paid turn was run with the final code. The automated tests run on Linux in CI.
+- agy was tested with a stand-in only.
+- The secret check can miss secrets, such as a password in a new `secrets.py`. It reads new files, not edits to existing files or the old text of removed ones.
+
 ## 0.19.0 (2026-12-22)
 
 Token counts in the pane: what each round really used, and what Claude spent on the task.
