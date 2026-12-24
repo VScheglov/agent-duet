@@ -2,6 +2,29 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.21.0 (2026-12-24)
+
+When a review stops although nobody disagrees, you now get one clear question. Before, the pane asked you to side with Codex or with Claude, showed Claude's technical notes as its position, and sometimes no position at all.
+
+### Added
+
+- **“Continue the review?”** When the rounds run out, or Codex keeps finding problems while Claude agrees and fixes them, the pane asks one question about the whole review. It says why the review stopped and lists in plain words what nobody has rechecked. Under each button is what it does: **3 more rounds** or **End as is**. A build asks the same way.
+- **Claude answers first.** It fixes the new findings before you are asked, and no paid round starts until you choose.
+- **End as is.** Ends a review or a build without another round. The report names the fixes nobody rechecked and the issues left open. `verify` checks the files you accepted, and `finish` records your decision in the commit. Nothing says that the reviewer approved.
+- **Plain explanations.** The reviewer describes every open issue in one sentence for someone who does not read code. In a dispute both sides do. The technical answers stay in the issue rows and the report.
+
+### Changed
+
+- An ordinary `reply` at the round limit records Claude's answers and asks you. It used to fail.
+- After **3 more rounds** the next question comes after three rounds. A stall used to stop the review again after every round.
+- For `disputed` and `needs-user`, Claude has to name the outcome of its side and explain it in plain words.
+- A review that the owner ended starts another round only with `--max-rounds`.
+
+### Fixed
+
+- A settled deadlock no longer stops every later round as a deadlock.
+- The dispute card says why you are asked. If one side gave no label, its button still says what happens.
+
 ## 0.20.0 (2026-12-24)
 
 Fixes from an audit before a wider announcement: a first build that works without setup, a review that survives `/clear`, and a stop when a new file looks like a secret or a merge would replace your files.
