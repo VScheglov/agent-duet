@@ -18,7 +18,7 @@
 | `sounds/` | Fallback sounds for when the Claude app is unavailable; `node sounds/make.mjs` synthesizes them again |
 | `assets/` | README images; `assets/capture/pane.mjs` redraws the pane images from a scripted demo review |
 | `tests/` | `run.mjs`: runner and policy; `mod.mjs`: the module on a stand-in for Claude Code's plugin runtime; `pane.test.tsx`: the pane rendered through Claude Code's own plugin test kit |
-| `~/.local/state/agent-duet/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md`, optional `claude-usage.json` with Claude's counters by round |
+| `~/.local/state/agent-duet/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md`, `ignored/` with ignored files kept by `finish`, optional `claude-usage.json` with Claude's counters by round |
 | `refs/agent-duet/<id>/` | Git refs in the reviewed repository keep code and build snapshot trees reachable for recorded rounds and pending attempts |
 
 New session folders are private (mode `0700`). When loading an older folder, the runner tries to remove any group and other permissions and preserves stricter owner permissions. Finishing a build or discarding a session removes its snapshot refs. On `start` in the repository, the runner prunes refs belonging to the current session storage directory when a session folder is gone or its idle state has not changed for 30 days. Other storage directories manage their own refs. If Git has already collected a needed tree, use `reply` to review the current content again, or `review` in a build. If an interrupted code review has lost its pending snapshot, use `retry --fresh` to submit the current files.

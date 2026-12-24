@@ -162,7 +162,7 @@ The runner checks that the registered worktree is on the build branch at the exp
 
 If the build branch has moved, `finish` (including `--unreviewed`) and `discard` stop. In the build worktree, inspect the commits with the printed `git log --oneline <base>..<branch>` command. You can finish the branch by hand. To continue with the runner, save the current tip on another branch, run `git reset --soft <base>` in the build worktree, and rerun the original command. The soft reset preserves the index and working files.
 
-When no mode or profile decides, a Codex build requests `workspace-write` for its worktree. A build stops on an explicit read-only choice. The summary lists ignored files that stay off the branch. `finish` keeps ignored work in the session folder. It stops before committing if merging could overwrite ignored files in your checkout. See [Verification](verification.md).
+When no mode or profile decides, a Codex build requests `workspace-write` for its worktree. A build stops on an explicit read-only choice. The summary lists ignored files that stay off the branch. `finish` keeps ignored work in the session folder, with the exceptions listed in [Verification](verification.md). It stops before committing if merging could overwrite ignored files in your checkout.
 
 Changes made after approval come back as a new review round; see [Verification and integrity checks](verification.md#verification-and-integrity-checks). Instructions for Claude are in `references/build.md`.
 

@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { codexSetup, stderrCause } from '../scripts/codex.mjs';
@@ -68,6 +68,29 @@ function fixture() {
   };
   const calls = () => fs.existsSync(log) ? json(log).calls : [];
   return { dir, repo, file, git, script, home, env, calls, state, states, run };
+}
+
+const sub = 'modules/lib';
+function addSubmodule({ dir, git }, nested = false) {
+  const source = path.join(dir, 'source');
+  git('init', '-q', '-b', 'main', source);
+  write(path.join(source, 'lib.js'), 'original');
+  write(path.join(source, '.gitignore'), '*.log\n');
+  git('-C', source, 'add', '.');
+  git('-C', source, 'commit', '-qm', 'library');
+  if (nested) {
+    const child = path.join(dir, 'child');
+    git('clone', '-q', source, child);
+    git('-C', source, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', child, 'nested');
+    git('-C', source, 'commit', '-qm', 'nested submodule');
+  }
+  git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, sub);
+  git('commit', '-qm', 'add submodule');
+  return source;
+}
+
+function merge(out) {
+  execFileSync('sh', ['-c', out.match(/^Merge: (git .*)$/m)[1]]);
 }
 
 export async function safeguardTests(test) {
@@ -422,6 +445,7 @@ export async function safeguardTests(test) {
     assert.equal(looksSecret('secrets.yml', 'token: plaintext\nprotected: |\n  $ANSIBLE_VAULT;1.1;AES256'), 'name');
   });
 
+  const vault = 'api_key: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  1234\n';
   await scenario('key headers near long imports and template-only secrets are safe', () => {
     const example = "const header = '-----BEGIN PRIVATE KEY-----';\n"
       + "import verify from 'project/components/authentication/credentials/verify';";
@@ -431,9 +455,112 @@ export async function safeguardTests(test) {
       assert.equal(looksSecret('secret.yaml', manifest), null);
       assert.equal(looksSecret('secret.yaml', manifest + '  password: visible\n'), 'name');
     }
-    const vault = 'api_key: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  1234\n';
-    assert.equal(looksSecret('secrets.yml', vault), null);
-    assert.equal(looksSecret('secrets.yml', vault + 'access_token: visible\n'), 'name');
+    assert.equal(looksSecret('secrets.yml', vault), 'name');
+  });
+
+  await test('inline vault text never excuses a readable neighbour', () => {
+    for (const other of ['password: !unsafe visible', 'pass: $6$salt$hash', 'tokens:\n  - visible',
+      'access: {key: visible}', 'url: redis://user:pass@host', 'psk: visible']) {
+      assert.equal(looksSecret('secrets.yml', vault + other), 'name', other);
+      assert.equal(looksSecret('secrets.yml', other + '\n' + vault), 'name', other);
+    }
+  });
+
+  await test('a mixed Secret cannot hide plain values behind a template or SOPS marker', () => {
+    const enc = 'ENC[AES256_GCM,data:...]';
+    const template = '"{{ .Values.key }}"';
+    assert.equal(looksSecret('secrets.yml', 'psk: visible\nadmin: ' + enc), 'name');
+    assert.equal(looksSecret('secrets.yml', 'admin: visible\n# {{ note }}'), 'name');
+    assert.equal(looksSecret('secrets.yml', 'admin: ' + enc + '\nsops:\n  key_name: account'), null);
+    assert.equal(looksSecret('secrets.yml', 'admin: ' + template + '\npsk: ' + template), null);
+    const inline = 'kind: Secret\nstringData: {api_key: ' + template + ', psk: ';
+    assert.equal(looksSecret('secrets.yml', inline + 'visible}'), 'name');
+    assert.equal(looksSecret('secrets.yml', inline + enc + '}'), null);
+    assert.equal(looksSecret('secrets.yml', 'kind: Secret\ndata:\n{{- if .Values.admin }}\n  admin: visible\n{{- end }}'), 'name');
+  });
+
+  await test('Secret data is checked apart from SOPS metadata, comments and other documents', () => {
+    const neighbours = '---\nkind: ExternalSecret\nspec:\n  remoteRef:\n    key: db\n'
+      + '---\nkind: ServiceAccount\nsecrets:\n  - secretName: app\n';
+    for (const field of ['data', 'stringData']) {
+      for (const value of ['{{ .Values.token }}', 'ENC[AES256_GCM,data:...]']) {
+        const manifest = 'kind: Secret\n' + field + ':\n  # password: example\n  token: ' + value + '\n';
+        const meta = 'sops:\n  azure_kv:\n    - key_name: account\n';
+        assert.equal(looksSecret('secrets.yaml', manifest + meta + neighbours), null);
+        assert.equal(looksSecret('secrets.yaml', neighbours + '---\n' + manifest), null);
+        const config = 'kind: ConfigMap\ndata:\n  key: config\n---\n';
+        assert.equal(looksSecret('secrets.yaml', config + manifest), null);
+        for (const clear of ['password: visible', 'psk: visible', 'url: redis://user:pass@host', 'key: visible # {{ template }}',
+          'private: |\n    visible', 'password: $6$salt$hash']) {
+          assert.equal(looksSecret('secrets.yaml', config + manifest + '  ' + clear), 'name', clear);
+        }
+      }
+    }
+  });
+
+  await test('a 100 KB Secret key with a long run of dashes is quick to check', () => {
+    const text = 'kind: Secret\ndata:\n  key: ENC[...]\n  ' + '-'.repeat(100 * 1024 - 64) + 'keykeykey';
+    const start = performance.now();
+    looksSecret('secrets.yml', text);
+    assert.ok(performance.now() - start < 500);
+  });
+
+  await test('passwords in neighbouring manifests, annotations and templated Secret keys are checked', () => {
+    const secret = 'kind: Secret\nstringData:\n  key: {{ .Values.key }}\n';
+    const check = doc => looksSecret('templates/secrets.yaml', secret + '---\n' + doc);
+    for (const doc of ['kind: ConfigMap\ndata:\n  DB_PASSWORD: hunter2', 'kind: HelmRelease\nspec:\n  token: visible',
+      'kind: Secret\nmetadata:\n  annotations:\n    example.org/token: visible', 'kind: Secret\ndata:\n  {{ $key }}: hunter2',
+      'kind: Secret\nmetadata: {annotations: {token: visible}}', 'kind: ConfigMap\ndata: {key: config, профиль_token: visible}',
+      'kind: ConfigMap\ndata:\n  "db.passwd": visible', 'kind: HelmRelease\nspec:\n  passphrase: visible',
+      'kind: ConfigMap\ndata:\n  DB_PASSWORD: |-\n    visible', 'kind: Secret\rdata:\r  id: visible',
+      'kind: ConfigMap\ndata:\n  admin-pass: visible']) assert.equal(check(doc), 'name', doc);
+    for (const doc of ['kind: ExternalSecret\nspec:\n  remoteRef:\n    key: db', 'kind: ServiceAccount\nsecrets:\n  - name: token',
+      'kind: SecretStore\nspec:\n  key: config', 'kind: ConfigMap\ndata:\n  key: config',
+      'kind: ConfigMap\ndata: {password: "{{ .Values.password }}", token: ENC[AES256_GCM,data:...]}',
+      'kind: SealedSecret\nspec:\n  encryptedData:\n    password: ciphertext', 'kind: ConfigMap\ndata:\n  password: ENC[...]',
+      'kind: ConfigMap\ndata:\n  DB_PASSWORD: |-\n    {{ .Values.password }}\n  key: config',
+      'kind: HelmRelease\nspec:\n  token: {{ .Values.token }}']) assert.equal(check(doc), null, doc);
+  });
+
+  await test('template lines never switch off the check of a Secret, and keys beside it count', () => {
+    const secret = 'kind: Secret\nstringData:\n  a: "{{ .a }}"\n';
+    const stops = ['{% if prod %}\n  stripe-secret: visible\n{% endif %}\n', '{{- /*\nNote: rotate this\n*/ -}}\n  stripe-secret: visible\n',
+      '{{- /*\nNote: {{ .Values.apiKey }}\n*/ -}}\n  stripe-secret: visible\n',
+      '{{- /*\n#### 90 days */}}\n  stripe-secret: visible\n{{- /* end */}}\n',
+      '  # Start with {{\n  stripe-secret: visible\n  # End with }}\n',
+      '  password: {% raw %}visible{% endraw %}\n', '---\nkind: ConfigMap\ndata:\n  AWS_SECRET_ACCESS_KEY: visible\n',
+      '---\nkind: HelmRelease\nspec:\n  client_secret: visible\n'];
+    const passes = ['{% for k in keys %}\n  {{ k }}: "{{ v }}"\n{% endfor %}\n', '  {{- /*\nNote: rotate this\n*/ -}}\n  b: {{ .b }}\n',
+      '---\nkind: ConfigMap\ndata:\n  clientSecret: "$oidc.okta.clientSecret"\n',
+      '  b: {{ include "x" (dict\n    "a" .b\n  ) }}\n', '---\nkind: ConfigMap\ndata:\n  clientSecret: $oidc.okta.clientSecret\n'];
+    for (const text of stops) assert.equal(looksSecret('secrets.yaml', secret + text), 'name', text);
+    for (const text of passes) assert.equal(looksSecret('secrets.yaml', secret + text), null, text);
+    assert.equal(looksSecret('secrets.yaml', 'open: "{{"\npassword: visible\nclose: "}}"\n'), 'name');
+    assert.equal(looksSecret('secrets.yml', '\uFEFF$ANSIBLE_VAULT;1.1;AES256\n6162\n'), null);
+  });
+
+  await test('neither a template in a comment nor an ExternalSecret excuses a neighbouring password', () => {
+    const config = 'kind: ConfigMap\ndata:\n  DB_PASSWORD: hunter2';
+    assert.equal(looksSecret('secrets.yaml', config + ' # {{ example }}\n'), 'name');
+    assert.equal(looksSecret('secrets.yaml', 'kind: ExternalSecret\n---\n' + config), 'name');
+  });
+
+  await test('Secret block indicators, JSON punctuation and SOPS field names are not clear values', () => {
+    for (const text of ['kind: Secret\nstringData:\n  config: |\n    {\n      "token": "{{ .Values.token }}"\n    }',
+      'kind: Secret\nstringData:\n  config: |2-\n    {{ .Values.config }}',
+      'alice@example.com: ENC[...]', 'пользователь: ENC[...]', '"user name": ENC[...]']) {
+      assert.equal(looksSecret('secrets.yml', text), null, text);
+      assert.equal(looksSecret('secrets.yml', text.replace(/\{\{.*\}\}|ENC\[.*\]/, 'visible') + '\n# ENC[...]'), 'name', text);
+    }
+  });
+
+  await test('long Secret comments with a carriage return and padded passwords are quick to check', () => {
+    for (const text of ['kind: Secret\ndata:\n  key: ENC[...]' + ' #'.repeat(51000) + '\rend',
+      'kind: ConfigMap\ndata:\n  password:' + ' '.repeat(102000) + '{{ .Values.password }}']) {
+      const start = performance.now();
+      looksSecret('secrets.yaml', text);
+      assert.ok(performance.now() - start < 500);
+    }
   });
 
   await scenario('secret samples, the read cap and the file cap', ({ file, repo }) => {
@@ -1670,8 +1797,458 @@ export async function safeguardTests(test) {
     assert.ok(!fs.existsSync(state));
   });
 
-  for (const mixed of [false, true]) {
-    await scenario('merge separates paths from the base and the delegate, mixed=' + mixed, ({ dir, file, git, run, script }) => {
+  const ignoresCase = fs.existsSync(path.join(here, 'SAFEGUARDS.MJS'));
+  for (const link of [sub, 'modules', ...(ignoresCase ? ['MODULES'] : [])]) {
+    await scenario('merge protects the owner when a link replaces ' + link, x => {
+      const { git, file, script, run, state, calls } = x;
+      addSubmodule(x);
+      write(file(sub + '/lib.js'), 'owner');
+      write(script, [{ replaceDir: link, link: [file(link), link], reply: { request_check } }]);
+      const summary = run(build, spec);
+      assert.match(summary, /finish will stop[^]*your checkout has submodules/);
+      assert.ok(summary.includes(JSON.stringify(link)));
+      assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*submodules/);
+      assert.match(calls()[0].prompt, /submodule folders/);
+      assert.equal(read(file(sub + '/lib.js')), 'owner');
+      const { cwd, subject } = state();
+      fs.unlinkSync(path.join(cwd, link));
+      fs.mkdirSync(path.join(cwd, sub), { recursive: true });
+      merge(run(['finish', '--unreviewed']));
+      assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', subject.branch));
+      assert.equal(read(file(sub + '/lib.js')), 'owner');
+    });
+  }
+
+  await scenario('a file left in an empty submodule is named and kept until the folder is emptied', x => {
+    const { run, state, script, git } = x;
+    const source = addSubmodule(x);
+    const file = sub + '/notes';
+    write(script, [{ write: { [file]: 'delegate' }, reply: { request_check } }]);
+    const summary = run(build, spec);
+    assert.match(summary, /finish will stop[^]*modules\/lib\/notes/);
+    const { cwd, subject } = state();
+    assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*modules\/lib/);
+    assert.equal(read(path.join(cwd, file)), 'delegate');
+    const dir = path.join(cwd, sub);
+    fs.chmodSync(dir, 0o111);
+    try { assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*modules\/lib/); }
+    finally { if (fs.existsSync(dir)) fs.chmodSync(dir, 0o755); }
+    fs.unlinkSync(path.join(cwd, file));
+    // A change to just the gitlink does not replace the owner's checkout.
+    git('-C', source, 'commit', '--allow-empty', '-qm', 'new version');
+    const next = git('-C', source, 'rev-parse', 'HEAD');
+    git('-C', cwd, 'update-index', '--cacheinfo', '160000,' + next + ',' + sub);
+    run(['finish', '--unreviewed']);
+    assert.equal(git('rev-parse', subject.branch + ':' + sub), next);
+    assert.ok(!fs.existsSync(cwd));
+  });
+
+  await scenario('finish removes only a clean checkout of the recorded submodule', x => {
+    const { run, state, script, git, file } = x;
+    addSubmodule(x, true);
+    write(file(sub + '/lib.js'), 'owner');
+    const metadata = git('-C', sub, 'rev-parse', '--absolute-git-dir');
+    const original = () => [read(file('.git/config')), read(file(sub + '/.git')), read(file(sub + '/lib.js')),
+      read(path.join(metadata, 'config')), read(path.join(metadata, 'HEAD')), git('-C', sub, 'show-ref'), git('-C', sub, 'status', '--porcelain')];
+    const before = original();
+    write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+    run(build, spec);
+    run(review, approve);
+    const { cwd } = state();
+    git('-C', cwd, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init', '--recursive');
+    for (const name of ['extra.log', 'extra.txt', 'nested/extra.log', 'nested/extra.txt']) {
+      const extra = path.join(cwd, sub, name);
+      write(extra, 'delegate');
+      // Naming the files keeps the reader from emptying the folder, which would bring back the old version.
+      for (const out of [run(['status']), run(['finish'], '', 2)]) {
+        assert.match(out, /finish (?:will stop|stopped)[^]*keep the submodule folder itself/);
+        assert.ok(out.includes(JSON.stringify(sub + '/' + name)));
+        assert.ok(!out.includes(JSON.stringify(sub + '/nested')));
+      }
+      assert.equal(read(extra), 'delegate');
+      fs.unlinkSync(extra);
+    }
+    run(['finish']);
+    assert.ok(!fs.existsSync(cwd));
+    assert.deepEqual(original(), before);
+  });
+
+  for (const kind of ['detached commit', 'tagged commit', 'stash']) {
+    await scenario('finish protects a submodule ' + kind + ' even after restoring the recorded commit', x => {
+      const { git, script, run, state } = x;
+      const source = addSubmodule(x);
+      write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+      run(build, spec);
+      run(review, approve);
+      const { cwd } = state();
+      git('-C', cwd, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init');
+      const dir = path.join(cwd, sub);
+      const inside = (...args) => git('-C', dir, ...args);
+      const store = inside('rev-parse', '--absolute-git-dir');
+      write(path.join(dir, 'lib.js'), 'local');
+      let saved;
+      if (kind === 'stash') {
+        const base = inside('rev-parse', 'HEAD');
+        inside('stash', 'push', '-q');
+        saved = inside('rev-parse', 'refs/stash');
+        inside('checkout', '-q', 'refs/stash');
+        inside('checkout', '-q', base);
+      } else {
+        inside('commit', '-qam', 'local');
+        saved = inside('rev-parse', 'HEAD');
+        if (kind === 'tagged commit') {
+          inside('tag', 'local');
+          inside('reset', '--keep', '-q', 'HEAD^');
+        } else inside('checkout', '-q', 'HEAD^');
+      }
+      assert.equal(inside('status', '--porcelain'), '');
+      for (const out of [run(['status']), run(['finish'], '', 2)]) {
+        assert.match(out, /finish (?:will stop|stopped)/);
+        assert.ok(out.includes(JSON.stringify(store)));
+        assert.match(out, /Push the commits if the owner approves, and drop the stashes/);
+        assert.match(out, /submodule update --init -- <submodule folder>/);
+      }
+      assert.equal(inside('show', saved + ':lib.js'), 'local');
+      if (kind === 'stash') {
+        // Emptying the checkout leaves the stash in the worktree's Git directory.
+        fs.rmSync(dir, { recursive: true });
+        fs.mkdirSync(dir);
+        const out = run(['finish'], '', 2);
+        assert.match(out, /finish stopped.*modules\/lib.*stash/i);
+        // The printed way out: delete the Git folder it names.
+        assert.ok(store.startsWith(x.file('.git/worktrees/')) && out.includes(JSON.stringify(store)));
+        fs.rmSync(store, { recursive: true });
+        run(['finish']);
+      } else {
+        assert.equal(inside('remote', 'get-url', 'origin'), source);
+        inside('push', '-q', 'origin', saved + ':refs/heads/saved');
+        run(['finish']);
+        assert.equal(git('-C', source, 'show', 'saved:lib.js'), 'local');
+      }
+    });
+  }
+
+  for (const kind of ['untouched beside a release tag', 'moved to a release tag', 'amended and pushed']) {
+    await scenario('a submodule ' + kind + ' does not block finish', x => {
+      const { git, script, run, state } = x;
+      const source = addSubmodule(x);
+      // Release tools often tag a commit that no branch contains.
+      git('-C', source, 'checkout', '-q', '--detach');
+      git('-C', source, 'commit', '--allow-empty', '-qm', 'release');
+      git('-C', source, 'tag', 'v1');
+      git('-C', source, 'checkout', '-q', 'main');
+      write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+      run(build, spec);
+      run(review, approve);
+      const { cwd, subject } = state();
+      git('-C', cwd, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init');
+      const dir = path.join(cwd, sub);
+      const inside = (...args) => git('-C', dir, ...args);
+      if (kind.startsWith('moved')) {
+        inside('checkout', '-q', 'v1');
+        write(path.join(dir, 'test.log'), 'output');
+        assert.match(run(['finish'], '', 2), /modules\/lib\/test\.log/);
+        assert.match(inside('clean', '-ndx'), /test\.log/);
+        inside('clean', '-fdx');
+        assert.equal(inside('rev-parse', 'HEAD'), inside('rev-parse', 'v1'));
+      }
+      if (kind.startsWith('amended')) {
+        // The first commit is made on the detached checkout that git submodule update leaves.
+        inside('commit', '--allow-empty', '-qm', 'first');
+        inside('switch', '-qc', 'fix');
+        // Looking at another branch in between does not leave the commit behind.
+        inside('checkout', '-q', 'v1');
+        inside('checkout', '-q', 'fix');
+        inside('commit', '--allow-empty', '--amend', '-qm', 'second');
+        inside('push', '-q', 'origin', 'fix');
+        inside('checkout', '-q', 'v1');
+        assert.doesNotMatch(run(['status']), /finish will stop/);
+        inside('checkout', '-q', 'fix');
+      }
+      const version = inside('rev-parse', 'HEAD');
+      assert.doesNotMatch(run(['status']), /finish will stop/);
+      if (!kind.startsWith('untouched')) {
+        assert.match(run(['finish']), /content is back for review/);
+        run(review, approve);
+      }
+      run(['finish']);
+      assert.equal(git('rev-parse', subject.branch + ':' + sub), version);
+    });
+  }
+
+  for (const change of ['update', 'shallow update', 'addition']) {
+    await scenario('a published submodule ' + change + ' goes through review and reaches the branch', x => {
+      const { git, run, state, script } = x;
+      const source = addSubmodule(x);
+      write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+      run(build, spec);
+      run(review, approve);
+      const { cwd, subject } = state();
+      git('-C', source, 'commit', '--allow-empty', '-qm', 'next');
+      const next = git('-C', source, 'rev-parse', 'HEAD');
+      const file = change === 'addition' ? 'other' : sub;
+      const local = ['-C', cwd, '-c', 'protocol.file.allow=always'];
+      if (change === 'addition') git(...local, 'submodule', 'add', '-q', source, file);
+      else {
+        const shallow = change === 'shallow update';
+        git(...local, '-c', 'submodule.' + sub + '.url=' + pathToFileURL(source).href,
+          'submodule', 'update', '-q', '--init', '--remote', ...(shallow ? ['--depth', '1'] : []));
+        assert.equal(git('-C', path.join(cwd, file), 'rev-parse', '--is-shallow-repository'), String(shallow));
+      }
+      assert.equal(git('-C', path.join(cwd, file), 'rev-parse', 'HEAD'), next);
+      assert.doesNotMatch(run(['status']), /finish will stop/);
+      assert.match(run(['finish']), /back for review/);
+      assert.equal(git('rev-parse', subject.branch), subject.base);
+      run(review, approve);
+      run(['finish']);
+      assert.equal(git('rev-parse', subject.branch + ':' + file), next);
+    });
+  }
+
+  await scenario('finish checks for ignored submodule files created by a commit hook', x => {
+    const { git, script, run, state, file } = x;
+    addSubmodule(x);
+    write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+    run(build, spec);
+    const { cwd, subject } = state();
+    git('-C', cwd, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init');
+    const hook = file('.git/hooks/post-commit');
+    write(hook, '#!/bin/sh\necho work > modules/lib/generated.log\n');
+    fs.chmodSync(hook, 0o755);
+    assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*modules\/lib/);
+    assert.equal(read(path.join(cwd, sub, 'generated.log')), 'work\n');
+    assert.equal(git('rev-parse', subject.branch), subject.base);
+    // Even without remote-tracking refs, the original commit is known to the base.
+    fs.unlinkSync(hook);
+    git('-C', path.join(cwd, sub), 'remote', 'remove', 'origin');
+    fs.rmSync(path.join(cwd, sub), { recursive: true });
+    fs.mkdirSync(path.join(cwd, sub));
+    run(['finish', '--unreviewed']);
+    assert.ok(!fs.existsSync(cwd));
+  });
+
+  await scenario('a nested repository with a commit blocks finish', ({ run, state, script, calls }) => {
+    write(script, [{ linked: 'nested', reply: { request_check } }]);
+    assert.match(run(build, spec), /finish will stop[^]*"nested"/);
+    assert.doesNotMatch(calls()[0].prompt, /submodule folders/);
+    assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*"nested"/);
+    assert.equal(read(path.join(state().cwd, 'nested/a')), 'original\n');
+  });
+
+  for (const staged of [false, true]) {
+    await scenario('moving a nested .git out leaves the files for review, staged=' + staged, ({ dir, file, git, script, run, state }) => {
+      const hook = file('.git/hooks/post-checkout');
+      write(hook, '#!/bin/sh\nset -e\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\ngit init -q web\n'
+        + 'echo app > web/app\ngit -C web add app\ngit -C web commit -qm app\n');
+      fs.chmodSync(hook, 0o755);
+      write(script, [{ stage: staged ? ['web'] : undefined, reply: { request_check } }]);
+      assert.match(run(build, spec), /finish will stop[^]*"web"/);
+      fs.unlinkSync(hook);
+      const { cwd, subject } = state();
+      fs.renameSync(path.join(cwd, 'web/.git'), path.join(dir, 'history'));
+      if (staged) {
+        assert.match(run(['status']), /finish will stop[^]*"web\/app"/);
+        assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*web\/app/);
+        git('-C', cwd, 'restore', '--staged', '--', 'web');
+        assert.equal(git('-C', cwd, 'ls-files', '--stage', '--', 'web'), '');
+      }
+      for (const out of [run(['status']), run(review, approve)]) assert.doesNotMatch(out, /finish will stop/);
+      assert.match(run(['finish']), /back for review/);
+      run(review, approve);
+      run(['finish']);
+      assert.equal(git('show', subject.branch + ':web/app'), 'app');
+    });
+  }
+
+  await scenario('a tracked folder with its own repository keeps its history', x => {
+    const { run, git, state, script, file } = x;
+    const source = addSubmodule(x);
+    write(file('nested/a'), 'tracked');
+    git('add', 'nested');
+    git('commit', '-qm', 'tracked folder');
+    write(script, [{ reply: { request_check } }]);
+    run(build, spec);
+    const { cwd } = state();
+    const nested = path.join(cwd, 'nested');
+    git('-C', nested, 'init', '-q');
+    git('-C', nested, 'add', '.');
+    git('-C', nested, 'commit', '-qm', 'local history');
+    // Even a clean copy of the exact submodule commit can hold local branches.
+    fs.cpSync(source, path.join(cwd, sub), { recursive: true });
+    git('-C', path.join(cwd, sub), 'branch', 'local');
+    for (const out of [run(['status']), run(['finish', '--unreviewed'], '', 2)]) {
+      assert.match(out, /finish (?:will stop|stopped)[^]*"nested"/);
+      assert.match(out, /"modules\/lib"/);
+    }
+    assert.equal(git('-C', nested, 'log', '-1', '--format=%s'), 'local history');
+    assert.equal(git('-C', path.join(cwd, sub), 'rev-parse', 'local'), git('-C', source, 'rev-parse', 'HEAD'));
+  });
+
+  await scenario('a broken submodule pointer can be repaired without losing the answer', x => {
+    const { run, script, calls, state, git } = x;
+    addSubmodule(x);
+    write(script, [{ write: { [sub + '/.git']: 'gitdir: ../missing\n' }, reply: { request_check, summary: 'first answer' } }]);
+    assert.match(run(build, spec, 1), /missing[^]*answer is saved/);
+    fs.unlinkSync(path.join(state().cwd, sub, '.git'));
+    assert.match(run(['retry']), /first answer/);
+    assert.equal(calls().length, 1);
+    // A valid pointer to the owner's clean checkout must not vouch for the files here.
+    const dir = path.join(state().cwd, sub);
+    write(path.join(dir, '.git'), 'gitdir: ' + git('-C', sub, 'rev-parse', '--absolute-git-dir') + '\n');
+    write(path.join(dir, 'notes'), 'delegate');
+    assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*modules\/lib/);
+    assert.equal(read(path.join(dir, 'notes')), 'delegate');
+  });
+
+  for (const fresh of [false, true]) {
+    await scenario('retry after a nested repository without a commit, fresh=' + fresh, ({ dir, git, script, run, calls, state }) => {
+      const empty = path.join(dir, 'empty');
+      git('init', '-q', empty);
+      const command = 'node --test';
+      write(script, [
+        { write: { 'nested/.git': 'gitdir: ' + path.join(empty, '.git') + '\n', 'nested/b': 'work' }, commands: [{ command }],
+          reply: { request_check, summary: 'first answer', checks: [{ command, outcome: 'passed', note: '' }], gaps: [] } },
+        { reply: { request_check, summary: 'new answer' } },
+      ]);
+      const failure = run(build, spec, 1);
+      for (const out of [failure, run(['status'])]) assert.match(out, /nested[^]*answer is saved[^]*retry/);
+      assert.equal(state().round, 0);
+      assert.equal(calls().length, 1);
+      if (!fresh) assert.match(run(['retry'], '', 1), /answer is saved/);
+      fs.unlinkSync(path.join(state().cwd, 'nested/.git'));
+      const out = run(fresh ? ['retry', '--fresh'] : ['retry']);
+      assert.match(out, fresh ? /new answer/ : /first answer/);
+      assert.equal(calls().length, fresh ? 2 : 1);
+      const [round] = state().rounds;
+      assert.equal(round.threadId, calls().at(-1).threadId);
+      assert.ok(round.usage.input_tokens > 0);
+      if (!fresh) assert.equal(round.verification.checks[0].confirmation, 'confirmed');
+      assert.equal(git('show', round.snapshot.tree + ':nested/b'), 'work');
+    });
+  }
+
+  for (const history of ['unborn', 'newer', 'older']) {
+    await scenario('merge protects ignored paths from the base, history=' + history, ({ git, env, file, script, run }) => {
+      const root = git('rev-parse', 'HEAD'), without = git('write-tree');
+      write(file('private'), 'base');
+      git('add', 'private');
+      const withFile = git('write-tree');
+      git('rm', '--cached', 'private');
+      let base;
+      if (history === 'unborn') {
+        base = git('commit-tree', withFile, '-p', root, '-m', 'base');
+        git('update-ref', '-d', 'refs/heads/main');
+        git('read-tree', '--empty');
+      } else {
+        // Two independent merges of the same parents resolve the path differently.
+        env.GIT_COMMITTER_DATE = history === 'newer' ? '2024-01-03T00:00Z' : '2024-01-01T00:00Z';
+        const left = git('commit-tree', withFile, '-p', root, '-m', 'left');
+        env.GIT_COMMITTER_DATE = '2024-01-02T00:00Z';
+        const right = git('commit-tree', without, '-p', root, '-m', 'right');
+        delete env.GIT_COMMITTER_DATE;
+        base = git('commit-tree', withFile, '-p', left, '-p', right, '-m', 'base');
+        git('update-ref', 'refs/heads/main', git('commit-tree', without, '-p', right, '-p', left, '-m', 'owner'));
+        assert.deepEqual(new Set(git('merge-base', '--all', 'HEAD', base).split('\n')), new Set([left, right]));
+      }
+      write(file('.gitignore'), '/private\n');
+      write(file('private'), 'owner');
+      write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+      assert.match(run([...build, '--base', base], spec), /finish will stop\. The base already has these paths[^]*"private"/);
+      assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*"private".*The delegate must not remove them/);
+      assert.equal(read(file('private')), 'owner');
+    });
+  }
+
+  await scenario('merge protects untracked paths in a sparse checkout only', ({ git, file, script, run }) => {
+    write(file('outside/local'), 'owner');
+    write(script, [{ write: { 'outside/local': 'work' }, reply: { request_check } }]);
+    run(build, spec);
+    git('sparse-checkout', 'init', '--cone');
+    git('sparse-checkout', 'set', 'src');
+    assert.match(run(['status']), /finish will stop[^]*untracked files[^]*"outside\/local"/);
+    assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*untracked files.*"outside\/local"/);
+    git('sparse-checkout', 'disable');
+    assert.doesNotMatch(run(['status']), /finish will stop/);
+    run(['finish', '--unreviewed']);
+    assert.equal(read(file('outside/local')), 'owner');
+  });
+
+  await scenario('merge treats brackets literally beside a tracked match', ({ file, git, run, script }) => {
+    write(file('data/i.json'), 'tracked');
+    git('add', 'data/i.json');
+    git('commit', '-qm', 'tracked');
+    write(file('.gitignore'), '/data/*.json\n');
+    write(file('data/[id].json'), 'owner');
+    write(script, [{ write: { 'data/[id].json': 'work' }, reply: { request_check } }]);
+    assert.match(run(build, spec), /finish will stop[^]*"data\/\[id\]\.json"/);
+    assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*"data\/\[id\]\.json"/);
+  });
+
+  await scenario('merge names a link in place of a parent folder', ({ file, dir, run, script }) => {
+    write(file('.gitignore'), '/parent\n');
+    fs.symlinkSync(dir, file('parent'));
+    write(script, [{ write: { 'parent/child': 'work' }, reply: { request_check } }]);
+    for (const out of [run(build, spec), run(['finish', '--unreviewed'], '', 2)]) {
+      assert.match(out, /"parent\/child" \(in the way: "parent"\)/);
+    }
+  });
+
+  if (ignoresCase) {
+    await scenario('merge recognises the spelling on a case-insensitive disk', ({ file, script, run }) => {
+      write(file('.gitignore'), '*.local\n');
+      write(file('Data/notes.local'), 'owner');
+      write(script, [{ write: { data: 'work' }, reply: { request_check } }]);
+      assert.match(run(build, spec), /finish will stop[^]*"data"/);
+      assert.match(run(['finish', '--unreviewed'], '', 2), /finish stopped.*"data"/);
+    });
+  }
+
+  await scenario('a missing linked checkout can be put back before finish', ({ dir, git, run, state, script }) => {
+    const linked = path.join(dir, 'linked');
+    git('worktree', 'add', '-q', '--detach', linked);
+    write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+    run(build, spec, 0, linked);
+    const { id } = state();
+    run([...review, '--session', id], approve);
+    git('worktree', 'remove', linked);
+    for (const command of ['finish', 'status', 'discard']) {
+      const out = run([command, '--session', id], '', 2);
+      assert.ok(out.includes(linked), out);
+      assert.match(out, /no longer exists.*git worktree add/);
+    }
+    git('worktree', 'add', '-q', '--detach', linked);
+    run(['finish', '--session', id]);
+    assert.equal(state().phase, 'finished');
+  });
+
+  await scenario('printed merge quotes dollars, quotes and backticks for sh', ({ repo, dir, run, script }) => {
+    const special = path.join(dir, "repo $HOME ' `:`");
+    fs.renameSync(repo, special);
+    write(script, [{ write: { b: 'work' }, reply: { request_check } }]);
+    run(build, spec, 0, special);
+    merge(run(['finish', '--unreviewed'], '', 0, special));
+    assert.equal(read(path.join(special, 'b')), 'work');
+  });
+
+  await scenario('staging advice restores eleven staged deletions after renames are undone on disk', ({ file, script, run, git, state }) => {
+    const names = Array.from({ length: 11 }, (_, i) => 'path-' + i);
+    for (const name of names) write(file(name), name);
+    git('add', ...names);
+    git('commit', '-qm', 'paths');
+    fs.mkdirSync(file('moved'));
+    git('mv', ...names, 'moved');
+    for (const name of names) fs.renameSync(file('moved/' + name), file(name));
+    write(script, [{ reply: approve }]);
+    run(code);
+    const command = run(['verify'], '', 1).match(/^git -C .* add .*$/m)[0];
+    execFileSync('sh', ['-c', command]);
+    assert.equal(git('write-tree'), state().approval.tree);
+    assert.match(command, / add -A$/);
+    run(['verify']);
+  });
+
+  for (const conflict of ['base', 'mixed', 'edited']) {
+    await scenario('merge separates paths from the base and the delegate, conflict=' + conflict, ({ dir, file, git, run, script }) => {
       const feature = path.join(dir, 'feature');
       git('worktree', 'add', '-q', '-b', 'feature', feature);
       write(path.join(feature, 'config/local.json'), 'feature');
@@ -1679,11 +2256,12 @@ export async function safeguardTests(test) {
       git('-C', feature, 'commit', '-qm', 'config on feature');
       write(file('.gitignore'), '/config/\n');
       write(file('config/local.json'), 'owner');
-      if (mixed) write(file('config/added.json'), 'other');
-      write(script, [{ write: { b: 'work', 'config/added.json': 'delegate' }, reply: { request_check } }]);
+      if (conflict === 'mixed') write(file('config/added.json'), 'other');
+      const edits = conflict === 'edited' ? { 'config/local.json': 'changed' } : { 'config/added.json': 'delegate' };
+      write(script, [{ write: { b: 'work', ...edits }, reply: { request_check } }]);
       for (const out of [run([...build, '--base', 'feature'], spec), run(['status']), run(['finish', '--unreviewed'], '', 2)]) {
-        assert.match(out, /The base already has these paths[^]*"config\/local.json"[^]*The delegate did not change them and must not remove them/);
-        if (mixed) {
+        assert.match(out, /The base already has these paths[^]*"config\/local.json"[^]*The delegate must not remove them/);
+        if (conflict === 'mixed') {
           assert.match(out, /The branch adds or changes these paths[^]*"config\/added.json"[^]*Have the delegate leave the paths out/);
         } else assert.doesNotMatch(out, /Have the delegate leave the paths out/);
       }
@@ -1733,7 +2311,9 @@ export async function safeguardTests(test) {
     git('rm', '--cached', 'local.txt');
     git('commit', '-qm', 'untracked');
     write(file('.git/info/exclude'), '/local.txt\n');
-    assert.match(run(review, approve), /finish will stop[^]*"local.txt"/);
+    const summary = run(review, approve);
+    assert.match(summary, /finish will stop\. The base already has these paths[^]*"local.txt"[^]*must not remove/);
+    assert.doesNotMatch(summary, /Have the delegate leave/);
     assert.match(run(['finish'], '', 2), /finish stopped.*"local.txt"/);
     assert.equal(read(file('local.txt')), 'owner');
   });
@@ -1821,9 +2401,9 @@ export async function safeguardTests(test) {
     for (const name of names) write(file(name), 'fixed');
     run(answer, fixed);
     const out = run(['verify'], '', 1);
-    const command = out.match(/^git -C .* add -u$/m)[0];
+    const command = out.match(/^git -C .* add -A$/m)[0];
     assert.match(run(['status']), /index still contains unapproved changes: .*"path-09" and 1 more/);
-    assert.match(out, /If the owner staged only part of a file, ask first/);
+    assert.match(out, /If the owner staged only part of the changes, ask first/);
     execFileSync('sh', ['-c', command]);
     run(['verify']);
     for (const name of names) assert.equal(git('show', ':' + name), 'fixed');

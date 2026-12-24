@@ -1053,6 +1053,9 @@ function git(args, { cwd, env, allowFail = false, encoding = 'utf8', maxBuffer =
     env: env ? { ...process.env, ...env } : process.env,
   });
   if (sample && (r.status === 0 || r.error?.code === 'ENOBUFS')) return { stdout: r.stdout.subarray(0, maxBuffer).toString() };
+  if (r.error?.code === 'ENOENT' && cwd && !fs.existsSync(cwd)) {
+    throw Object.assign(new UsageError(`The folder ${cwd} no longer exists. If it was a Git worktree, add it again at the same path with git worktree add, then rerun the command.`), { code: 'ENOENT' });
+  }
   if (r.error) throw r.error;
   if (r.status !== 0 && !allowFail) throw new Error(`git ${args.join(' ')}: ${(r.stderr || '').trim()}`);
   return r;
@@ -1256,6 +1259,30 @@ function divergentStagedPaths(cwd, tree) {
 }
 
 const quotedPaths = (paths) => paths.map((file) => JSON.stringify(file)).join(', ');
+
+// Submodules of the index or of a tree: path -> commit.
+function gitlinks(cwd, tree, folders) {
+  const args = tree ? ['ls-tree', folders ? '-rt' : '-r', '-z', tree] : ['ls-files', '--stage', '-z'];
+  const links = new Map();
+  for (const entry of git(args, { cwd }).stdout.split('\0')) {
+    if (entry.startsWith('040000 ')) folders?.push(entry.slice(entry.indexOf('\t') + 1));
+    if (entry.startsWith('160000 ')) links.set(entry.slice(entry.indexOf('\t') + 1), entry.match(/[0-9a-f]{40,}/)[0]);
+  }
+  return links;
+}
+
+function parents(file) {
+  const dirs = [];
+  for (let i = file.indexOf('/'); i >= 0; i = file.indexOf('/', i + 1)) dirs.push(file.slice(0, i));
+  return dirs;
+}
+
+function folderEntries(dir) {
+  try { return fs.readdirSync(dir); } catch (err) {
+    // An unreadable folder cannot be assumed empty. Removal can change its permissions.
+    return ['ENOENT', 'ENOTDIR'].includes(err.code) ? [] : null;
+  }
+}
 
 function pathStates(st, approved, current) {
   const cwd = st.kind === 'build' ? st.subject.repo : st.cwd;
@@ -2858,7 +2885,8 @@ function applyAuthorReply(st, reply, round, activeIssues) {
 
 function workspaceText(st) {
   const { worktree, branch, base, repo } = st.subject;
-  return `Worktree (work only here): ${worktree}\nBranch: ${branch}, started from ${base.slice(0, 10)} of the repository ${repo}`;
+  return `Worktree (work only here): ${worktree}\nBranch: ${branch}, started from ${base.slice(0, 10)} of the repository ${repo}`
+    + (gitlinks(repo, base).size ? '\nThe branch carries no files from submodule folders. Leave them as they are: do not fill, link or replace them. If the work needs them, say so.' : '');
 }
 
 function issuesForAuthor(activeIssues) {
@@ -2900,6 +2928,7 @@ async function runBuildTurn(st, round, review) {
 
 async function submitBuildTurn(st, round, review) {
   clearApproval(st);
+  if (st.pending?.answer) return recordBuildTurn(st, round, st.pending.answer);
   const conversation = await roundConversation(st, round);
   await prepareCodex(st, conversation);
   restoreSnapshotRefs(st);
@@ -2923,7 +2952,6 @@ async function submitBuildTurn(st, round, review) {
   if (round > 1 && !conversation.threadId) prompt = restoreContext(st, round, initial(), prompt);
   const retry = !!st.pending;
   const release = await beginAttempt(st, round, { ...conversation, review });
-  const { startedAt } = st.pending;
 
   let res;
   try {
@@ -2936,27 +2964,35 @@ async function submitBuildTurn(st, round, review) {
     release();
   }
   let problem = turnProblem(st, res);
-  let reply = null;
   if (!problem) {
     try {
-      reply = normalizeAuthorReply(readJSON(res.out));
+      normalizeAuthorReply(readJSON(res.out));
     } catch (err) {
       problem = `unreadable ${engineName(st)} reply: ${err.message}`;
     }
   }
   if (problem) failTurn(st, round, problem, res);
+  return recordBuildTurn(st, round, res);
+}
 
+async function recordBuildTurn(st, round, res) {
+  let snapshot;
+  try { snapshot = takeSnapshot(st, round); } catch (err) {
+    st.pending.answer = res; // Paid for. retry only has to take the snapshot.
+    failTurn(st, round, `Git cannot read the worktree: ${err.message}. The answer is saved, and retry will not start another turn. `
+      + 'If a nested .git is in the way, move it somewhere safe outside the worktree', {});
+  }
+  const reply = normalizeAuthorReply(readJSON(res.out));
   st.codex.threadId = res.threadId;
-  applyAuthorReply(st, reply, round, activeIssues);
+  applyAuthorReply(st, reply, round, openIssues(st));
   st.round = round;
-  const snapshot = takeSnapshot(st, round);
   retainSnapshot(st, round, snapshot.tree);
   st.rounds.push({
     n: round,
     author: { summary: reply.summary, tests: reply.tests, questions: reply.questions, request_check: reply.request_check },
     verification: await roundVerification(st, round, reply, res),
     snapshot,
-    startedAt,
+    startedAt: st.pending.startedAt,
     finishedAt: now(),
     codexModel: st.pending?.codexModel ?? null,
     ...engineRoundResult(st, res),
@@ -2971,57 +3007,172 @@ async function submitBuildTurn(st, round, review) {
 }
 
 // Git may overwrite ignored files even with --no-overwrite-ignore on a non-fast-forward merge.
-// Check the actual checkout, including a file in place of a parent or a directory in place of a file.
+// Compare what a merge writes with what stands there in the checkout, under the names on disk.
 function mergeWarning({ repo, base }, tree, preview = false) {
-  // A different base may already contain files missing from the owner's branch.
-  // An orphan or unborn branch has no commit in common with it.
-  const common = git(['merge-base', 'HEAD', base], { cwd: repo, allowFail: true }).stdout.trim() || base;
-  const tracked = new Set(), submodules = new Set();
-  for (const entry of git(['ls-files', '--stage', '-z'], { cwd: repo }).stdout.split('\0')) {
-    (entry.startsWith('160000 ') ? submodules : tracked).add(entry.slice(entry.indexOf('\t') + 1));
-  }
-  const candidates = new Map(), dirs = [];
-  for (const added of diffPaths(repo, '--diff-filter=AMT', common, tree)) {
+  const list = (...args) => git(args, { cwd: repo }).stdout.split('\0').filter(Boolean);
+  const setting = name => git(['config', '--type=bool', name], { cwd: repo, allowFail: true }).stdout.trim() === 'true';
+  // Crossed merges leave several common commits, an orphan branch none. An unborn branch receives every file.
+  const common = git(['merge-base', '--all', 'HEAD', base], { cwd: repo, allowFail: true }).stdout.split('\n').filter(Boolean);
+  if (!common.length) common.push(hasHead(repo) ? base : git(['hash-object', '-t', 'tree', '/dev/null'], { cwd: repo }).stdout.trim());
+  const written = to => new Set(common.flatMap(from => [...diffPaths(repo, '--diff-filter=AMT', from, to)]));
+  const submodules = gitlinks(repo), kept = submodules.size ? gitlinks(repo, tree) : submodules;
+  const inWay = new Map(); // path of the branch -> what stands there in the checkout
+  for (const added of written(tree)) {
     let file = '';
     for (const part of added.split('/')) {
       file = file ? file + '/' + part : part;
       const stat = fs.lstatSync(path.join(repo, file), { throwIfNoEntry: false });
-      // Git handles submodule conflicts itself. check-ignore cannot look inside one.
-      if (!stat || (stat.isDirectory() && submodules.has(file))) break;
+      // Git refuses to write over files in a submodule. A link or a file in its place deletes the folder.
+      if (!stat || (stat.isDirectory() && submodules.has(file) && (file !== added || kept.has(file)))) break;
       if (stat.isDirectory() && file !== added) continue;
-      if (!stat.isDirectory() && tracked.has(file)) break; // Git itself protects tracked files.
-      if (stat.isDirectory()) dirs.push(file);
-      if (!candidates.has(file)) candidates.set(file, []);
-      candidates.get(file).push(added);
+      inWay.set(added, file);
       break;
     }
   }
-  if (!candidates.size) return '';
-  const result = git(['check-ignore', '--stdin', '-z'],
-    { cwd: repo, input: [...candidates.keys()].map(file => './' + file).join('\0') + '\0', allowFail: true });
-  if (![0, 1].includes(result.status)) throw new Error('Could not check ignored files before merge: ' + result.stderr.trim());
-  const conflicts = new Set(result.stdout.split('\0').filter(Boolean).map(file => file.replace(/^\.\//, '')));
-  for (const dir of dirs) {
-    if (!conflicts.has(dir) && git(['--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z', '--', dir],
-      { cwd: repo }).stdout) conflicts.add(dir);
+  if (!inWay.size) return '';
+  // Git protects untracked files that are not ignored, except in a sparse checkout.
+  const sparse = setting('core.sparseCheckout');
+  const fold = setting('core.ignoreCase') ? s => s.normalize('NFC').toLowerCase() : s => s;
+  const loose = new Set(), above = new Set();
+  for (const entry of list('ls-files', '--others', ...(sparse ? [] : ['--ignored', '--exclude-standard']), '--directory', '-z')) {
+    loose.add(fold(entry).replace(/\/$/, ''));
+    for (const dir of parents(fold(entry))) above.add(dir);
   }
-  if (!conflicts.size) return '';
-  const paths = [...conflicts].flatMap(file => candidates.get(file));
-  const changed = diffPaths(repo, base, tree);
-  const lines = [preview ? 'finish will stop.' : 'finish stopped.'];
-  for (const [names, intro, advice] of [
-    [paths.filter(p => changed.has(p)), 'The branch adds or changes these paths',
-      'Have the delegate leave the paths out. Only if the branch needs them, ask the owner to move their files away first.'],
+  const atRisk = file => loose.has(file) || above.has(file) || parents(file).some(dir => loose.has(dir));
+  const inside = [...submodules.keys()].filter(sub => folderEntries(path.join(repo, sub))?.length !== 0).map(fold);
+  const holdsSubmodule = file => inside.some(sub => sub === file || sub.startsWith(file + '/'));
+  // The owner may have stopped tracking a path that was already present at the merge base.
+  const additions = diffPaths(repo, '--diff-filter=A', base, tree), added = [], based = [], replaced = [];
+  for (const [p, file] of inWay) {
+    if (holdsSubmodule(fold(file))) replaced.push(p);
+    else if (atRisk(fold(file))) (additions.has(p) ? added : based).push(p);
+  }
+  const files = ', and your checkout has ' + (sparse ? 'untracked' : 'ignored') + ' files there:';
+  const lines = [];
+  for (const [paths, intro, advice] of [
+    [added, 'The branch adds or changes these paths' + files,
+      'Have the delegate leave the paths out. Only if the branch needs them, ask the owner to move their copies away first.'],
     // Without these paths, the merge would delete them from the branch the build started from.
-    [paths.filter(p => !changed.has(p)), 'The base already has these paths',
-      'The delegate did not change them and must not remove them. Ask the owner to move their files away first.'],
+    [based, 'The base already has these paths' + files,
+      'The delegate must not remove them. Ask the owner to move their copies away first.'],
+    [replaced, 'The branch replaces these folders, and your checkout has submodules there:',
+      'Have the delegate put the submodules back as they were. Only if the branch needs the change, ask the owner to save and remove the folders first.'],
   ]) {
-    if (!names.length) continue;
-    lines.push(intro + ', and your checkout has ignored files there:'
-      + (preview ? '\n' + data(pathList(names)) + '\n' : ' ' + pathList(names) + '. ')
-      + 'Git would replace them when you merge. ' + advice);
+    if (!paths.length) continue;
+    const names = pathList(paths, p => JSON.stringify(p) + (inWay.get(p) === p ? '' : ' (in the way: ' + JSON.stringify(inWay.get(p)) + ')'));
+    lines.push(intro + (preview ? '\n' + data(names) + '\n' : ' ' + names + '. ') + 'Git would replace them when you merge. ' + advice);
   }
-  return lines.join(' ');
+  return lines.length ? [preview ? 'finish will stop.' : 'finish stopped.', ...lines].join(' ') : '';
+}
+
+function modulesPath(worktree) {
+  const modules = git(['rev-parse', '--git-path', 'modules'], { cwd: worktree }).stdout.trimEnd();
+  return path.resolve(worktree, modules);
+}
+
+// Names can have several components. A submodule can itself have submodules.
+function* submoduleStores(dir) {
+  if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const child = path.join(dir, entry.name);
+    if (fs.lstatSync(path.join(child, 'HEAD'), { throwIfNoEntry: false })?.isFile()) {
+      yield child;
+      yield* submoduleStores(path.join(child, 'modules'));
+    } else yield* submoduleStores(child);
+  }
+}
+
+// Commits and stashes made in a submodule lie here and are deleted with the worktree.
+function localCommits(store, recorded) {
+  const inside = (...args) => git(['--git-dir', store, '--work-tree=.', ...args], { cwd: store, allowFail: true });
+  // Checking out a stash to inspect it does not make it safe to remove.
+  if (inside('show-ref', '--verify', '--quiet', 'refs/stash').status !== 1) return true;
+  // Only the reflog tells a commit made here from a published one: release tags often lie on no branch.
+  const log = inside('log', '-g', '--no-show-signature', '--format=%H %gs', 'HEAD').stdout.split('\n').filter(Boolean);
+  const moved = /^\S+ (?:(?:clone|checkout|reset|fetch|branch)\b|(?:merge|pull)\b.*: Fast-forward$)/;
+  const cloned = / clone: /.test(log.at(-1));
+  const ids = log.map(entry => entry.split(' ', 1)[0]);
+  const made = new Set(ids.filter((id, i) => !moved.test(log[i])));
+  if (cloned && !made.size) return false;
+  // The log is newest first, so the first entry of a commit is the last time it was current.
+  // A checkout or reset can leave a local commit behind. An amend or rebase replaces it on purpose.
+  const left = ids.filter((id, i) => i && made.has(id) && ids.indexOf(id) === i && /^\S+ (?:checkout|reset):/.test(log[i - 1]));
+  // A release checked out before or after a local commit is still a published version.
+  const head = cloned && !made.has(ids[0]) ? [] : ['HEAD'];
+  const local = inside('rev-list', '-n1', '--ignore-missing', ...head, '--branches', ...left, '--not', '--remotes', ...recorded);
+  return local.status !== 0 || !!local.stdout;
+}
+
+// Files in a checked-out submodule that its commit does not have, or null for any other repository.
+function submoduleChanges(dir, modules) {
+  // A standalone .git directory may hold local history even with a clean status.
+  if (!fs.lstatSync(path.join(dir, '.git')).isFile()) return null;
+  const inside = (...args) => git(args, { cwd: dir, allowFail: true });
+  // A copied gitfile can make status inspect a different checkout. A linked worktree is no submodule.
+  const [top, store = ''] = inside('rev-parse', '--show-toplevel', '--absolute-git-dir').stdout.split('\n');
+  if (top !== dir || !store.startsWith(modules + path.sep)) return null;
+  const status = inside('--no-optional-locks', 'status', '--porcelain=v1', '-z', '--no-renames', '--ignored', '--untracked-files=all', '--ignore-submodules=none');
+  return status.status === 0 ? status.stdout.split('\0').filter(Boolean).map(entry => entry.slice(3)) : null;
+}
+
+// Only an empty submodule or a clean checkout can be safely removed.
+// mergeWarning covers a link in place of the folder.
+function submoduleFilesAtRisk(worktree, tree, modules) {
+  const folders = [], links = gitlinks(worktree, tree, folders);
+  const staged = links.size ? gitlinks(worktree) : links;
+  // git add -A can keep indexing existing files even after git init inside their folder.
+  const filled = folders.filter(file => fs.existsSync(path.join(worktree, file, '.git')) && !obstruction(worktree, file + '/'));
+  for (const file of links.keys()) {
+    if (obstruction(worktree, file + '/')) continue;
+    const dir = path.join(worktree, file);
+    const entries = folderEntries(dir);
+    if (entries?.length === 0) continue;
+    if (entries && !entries.includes('.git')) {
+      // Once its .git is gone, a folder the index does not know as a submodule is an ordinary one.
+      if (staged.has(file)) for (const entry of entries) filled.push(file + '/' + entry);
+      continue;
+    }
+    const changes = entries && submoduleChanges(dir, modules);
+    if (!changes) {
+      filled.push(file);
+      continue;
+    }
+    // Even --ignored omits ignored files inside a nested submodule.
+    const children = submoduleFilesAtRisk(dir, 'HEAD', modules);
+    // The parent status also names the nested submodule itself. Only its changed files need cleaning.
+    const containers = new Set(children.flatMap(parents));
+    for (const child of changes) if (!containers.has(child)) filled.push(file + '/' + child);
+    for (const child of children) filled.push(file + '/' + child);
+  }
+  return filled;
+}
+
+function submoduleWarning({ worktree, base }, tree, preview = false) {
+  const modules = modulesPath(worktree);
+  const filled = submoduleFilesAtRisk(worktree, tree, modules);
+  // This Git data stays even after the submodule folder was emptied.
+  const stores = [...submoduleStores(modules)];
+  const recorded = stores.length ? [...gitlinks(worktree, base).values()] : [];
+  const local = stores.filter(store => localCommits(store, recorded));
+  if (!filled.length && !local.length) return '';
+  const names = pathList([...local, ...filled]);
+  return (preview ? 'finish will stop.' : 'finish stopped.')
+    + ' These paths contain work or Git data that would be lost in a submodule or nested repository:'
+    + (preview ? '\n' + data(names) + '\n' : ' ' + names + '. ')
+    + (filled.length ? 'Save what is needed outside the worktree, then delete or restore these files, but keep the submodule folder itself. '
+      + 'If they cannot be restored, empty the folder, which brings back the old version. '
+      + 'If a nested repository belongs to this project, keep its files, unstage any new submodule entry and move its .git outside the worktree. ' : '')
+    + (local.length ? 'A path in .git/worktrees holds commits or stashes made in a submodule. Run git stash and git push inside that path. '
+      + 'Save what is needed outside the worktree first. Push the commits if the owner approves, and drop the stashes. '
+      + 'To discard them, or if finish still stops after the push, delete that folder and empty the submodule folder. '
+      + 'That brings back the old version. If the build changes it, run git submodule update --init -- <submodule folder> and check out the published commit again.' : '');
+}
+
+// Git never removes a worktree without force once a submodule was checked out there.
+function needsForce(worktree) {
+  return fs.existsSync(modulesPath(worktree))
+    || [...gitlinks(worktree).keys()].some(file => fs.existsSync(path.join(worktree, file, '.git')));
 }
 
 function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = false) {
@@ -3039,7 +3190,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
     ...(requestDecision ? [] : requestCheckLines(st)),
   ];
   const advice = [];
-  let collision;
+  let blocked = false;
   if (fs.existsSync(worktree)) {
     try {
       const ignored = ignoredFiles(worktree, git);
@@ -3049,8 +3200,11 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
       if (ignored.large.length) advice.push('finish deletes a folder it does not keep. If the work needs a file from it, have the delegate move that file out first.');
     } catch (err) { L.push('WARNING: Could not check ignored files. Inspect the worktree before finish. ' + err.message); }
     try {
-      collision = mergeWarning(st.subject, last.snapshot.tree, true);
-      if (collision) advice.push(collision);
+      for (const check of [mergeWarning, submoduleWarning]) {
+        const stop = check(st.subject, last.snapshot.tree, true);
+        if (stop) advice.push(stop);
+        blocked ||= !!stop;
+      }
     } catch (err) { advice.push('WARNING: Could not check for files at risk on merge.', data(err.message)); }
   }
   if (st.phase === 'awaiting-review') {
@@ -3147,7 +3301,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
       L.push('The worktree already differs from the reviewed snapshot; finish will send these paths back for review.',
         ...pathStateLines(approvalCheck.paths));
     }
-    const next = collision ? 'Finish is blocked, see above. After that is settled, ask the owner, then:' : 'Ready. Ask the owner, then:';
+    const next = blocked ? 'Finish is blocked, see above. After that is settled, ask the owner, then:' : 'Ready. Ask the owner, then:';
     L.push('', `${next} node "${SELF}" finish --session ${st.id} (commit on ${branch}, remove the worktree) or discard`);
   }
   L.push('', `Report: ${path.join(sessionDir(st.id), 'report.md')}`);
@@ -3309,8 +3463,8 @@ async function cmdFinish(o) {
     }
     requireSnapshot(st, (st.approval ?? st.lastApproval)?.tree);
     const current = snapshotTree(st, `finish-${process.pid}`);
-    const collision = mergeWarning(st.subject, current);
-    if (collision) throw new UsageError(collision);
+    const blocked = mergeWarning(st.subject, current) || submoduleWarning(st.subject, current);
+    if (blocked) throw new UsageError(blocked);
     const staged = divergentStagedPaths(worktree, current);
     if (staged.length) {
       const paths = quotedPaths(staged.slice(0, 10));
@@ -3375,7 +3529,14 @@ async function cmdFinish(o) {
       checkBuildWorktree(st, { expectedHead: head, removing: true });
       const conflict = committedTree !== current && mergeWarning(st.subject, committedTree);
       if (conflict) throw new UsageError(conflict);
-      finish.ignored = keepIgnored(worktree, sessionDir(st.id), git, () => removeWorktree(st, false));
+      finish.ignored = keepIgnored(worktree, sessionDir(st.id), git, () => {
+        const force = needsForce(worktree);
+        // A hook can leave ignored files inside a submodule without making the parent dirty.
+        const warning = submoduleWarning(st.subject, committedTree);
+        if (warning) throw new UsageError(warning);
+        if (force && dirty()) throw new Error('the worktree changed during finish');
+        removeWorktree(st, force);
+      });
     } catch (err) {
       if (fs.existsSync(worktree)) {
         checkBuildWorktree(st, { expectedHead: head });
@@ -3398,9 +3559,9 @@ async function cmdFinish(o) {
     console.log([
       `agent-duet ${st.id}: ${branch} is at ${head.slice(0, 10)}; the worktree is removed.`,
       ...approvalReportLines(st),
-      `Look:  git -C "${repo}" log --stat ${base.slice(0, 10)}..${branch}`,
-      `Merge: git -C "${repo}" merge --no-overwrite-ignore ${branch}`,
-      `Drop:  git -C "${repo}" branch -D ${branch}`,
+      `Look:  git -C ${shellQuote(repo)} log --stat ${base.slice(0, 10)}..${branch}`,
+      `Merge: git -C ${shellQuote(repo)} merge --no-overwrite-ignore ${branch}`,
+      `Drop:  git -C ${shellQuote(repo)} branch -D ${branch}`,
     ].join('\n'));
   } finally {
     release();
@@ -3818,8 +3979,8 @@ function requestCheckLines(st) {
   return L;
 }
 
-function pathList(paths) {
-  return quotedPaths(paths.slice(0, 10)) + (paths.length > 10 ? ' and ' + (paths.length - 10) + ' more' : '');
+function pathList(paths, name = p => JSON.stringify(p)) {
+  return paths.slice(0, 10).map(name).join(', ') + (paths.length > 10 ? ' and ' + (paths.length - 10) + ' more' : '');
 }
 
 function stagedAdvice(st, staged, matches) {
@@ -3828,9 +3989,11 @@ function stagedAdvice(st, staged, matches) {
   if (matches) {
     // Git refuses a path behind a link that has replaced its folder.
     const paths = [...new Set(staged.map(p => obstruction(st.cwd, p) || p))];
-    lines.push('Stage the approved files, then run verify again. This replaces what is staged for them. '
-      + 'If the owner staged only part of a file, ask first:',
-      'git -C ' + shellQuote(st.cwd) + ' add ' + (paths.length > 10 ? '-u' : '-- ' + paths.map(gitPath).join(' ')));
+    // The approved tree was built with add -A, so it also restores staged deletions.
+    const all = paths.length > 10;
+    lines.push((all ? 'Stage everything that was approved' : 'Stage the approved files') + ', then run verify again. This replaces what is staged '
+      + (all ? 'now. If the owner staged only part of the changes, ask first:' : 'for them. If the owner staged only part of a file, ask first:'),
+      'git -C ' + shellQuote(st.cwd) + ' add ' + (all ? '-A' : '-- ' + paths.map(gitPath).join(' ')));
   }
   return lines;
 }
@@ -4441,6 +4604,7 @@ async function cmdRetry(o) {
     if (o.fresh) {
       st.pending.threadId = null;
       st.pending.promptDelivered = false;
+      delete st.pending.answer;
       st.codex.threadId = null;
     }
     switchCodex(st, o);

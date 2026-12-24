@@ -5,11 +5,86 @@ const SAMPLE = /(^|[._-])(example|sample|template|tmpl|tpl|dist|defaults?|schema
 const names = new Set(['.netrc', '_netrc', '.pgpass', '.git-credentials', '.pypirc', '.htpasswd', 'credentials',
   'credentials.csv', 'kubeconfig', 'master.key', 'key.properties', 'keystore.properties', 'local.settings.json']);
 
-// A readable value in a field for a secret, beside template or encrypted values.
-const literal = /^[ \t-]*["']?[\w.-]*(?:pass|secret|token|key)[\w.-]*["']?:[ \t]+(?![^\n]*(?:\{\{|ENC\[))(?!["']?\$|["']{2}|[|>&*![{#])\S/im;
+const field = /^.*?:(?:[ \t]+|$)/;
+const comment = /(?:^|[ \t])#[^]*$/;
+const block = /^[|>][-+\d]*$/;
+const protectedPart = /ENC\[[^\[\]]*\]|\{\{[^{}]*\}\}|\$\{\w+\}/g;
+const secretKind = /^["']?kind["']?:[ \t]*["']?Secret\b/m;
+
+function readableValue(value) {
+  if (!value || block.test(value) || /^(?:""|''|[[\]{},]+)$/.test(value)) return false;
+  return !/\{\{|^["']?(?:ENC\[|\$\{?\w+\}?["']?$)/.test(value);
+}
+
+// Template actions and comments can span lines. A search for their ends stays quick on any text.
+function withoutTemplates(text) {
+  // Delimiters in YAML comments do not enclose the values on intervening lines.
+  text = text.replace(/^[ \t]*#(?!})[^\r\n]*/gm, line => /\*\/|[#}]}/.test(line) ? line : ''); // It can end a template comment.
+  // Helm comments can contain example actions. Hide the body before looking for the outer }}.
+  text = text.split('*/').map((part, i, parts) => i === parts.length - 1 ? part
+    : part.replace(/\{\{-?\s*\/\*[^]*$/, '{{/*')).join('*/');
+  for (const [open, close, mark] of [['{{', '}}', '{{}}'], ['{%', '%}', ''], ['{#', '#}', '']]) {
+    text = text.split(open).map((part, i) => {
+      // A quoted "{{" on its own is a setting for delimiters.
+      const end = i && !/^["']\s/.test(part) ? part.indexOf(close) : -1;
+      return !i ? part : end < 0 ? open + part : mark + part.slice(end + 2);
+    }).join('');
+  }
+  return text;
+}
+
+// Outside a Secret's data, settings and references often name keys. Check only names that hold the value itself.
+function clearPassword(doc) {
+  const password = /^([ \t]*(?:-[ \t]+)*)["']?[\p{L}\p{N}_./@-]*(?:pass(?:word|wd|phrase)?|token|(?:api|access|private)-?key|client-?secret|_(?:secret|key)(?:_base)?)["']?[ \t]*:[ \t]*/iu;
+  let indent = null;
+  for (const raw of doc.split(/\r\n?|\n/)) {
+    if (indent !== null) {
+      if (!raw.trim()) continue;
+      if (raw.search(/\S/) > indent) {
+        if (readableValue(raw.trim())) return true;
+        continue;
+      }
+      indent = null;
+    }
+    // Check inline mappings too, without splitting templates or encrypted values.
+    const line = raw.replace(comment, '');
+    const masked = line.includes('{') ? line.replace(protectedPart, 'ENC[]') : line;
+    for (const part of masked.includes('{') ? masked.split(/[{},]/) : [line]) {
+      const key = password.exec(part);
+      if (!key) continue;
+      // Test the value only once, even after a long run of spaces.
+      const value = part.slice(key[0].length).trim();
+      if (block.test(value)) indent = key[1].length;
+      else if (!/^(?:true|false|null|~)$|^[&*![{]|^(["']?)\$[\w.:-]+\1$/i.test(value) && readableValue(value)) return true;
+    }
+  }
+  return false;
+}
+
+// Inspect every key in a Secret's data. In plain secrets YAML only SOPS metadata is exempt.
+function readableSecret(doc, manifest) {
+  let data = !manifest;
+  for (const raw of doc.split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || line === '...') continue;
+    if (/^["']?[\p{L}\d_][^:]*:/u.test(raw)) {
+      data = manifest ? /^["']?(?:data|stringData)["']?[ \t]*:/.test(line) : !/^["']?sops["']?[ \t]*:/.test(line);
+    }
+    if (!data) continue;
+    // Include continuations of block scalars, and don't let a comment hide a clear value.
+    const value = line.replace(/^-(?:[ \t]+|$)/, '').replace(field, '').replace(comment, '').trim();
+    if (/^(?:\{(?!\{)|\[)/.test(value)) {
+      // Hide commas inside encrypted values and templates before checking inline siblings.
+      const members = value.slice(1, -1).replace(protectedPart, '{{}}').split(',');
+      if (members.some(item => readableValue(item.trim().replace(field, '')))) return true;
+    } else if (readableValue(value)) return true;
+  }
+  return false;
+}
 
 export function looksSecret(file, text) {
   const n = basename(file).toLowerCase();
+  text = text.replace(/^\uFEFF/, '');
   // Armored exports can have blank lines, version or encryption headers before the key.
   // A digit and a capital tell a key from a path or a long name.
   if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?!-----END)[^]){0,400}?(?=[a-zA-Z+/]{0,39}\d)(?=[a-z0-9+/]{0,39}[A-Z])[a-zA-Z0-9+/]{40}/.test(text)) return 'text';
@@ -20,7 +95,7 @@ export function looksSecret(file, text) {
     for (const line of text.split('\n')) {
       const match = /^\s*(?:export\s+)?(\w+)\s*=\s*(.*)$/.exec(line);
       if (!match || match[1] === 'PATH') continue;
-      const value = match[2].replace(/(?:^|\s+)#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
+      const value = match[2].replace(/(?:^|\s)#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
       if (value && !/^\$(?:\w+|\{\w+\}|\(.*\))$/.test(value)) return 'text';
     }
     return null;
@@ -34,10 +109,18 @@ export function looksSecret(file, text) {
   if (/^credentials.*\.json$/.test(n)) return /"[^"]*(?:private[_-]?key|secret|access[_-]?key|api[_-]?key|token|pass)[^"]*"[ \t]*:/i.test(text) ? 'text' : null;
   if (/^(service[-_]?account|client_secret).*\.json$/.test(n)) return 'name';
   if (/^secrets?\.(.*\.)?(json|yaml|yml|toml|env|properties|xcconfig|plist)$/.test(n)) {
-    const manifest = /^kind:[ \t]*["']?Secret\b/m.test(text), vault = text.includes('$ANSIBLE_VAULT');
-    if (vault || /ENC\[|\{\{/.test(text)) return (vault || manifest) && literal.test(text) ? 'name' : null;
-    if (manifest) return 'name';
-    return /^kind:[ \t]*["']?(?:SealedSecret|ExternalSecret)\b/m.test(text) ? null : 'name';
+    // Everything beside inline vault text is readable, whatever its name.
+    if (text.includes('$ANSIBLE_VAULT')) return 'name';
+    const protectedValues = /ENC\[|\{\{/.test(text);
+    if (!protectedValues && (secretKind.test(text) || !/^kind:[ \t]*["']?(?:SealedSecret|ExternalSecret)\b/m.test(text))) return 'name';
+    const yaml = /\.ya?ml$/.test(n);
+    for (const doc of withoutTemplates(text).split(/^---(?=\s|$)/m)) {
+      const manifest = secretKind.test(doc), kind = manifest || /^["']?kind["']?:/m.test(doc);
+      if (!manifest && !yaml) continue;
+      if (kind && !/^["']?kind["']?:[ \t]*["']?SealedSecret\b/m.test(doc) && clearPassword(doc)) return 'name';
+      if (protectedValues && (manifest || !kind) && readableSecret(doc, manifest)) return 'name';
+    }
+    return null;
   }
   if (/\.(p12|pfx|jks|keystore|kdbx|ppk|tfstate|tfstate\.backup|tfvars|tfvars\.json)$/.test(n)) return 'name';
   return null;
