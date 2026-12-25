@@ -112,6 +112,8 @@ export const ru: Locale = {
     failed: (n: number) => `${plural(n, 'Упала', 'Упали', 'Упало')} ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   },
   moreChecks: (shown: boolean, n: number) => shown ? 'Свернуть' : `Ещё ${n}`,
+  buildChecks: (shown: boolean, round: number, summary: string) =>
+    `${shown ? '▾' : '▸'} Раунд ${round} · Разбирает Claude · ${summary}`,
   reviewerProbes: (shown: boolean, engine: string, n: number) =>
     `${shown ? '▾' : '▸'} ${engine} воспроизвёл ${n === 1 ? 'проблему' : 'проблемы'}: ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   verificationConfirmed: (confirmed: number, total: number) => `Подтверждено ${confirmed} из ${total}`,
@@ -192,6 +194,8 @@ export const ru: Locale = {
   roundTime: (n: number) => `Раунд здесь занимает около ${n} мин.`,
   endReview: 'Ревью закроется без этой проверки, в отчёте это будет отмечено.',
   endBuild: 'Результат считается принятым, эти замечания останутся в отчёте.',
+  acceptGap: 'Выбрав «Закончить как есть», ты принимаешь и это расхождение с запросом.',
+  notReported: '(нет данных)',
   continueMessage: (id: string, choice: string, command: string, answerFirst: boolean) =>
     `agent-duet ${id}: выбираю «${choice}». ${answerFirst ? 'Сначала ответь на открытые замечания, потом выполни' : 'Выполни'} ${command}`,
   recordParked: 'Запиши только это решение через reply --responses - без нового раунда. Когда все отложенные вопросы решены, спроси, продолжать ли ревью.',

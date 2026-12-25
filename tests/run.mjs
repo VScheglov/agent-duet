@@ -1766,8 +1766,10 @@ for (const more of [false, true]) {
 
 await test('continuation: a parked decision at the limit costs no turn and keeps other answers', () => {
   const open = [issue('C1', 'open'), issue('C2', 'open'), issue('C3', 'open')];
-  scriptCodex([turn('revise', open), turn('approve', open.map(i => ({ ...i, status: 'resolved' })))]);
-  const sid = sessionId(duet(['start', '--kind', 'plan', '--subject', 'a.js', '--max-rounds', '1'], { env: realPolicy }).out);
+  const gap = { status: 'narrowed', notes: 'Missing JSON.' };
+  scriptCodex([turn('revise', open, gap), turn('approve', open.map(i => ({ ...i, status: 'resolved' })))]);
+  const sid = sessionId(duet(['start', '--kind', 'plan', '--subject', 'a.js', '--max-rounds', '1', '--brief', '-'],
+    { env: realPolicy, input: ownerBrief }).out);
   const send = (items) => duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input: responses('Updated.', items) });
   const park = id => ({ id, action: 'needs-user', choice: 'Keep names', plain: '  Names stay\treadable. ', note: 'See src/parser.js' });
   const first = send([{ id: 'C1', action: 'fixed', note: 'Fixed the export.' }, park('C2'), park('C3')]);
@@ -1776,6 +1778,7 @@ await test('continuation: a parked decision at the limit costs no turn and keeps
   assert.deepEqual(state(sid).decision.issues, ['C2', 'C3']);
   assert.doesNotMatch(first.out, /src\/parser|--max-rounds \d/);
   assert.match(first.out, new RegExp(`end the whole review as it is, run reply --session ${sid} --as-is`));
+  assert.match(first.out, /Answers already recorded[^]*End as is.*accepts[^]*Missing JSON[^]*--as-is/);
   assert.equal(send([{ id: 'C2', action: 'owner-decided', note: 'Keep this.' }]).code, 0);
   assert.deepEqual(state(sid).decision.issues, ['C3']);
   const question = send([{ id: 'C3', action: 'fixed', note: 'Added dates.' }]);
@@ -1929,9 +1932,17 @@ await test('continuation: a settled deadlock and an allowed round start the coun
     return { sid, send: (items, ...more) => duet(['reply', '--session', sid, '--responses', '-', ...more], { env: realPolicy, input: responses('x', items) }) };
   };
   const one = turn('revise', [issue('C1', 'open')]);
-  const deadlock = start(Array(4).fill(one));
+  const gap = { status: 'narrowed', notes: 'Missing JSON.' };
+  const brief = path.join(tmp, 'deadlock-brief');
+  fs.writeFileSync(brief, ownerBrief);
+  const deadlock = start(Array(4).fill({ reply: { ...one.reply, request_check: gap } }), '--brief', brief);
   deadlock.send([dispute]);
-  assert.match(deadlock.send([dispute]).out, /deadlock:/);
+  const stop = deadlock.send([dispute]).out;
+  for (const text of [stop, duet(['status', '--session', deadlock.sid]).out]) {
+    assert.match(text, /deadlock:/);
+    assert.match(text, /Missing JSON/);
+    assert.doesNotMatch(text, /End as is|--as-is/);
+  }
   const later = deadlock.send([{ id: 'C1', action: 'fixed', note: 'By owner decision.' }]);
   assert.equal(state(deadlock.sid).issues.C1.disputes, 0);
   assert.match(later.out, /Decision: CONTINUE — open: 1/, later.out);
@@ -3857,7 +3868,8 @@ await test('model: status keeps a recorded model, effort and tier across config 
   const failed = status();
   assert.match(failed, /^Model: test-b \(config\) · high \(config\) · Codex/m);
   assert.match(failed, /retry --session/);
-  assert.doesNotMatch(failed, /reply --session/, 'do not ask the owner to authorize the same round again');
+  assert.match(failed, new RegExp(`reply --session ${sid} --as-is`));
+  assert.doesNotMatch(failed, /reply --session [^\n]*--(?:max-rounds|responses)/, 'do not ask the owner to authorize the same round again');
   config('test-b');
   const retry = duet(['retry', '--session', sid], { env });
   assert.equal(retry.code, 0, retry.err);

@@ -1804,6 +1804,77 @@ await test('/duet accepts whole lines copied from every README, including the or
   }
 });
 
+// Draw the top of the inline terminal pane, accounting for the frame, gaps, wrapped
+// text and button chrome. A horizontal group wraps whole controls onto the next row.
+function demoRows(pane, columns, language) {
+  const words = new Intl.Segmenter(language, { granularity: 'word' });
+  const space = n => typeof n === 'number' ? n : n ? 1 : 0;
+  const draw = (node, width) => {
+    const p = node.props;
+    if (node.type === 'Button') {
+      const label = (p.hotkey ? p.hotkey + ': ' : '') + paneText(node);
+      assert.ok(cells(label) <= width, label);
+      return [label];
+    }
+    if (node.type === 'Text') {
+      const rows = [''];
+      for (const { segment } of words.segment(paneText(node))) {
+        if (cells(rows.at(-1) + segment) > width) rows.push(segment.trimStart());
+        else rows[rows.length - 1] += segment;
+      }
+      return rows;
+    }
+    assert.equal(node.type, 'Box');
+    const border = p.borderStyle ? 1 : 0;
+    const inner = width - 2 * (border + space(p.paddingX));
+    const frame = Array(border + space(p.paddingY)).fill('');
+    const vertical = p.flexDirection === 'column';
+    const gap = ' '.repeat(space(p.columnGap ?? p.gap));
+    const rows = [];
+    for (const child of node.children.filter(Boolean)) {
+      const part = draw(child, inner);
+      if (!vertical && rows.length && part.length === 1 && cells(rows.at(-1) + gap + part[0]) <= inner) {
+        rows[rows.length - 1] += gap + part[0];
+      } else {
+        if (rows.length) rows.push(...Array(space(p.rowGap ?? p.gap)).fill(''));
+        rows.push(...part);
+      }
+      if (child.props.key === 'demo-history') break;
+    }
+    return [...frame, ...rows, ...frame];
+  };
+  return draw(pane, columns);
+}
+
+await test('only the demo scrolls to the start, on open and after a choice, even on a limited host', async () => {
+  for (const mode of ['ok', 'missing', 'denied', 'throws', 'rejects']) {
+    const seen = [];
+    const scroll = mode === 'missing' ? undefined : args => {
+      seen.push(args);
+      if (mode === 'throws') throw new Error('unavailable');
+      if (mode === 'rejects') return Promise.reject(new Error('unsupported'));
+      return Promise.resolve(mode === 'denied' ? { drop: 'denied' } : {});
+    };
+    const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { scroll });
+    const pane = () => engine.render('Pane');
+    await engine.command('duet');
+    await engine.press(await pane(), 'demo');
+    await engine.hotkey(await pane(), '1');
+    assert.match(paneText(await pane()), /Your decision.*0123/);
+    await engine.command('duet', 'demo');
+    await engine.press(await pane(), 'pick-claude-C3');
+    assert.match(paneText(await pane()), /Your decision.*0456/);
+    assert.deepEqual(engine.toasts, []);
+    assert.deepEqual(seen, scroll ? Array(4).fill({ in: 'agent-duet', to: 'start' }) : []);
+    await engine.press(await pane(), 'leave-demo');
+    write(escalation('C1'));
+    await engine.tick();
+    await engine.hotkey(await pane(), '1');
+    assert.equal(engine.submitted.length, 1);
+    assert.equal(seen.length, scroll ? 4 : 0);
+  }
+});
+
 for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], ['ru', 'Демо', 'Движок по умолчанию'], ['zh', '演示', '默认引擎']]) {
   await test(`${language}: demo choices are pane-only, including fallback and widget`, async () => {
     for (const rejectRich of [false, 'validation', true]) {
@@ -1827,8 +1898,9 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
           const history = paneText(first);
           const choice = paneText(byKey(first, 'pick-codex-C3'));
           const other = paneText(byKey(first, 'pick-claude-C3'));
-          const order = [chip, 'acme/contacts-import', paneText(byKey(first, 'demo-notice')), 'anna@example.com',
-            choice, other, paneText(byKey(first, 'demo-hint')), 'C1 · Claude', 'C2 · Codex'];
+          const order = [chip, 'anna@example.com', choice, other, paneText(byKey(first, 'demo-choose')),
+            '020 7946 0123', '020 7946 0456', 'acme/contacts-import', paneText(byKey(first, 'demo-notice')),
+            paneText(byKey(first, 'demo-hint')), 'C1 · Claude', 'C2 · Codex'];
           let previous = -1;
           for (const item of order) {
             const at = history.indexOf(item);
@@ -1836,7 +1908,8 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
             previous = at;
           }
           assert.match(history, /3 .*10/);
-          const [choose, exit] = lines(byKey(first, 'demo-hint'));
+          const choose = paneText(byKey(first, 'demo-choose'));
+          const exit = paneText(byKey(first, 'demo-hint'));
           assert.match(choose, /1.*2.*(click the pane|щёлкни по панели|点击面板)/);
           assert.match(exit, /\/duet,? .*(leave the demo|выйти из демо|退出演示)/);
           assert.match(history, /twice|дважды|两次/);
@@ -2228,6 +2301,115 @@ await test('the status chip names every phase, with the timer or queue place whe
     assert.ok(tones.includes(status.props.backgroundColor), phase);
     assert.match(status.children.join(''), /^ .+ $/, phase);
     assert.match(status.children.join(''), words, phase);
+  }
+});
+
+await test('an ordinary author turn suggests continuing, a stop with an owner question does not', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  write({ decision: { action: 'continue', cause: 'stall', question: 'continue', issues: ['C1'] } });
+  await engine.tick();
+  assert.deepEqual(engine.suggested, []);
+  write({ round: 2 });
+  await engine.tick();
+  assert.deepEqual(engine.suggested, ['continue agent-duet']);
+});
+
+await test('each issue puts the buttons or receipt before the reason and the two positions', async () => {
+  for (const rejectRich of [false, true]) {
+    const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    const ids = ['C1', 'C2'];
+    const issues = Object.fromEntries(ids.map(id => [id, disputedIssue(id, { disputes: 2 })]));
+    write({ ...escalation(...ids), issues });
+    await engine.tick();
+    const draw = () => engine.render('Pane', { bodyColumns: 76 });
+    for (const sent of [false, true]) {
+      const pane = await draw();
+      for (const id of ids) {
+        const card = paneText(byKey(pane, 'esc-' + id));
+        const choice = sent ? 'Sent to Claude' : 'Codex is right[^]*Claude is right';
+        assert.match(card, new RegExp(id + ' · High[^]*Disputed 2 times[^]*Issue ' + id + '[^]*' + choice
+          + '[^]*disagreed twice[^]*Body of ' + id + '[^]*The caller checks'));
+        if (!sent) await engine.press(await draw(), 'pick-codex-' + id);
+      }
+      if (!sent) await engine.press(await draw(), 'send-decisions');
+    }
+  }
+});
+
+await test('the round limit covers both disputes and precedes the remaining picks and hint', async () => {
+  for (const rejectRich of [false, true]) {
+    const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    write({ phase: 'escalated', maxRounds: 1,
+      decision: { action: 'escalate', cause: 'round-limit', issues: ['C1', 'C2'], reason: 'round limit 1 reached' },
+      issues: { C1: disputedIssue('C1'), C2: disputedIssue('C2') } });
+    await engine.tick();
+    const pane = await engine.render('Pane');
+    const limit = byKey(pane, 'round-limit');
+    assert.equal(nodes(pane).filter(n => n.props.key === 'round-limit').length, 1);
+    for (const id of ['C1', 'C2']) assert.equal(byKey(byKey(pane, 'esc-' + id), 'round-limit'), undefined);
+    const text = paneText(pane);
+    assert.ok(text.indexOf(paneText(byKey(pane, 'esc-C2'))) < text.indexOf(paneText(limit)), text);
+    assert.match(text, /Round limit reached.*\nDecisions left: 2\nChanging the work needs one more round/);
+  }
+});
+
+await test('the continuation card and runner warn about the same uncovered request checks in saved sessions', async () => {
+  const narrowed = { status: 'narrowed', notes: 'Still missing JSON.' };
+  const matches = { status: 'matches', notes: 'All exports work.' };
+  const unclear = { status: 'unclear', notes: 'Which format?' };
+  const noBrief = { status: 'no-brief', notes: 'No brief available.' };
+  const missing = { notes: '(not reported)' };
+  const claudeGap = { status: 'narrowed', notes: 'The date filter is missing.' };
+  const ruling = { round: 1, notes: 'CSV is enough.' };
+  const review = (...checks) => ({ kind: 'file', subject: { paths: ['a.js'] },
+    rounds: checks.map((request_check, i) => ({ n: i + 1, verdict: 'revise', request_check })) });
+  const build = { ...buildOf('scope'), rounds: [{ n: 1, verdict: 'revise', author: { request_check: narrowed }, request_check: unclear }] };
+  const revisions = (...checks) => ({ ...build,
+    rounds: checks.map((request_check, i) => ({ n: i + 1, verdict: 'revise', author: { request_check: matches }, request_check })) });
+  for (const [fields, expected] of [
+    [review(narrowed), [narrowed]], [review(unclear), [unclear]],
+    [review(undefined), [missing]], [{ ...review(unclear), brief: undefined }, []],
+    [review(narrowed, noBrief), [narrowed]], [review(narrowed, unclear), [narrowed]],
+    [review(narrowed, matches), []], [{ ...review(narrowed), requestRuling: ruling }, []],
+    [{ ...review(narrowed, noBrief), requestRuling: ruling }, []],
+    [{ ...review(matches, narrowed), requestRuling: ruling, engine: 'agy' }, [narrowed]],
+    [build, [narrowed, unclear]], [{ ...build, requestRuling: ruling }, []],
+    [revisions(undefined), []], [revisions(claudeGap, undefined), [claudeGap]],
+    [revisions(claudeGap, { status: 'unclear', notes: '(not reported)' }), [claudeGap]],
+    [revisions(claudeGap, matches), []], [{ ...revisions(claudeGap, undefined), requestRuling: ruling }, []],
+    [{ ...build, brief: undefined, rounds: [{ n: 1, verdict: 'revise' }] }, []],
+    [{ ...build, rounds: [{ n: 1, verdict: 'revise', request_check: matches }] }, [missing]],
+    [{ ...build, requestRuling: ruling, rounds: [...build.rounds, { n: 2, kind: 'post-approval', verdict: 'revise', request_check: unclear }] }, [unclear]],
+  ]) {
+    const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+    const round = fields.rounds.length;
+    write({ phase: 'escalated', round, maxRounds: round, brief: 'brief.md', issues: {}, ...fields,
+      decision: { action: 'escalate', question: 'continue', cause: 'revise', reason: 'Changes requested', issues: [] } });
+    await engine.tick();
+    const run = (...args) => duet(args, '', { AGENT_DUET_HOME: stateHome });
+    const status = run('status', '--session', sid);
+    assert.equal(status.code, 0, status.err);
+    const question = status.out.split('### Continue')[1];
+    const pane = await engine.render('Pane');
+    const card = paneText(byKey(pane, 'continuation'));
+    for (const text of [question, card]) {
+      assert.equal(/End as is.*accepts/i.test(text), !!expected.length, text);
+      for (const check of [narrowed, unclear, missing, claudeGap]) assert.equal(text.includes(check.notes), expected.includes(check), text);
+      for (const check of expected) {
+        const claude = fields.kind === 'build' && (check === unclear || check === claudeGap);
+        const who = claude ? 'Claude' : fields.engine === 'agy' ? 'agy' : 'Codex';
+        const source = fields.rounds.findLast(r => ((fields.kind === 'build' && !claude ? r.author : r)?.request_check ?? missing) === check);
+        const line = text.split('\n').find(s => s.includes(check.notes));
+        assert.ok(line.includes(who) && line.includes('round ' + source.n), line);
+      }
+    }
+    if (fields.kind !== 'build') {
+      const end = run('reply', '--session', sid, '--as-is');
+      assert.equal(end.code, 0, end.err);
+      const saved = JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json')));
+      if (expected.length) assert.equal(saved.requestRuling.status, 'narrowed-accepted');
+      else assert.deepEqual(saved.requestRuling, fields.requestRuling);
+    }
   }
 });
 
@@ -5569,11 +5751,11 @@ for (const [language, summary, more, probes, coverage] of [
       assert.deepEqual(lines(byKey(await draw(), 'probes')), [`[▸ ${probes}]`]);
     });
 
-    await test(`the plain pane warns about conflicts and build failures (${language}, ${surface})`, async () => {
+    await test(`the plain pane warns about conflicts and failures in a completed build (${language}, ${surface})`, async () => {
       const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich: 'validation' });
       const failure = receipt.checks.find((c) => c.outcome === 'failed');
       const conflict = { ...failure, outcome: 'passed', confirmation: 'contradicted', note: 'Claimed success.' };
-      for (const [state, check] of [[{}, conflict], [{ ...buildOf('checks'), phase: 'awaiting-review' }, failure]]) {
+      for (const [state, check] of [[{}, conflict], [{ ...buildOf('checks'), phase: 'done' }, failure]]) {
         write({ ...state, ...verificationRound({ ...receipt, checks: [receipt.checks[0], check] }) });
         await engine.tick();
         const pane = await engine.render('Pane', { surface, bodyColumns: 44 });
@@ -5626,8 +5808,86 @@ for (const rejectRich of [false, true, 'validation']) {
     await engine.tick();
     const build = await draw();
     assert.equal(byKey(build, 'probes'), undefined);
-    assert.equal(paneText(byKey(build, 'verification-summary')), '12 checks failed');
-    assert.deepEqual(lines(byKey(byKey(build, 'needs-a-look'), 'check-0')), ['Probe 5.', 'failed: runs a Python script (exit 1)']);
+    assert.equal(byKey(build, 'needs-a-look'), undefined);
+    assert.deepEqual(lines(byKey(build, 'build-checks')), ['[▸ Round 1 · Claude is reviewing · 12 checks failed]']);
+    await engine.press(build, 'fold-build-checks');
+    const checks = byKey(await draw(), 'build-checks');
+    assert.deepEqual(lines(byKey(checks, 'check-0')), ['Probe 5.', 'failed: runs a Python script (exit 1)']);
+    assert.ok(byKey(checks, 'check-11'));
+    assert.equal(byKey(checks, 'fold-checks'), undefined);
+    await engine.press(checks, 'fold-build-checks');
+    assert.equal(byKey(await draw(), 'check-0'), undefined);
+  });
+}
+
+for (const rejectRich of [false, 'validation']) {
+  await test(`unfinished builds keep the previous round's checks out of the alert and failure cards (plain: ${!!rejectRich})`, async () => {
+    const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    const checks = logged.checks.filter(c => c.outcome === 'failed').slice(0, 8);
+    const state = { ...buildOf('checks'), ...verificationRound({ label: 'executed', checks, gaps: [] }) };
+    const pending = { round: 2, startedAt: ago(1000), queuedAt: ago(2000), error: 'Lost connection' };
+    const lock = path.join(stateHome, sid, 'lock');
+    for (const [phase, gone] of [['queued', false], ['awaiting-codex', false], ['awaiting-codex', true], ['codex-failed', false]]) {
+      write({ ...state, phase, pending });
+      if (gone || phase === 'codex-failed') fs.rmSync(lock, { force: true });
+      else fs.writeFileSync(lock, '42424242');
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      assert.equal(engine.atoms.get('agent-duet:view').isProcessGone, gone);
+      if (gone || phase === 'codex-failed') assert.match(paneText(pane), /retry/i);
+      assert.equal(byKey(pane, 'needs-a-look'), undefined);
+      assert.equal(byKey(pane, 'verification-summary'), undefined);
+      assert.equal(byKey(pane, 'check-0'), undefined);
+      assert.equal(byKey(pane, 'fold-build-checks').props.dimColor, true);
+      assert.deepEqual(lines(byKey(pane, 'build-checks')), ['[▸ Round 1 · Claude is reviewing · 8 checks failed]']);
+      await engine.press(pane, 'fold-build-checks');
+      const open = await engine.render('Pane');
+      assert.ok(byKey(byKey(open, 'build-checks'), 'check-7'));
+      assert.equal(byKey(byKey(open, 'failure'), 'check-0'), undefined);
+      assert.equal(byKey(open, 'fold-checks'), undefined);
+      await engine.press(open, 'fold-build-checks');
+    }
+  });
+
+  await test(`build checks return to warnings for an owner decision and at the end (plain: ${!!rejectRich})`, async () => {
+    const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    const checks = [
+      { command: 'lint', outcome: 'passed', confirmation: 'unconfirmed' },
+      { command: 'unit', outcome: 'passed', confirmation: 'contradicted', note: 'Claimed success.' },
+      ...logged.checks.filter(c => c.outcome === 'failed').slice(0, 2),
+    ];
+    const summary = 'The command log does not confirm 1 check · The command log contradicts 1 reported result · 2 checks failed';
+    const state = { ...buildOf('checks'), engine: 'agy', ...verificationRound({ label: 'partial', checks, gaps: [] }) };
+    const draw = async fields => {
+      write({ ...state, ...fields });
+      await engine.tick();
+      return engine.render('Pane');
+    };
+    for (const next of [escalation('C1'), { phase: 'done' }, { phase: 'done', decision: { action: 'done', cause: 'as-is', issues: [] } }]) {
+      const pane = await draw({ phase: 'awaiting-review' });
+      assert.equal(byKey(pane, 'needs-a-look'), undefined);
+      assert.equal(byKey(pane, 'fold-build-checks').props.label, '▸ Round 1 · Claude is reviewing · ' + summary);
+      await engine.press(pane, 'fold-build-checks');
+      const open = await engine.render('Pane');
+      assert.deepEqual(lines(byKey(open, 'check-0')), ['lint', 'unconfirmed']);
+      assert.deepEqual(lines(byKey(open, 'check-1')), ['Claimed success.', 'contradicted: unit']);
+      assert.ok(byKey(open, 'check-3'));
+      await engine.press(open, 'fold-build-checks');
+      const stopped = await draw(next);
+      assert.equal(byKey(stopped, 'fold-build-checks'), undefined);
+      assert.equal(byKey(stopped, 'verification-summary').props.color, 'warning');
+      assert.equal(paneText(byKey(stopped, 'verification-summary')), summary);
+      assert.equal(byKey(stopped, 'fold-checks').props.label, 'Show 1 more');
+      assert.equal(byKey(stopped, 'check-3'), undefined);
+    }
+    const rounds = [...state.rounds, { n: 2, kind: 'post-approval' }, { n: 3, kind: 'snapshot-recovery' }];
+    const changed = await draw({ round: 3, rounds, phase: 'awaiting-review',
+      readOnlyViolations: [{ path: 'unexpected.js', change: 'added' }] });
+    assert.match(byKey(changed, 'fold-build-checks').props.label, /Round 1 ·/);
+    assert.match(paneText(byKey(changed, 'needs-a-look')), /unexpected.js/);
+    const failed = await draw({ phase: 'codex-failed', pending: { round: 2, turnChanges: [{ path: 'edited.js', change: 'changed' }] } });
+    assert.match(paneText(byKey(failed, 'needs-a-look')), /edited.js/);
+    assert.equal(byKey(failed, 'verification-summary'), undefined);
   });
 }
 
@@ -5958,6 +6218,77 @@ await test('locale tables have exactly the English keys and matching value types
   assert.deepEqual(contract(tables.ru), contract(tables.en));
   assert.deepEqual(contract(tables.zh), contract(tables.en));
 });
+
+for (const [language, locale] of Object.entries(localeTables)) {
+  await test(language + ': continuation warns before the buttons and ignores a stale scope decision', async () => {
+    const { engine, write } = await languageEngine({ language });
+    const stop = { phase: 'escalated', round: 1, updatedAt: ago(100), brief: 'brief.md', issues: {},
+      decision: { action: 'escalate', question: 'continue', cause: 'revise', reason: 'Changes requested', issues: [] } };
+    const change = notes => write({ ...stop, rounds: [{ n: 1, verdict: 'revise', request_check: { status: 'narrowed', notes } }] });
+    change('Missing JSON.');
+    await engine.tick();
+    const pane = await engine.render('Pane');
+    const card = lines(byKey(pane, 'continuation'));
+    const gap = card.indexOf(locale.acceptGap);
+    assert.ok(gap > 0 && gap < card.indexOf('[' + locale.continuation.more + ']'), card.join('\n'));
+    assert.equal(card[gap + 1], locale.requestCheck('Codex', 'narrowed', 'Missing JSON.', 1));
+    change('Missing CSV.');
+    await engine.hotkey(pane, '2');
+    assert.deepEqual(engine.submitted, []);
+  });
+
+  await test(language + ': the inline demo fits the choices and outcome into the first six body rows', async () => {
+    const d = locale.demo;
+    for (const rejectRich of [false, true]) {
+      const { engine } = await languageEngine({ language }, {}, undefined, { rejectRich });
+      for (const [bodyColumns, height] of [[76, 6], [96, 8]]) {
+        const pane = () => engine.render('Pane', { surface: 'terminal', placement: 'inline', bodyColumns, bodyRows: height });
+        const firstRows = tree => demoRows(tree, bodyColumns, language).slice(0, height);
+        for (const [digit, side, next] of [['1', 'codex', d.change], ['2', 'claude', d.keep]]) {
+          await engine.command('duet', 'demo');
+          const before = await pane();
+          const rows = firstRows(before);
+          assert.ok(rows[0].includes(d.chip) && rows[0].includes(d.leave), rows.join('\n'));
+          const text = rows.join(' ');
+          for (const part of [d.phone, '1: [Codex · ' + d.codex + ']', '2: [Claude · ' + d.claude + ']']) {
+            assert.ok(text.includes(part), rows.join('\n'));
+          }
+          if (bodyColumns === 96) assert.ok(text.replace(/\s+/g, ' ').includes(d.choose), text);
+          await engine.hotkey(before, digit);
+          const after = firstRows(await pane());
+          assert.ok(after[1].includes(d.chip) && after[1].includes(d[side]), after.join('\n'));
+          const result = after.join(' ').replace(/\s+/g, ' ');
+          for (const part of [d.decided, d[side], next]) assert.ok(result.includes(part), result);
+        }
+      }
+    }
+  });
+
+  await test(language + ': only a short inline terminal compacts the demo card', async () => {
+    const { engine } = await languageEngine({ language });
+    await engine.command('duet', 'demo');
+    for (const [bodyColumns, threshold] of [[76, 13], [96, 12]]) {
+      for (const [surface, placement, bodyRows, compact] of [
+        ['terminal', 'inline', threshold - 1, true], ['terminal', 'inline', threshold, false],
+        ['terminal', 'dock', 6, false], ['desktop', 'dock', 6, false], ['mobile', 'inline', 6, false],
+      ]) {
+        const pane = await engine.render('Pane', { surface, placement, bodyColumns, bodyRows });
+        const card = byKey(pane, 'esc-C3');
+        const rows = demoRows(pane, bodyColumns, language);
+        const subject = rows.findIndex(row => row.includes('acme/contacts-import'));
+        const history = rows.findIndex(row => row.includes('C1 · Claude'));
+        assert.ok(subject > 0 && history > subject, rows.join('\n'));
+        assert.equal(rows[subject - (compact ? 2 : 3)], '');
+        assert.equal(rows[history - 1], '');
+        assert.equal(card.props.paddingY, compact ? undefined : 'sm');
+        assert.equal(card.props.gap, compact ? undefined : 'sm');
+        assert.ok(rows[compact ? 2 : 4].includes('C3'), rows.join('\n'));
+        const top = rows.slice(0, threshold).join(' ').replace(/\s+/g, ' ');
+        assert.ok(top.includes(locale.demo.choose), rows.join('\n'));
+      }
+    }
+  });
+}
 
 await test('the demo matches a three-round code review under the shipped policy and isolates its card', async () => {
   const { engine, stateHome } = await languageEngine({ language: 'en' });

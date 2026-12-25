@@ -562,6 +562,260 @@ echo "${writer} ${group}"
     env.NODE_OPTIONS = '--import=' + new URL('file://' + hook).href;
   }
 
+  const finding = { id: 'C1', status: 'open', severity: 'high', title: 'Broken sorting', body: 'Names are out of order.' };
+  const revise = { verdict: 'revise', summary: 'Sort names.', issues: [finding], request_check: implemented.reply.request_check };
+  const fixed = { changes: 'Sorted.', responses: [{ id: 'C1', action: 'fixed', note: 'Sorted the names.' }] };
+  const gap = { status: 'narrowed', notes: 'The JSON export is missing.' };
+  const unclear = { status: 'unclear', notes: 'Which format is required?' };
+
+  await scenario('as-is: a failed extension keeps the answers and warns about a gap without an issue',
+    ({ dir, run, calls, states, script, home }) => {
+      const brief = path.join(dir, 'brief');
+      fs.writeFileSync(brief, "## Owner's request\nKeep JSON.\n");
+      write(script, [{ reply: { ...revise, request_check: gap } }, { fail: 'offline' }, approve]);
+      assert.equal(run(...plan, '--brief', brief, '--max-rounds', '1').status, 0);
+      const [{ id }] = states();
+      const answer = path.join(dir, 'answer');
+      write(answer, fixed);
+      const reply = (...args) => run('reply', '--session', id, ...args);
+      const asked = reply('--responses', answer);
+      const status = () => run('status', '--session', id).stdout;
+      const warning = /End as is[^\n]*accepts[\s\S]*Codex.*round 1.*JSON export is missing[\s\S]*plain words/i;
+      for (const text of [asked.stdout, status()]) assert.match(text.split('### Continue')[1], warning);
+      const failed = reply('--max-rounds', '4');
+      assert.equal(failed.status, 1, failed.stderr);
+      for (const text of [failed.stderr, status()]) {
+        assert.match(text, warning);
+        assert.match(text, /retry --session .*[^]*only .*owner.*reply --session .* --as-is/i);
+      }
+      const ended = reply('--as-is');
+      assert.equal(ended.status, 0, ended.stderr);
+      for (const text of [ended.stdout, status(), run('list').stdout, fs.readFileSync(path.join(home, id, 'report.md'), 'utf8')]) {
+        assert.match(text, /Owner ended the review as is.*Fixed but not rechecked: C1.*accepted.*gap/i);
+      }
+      const [st] = states();
+      assert.equal(st.pending, undefined);
+      assert.equal(st.round, 1);
+      assert.equal(st.requestRuling.status, 'narrowed-accepted');
+      assert.doesNotMatch(st.decision.reason, /JSON export/);
+      assert.match(run('retry', '--session', id).stderr, /nothing to retry/);
+      assert.equal(read(calls).calls.length, 2);
+      fs.renameSync(path.join(dir, 'sessions'), path.join(dir, 'lost-sessions'));
+      assert.equal(reply('--max-rounds', '4').status, 0);
+      assert.equal(states()[0].round, 2);
+      const { prompt } = read(calls).calls.at(-1);
+      assert.match(prompt, /new conversation for round 2/);
+      assert.match(prompt, /Sorted the names\./);
+      assert.match(prompt, /Owner decision \(final\): narrowed-accepted .*Codex \(round 1\).*JSON export is missing/);
+    });
+
+  await scenario('as-is: an interrupted reply keeps both the owner ruling and the unchecked fix',
+    ({ dir, run, states, script }) => {
+      write(script, [{ reply: { ...revise, issues: [finding, { ...finding, id: 'C2' }] } }, { fail: 'offline' }]);
+      assert.equal(run(...plan).status, 0);
+      const [{ id }] = states();
+      const answer = path.join(dir, 'answer');
+      write(answer, { ...fixed, responses: [...fixed.responses, { id: 'C2', action: 'owner-decided', note: 'Keep it.' }] });
+      const reply = (...args) => run('reply', '--session', id, ...args);
+      assert.equal(reply('--responses', answer).status, 1);
+      const end = reply('--as-is');
+      assert.equal(end.status, 0, end.stderr);
+      assert.equal(states()[0].issues.C2.status, 'withdrawn');
+      assert.deepEqual(states()[0].decision.unrechecked, ['C1']);
+      assert.doesNotMatch(end.stdout, /Still open:/);
+    });
+
+  await scenario('as-is: failed second extra round accepts the working files and reports changes during the attempt',
+    ({ dir, cwd, run, states, script }) => {
+      prepareBuild(cwd);
+      write(script, [{ reply: revise }, { reply: revise }, { write: { 'check.txt': 'generated' }, turnFailed: 'offline' }]);
+      assert.equal(run('start', '--kind', 'code', '--max-rounds', '1', '--brief', 'spec').status, 0);
+      const [{ id }] = states();
+      const answer = path.join(dir, 'answer');
+      write(answer, fixed);
+      const command = (cmd, ...args) => run(cmd, '--session', id, ...args);
+      assert.equal(command('reply', '--responses', answer).status, 0);
+      assert.equal(command('reply', '--max-rounds', '4').status, 0);
+      const failure = command('reply', '--responses', answer);
+      assert.equal(failure.status, 1, failure.stderr);
+      assert.match(failure.stderr, /check.txt[^]*retry --session [^]*reply --session .* --as-is/);
+      const secret = path.join(cwd, '.env');
+      fs.writeFileSync(secret, 'TEST=sample');
+      assert.doesNotMatch(command('status').stdout, /--as-is/);
+      assert.match(command('reply', '--as-is').stderr, /--allow-secrets/);
+      fs.unlinkSync(secret);
+      fs.writeFileSync(path.join(cwd, 'later'), 'owner edit');
+      const end = command('reply', '--as-is');
+      assert.equal(end.status, 0, end.stderr);
+      const [st] = states();
+      assert.equal(st.round, 2);
+      assert.equal(st.approval.by, 'owner');
+      assert.equal(st.requestRuling, undefined);
+      for (const text of [end.stdout, command('status').stdout, command('report').stdout]) {
+        assert.match(text, /Fixed but not rechecked: C1/);
+        assert.match(text, /changed during .*round 3[^]*check.txt/i);
+      }
+      assert.equal(command('verify').status, 0);
+    });
+
+  for (const mode of ['stopped', 'queue cancellation', 'dead runner']) {
+    await scenario('as-is: ' + mode + ' allows ending only after the lock is free',
+      async ({ start, run, dir, env, states, script, home, calls }) => {
+        write(script, [{ reply: revise }, { hang: true }]);
+        assert.equal(run(...plan).status, 0);
+        const [{ id }] = states();
+        const answer = path.join(dir, 'answer');
+        write(answer, fixed);
+        const args = ['reply', '--session', id, '--responses', answer];
+        const end = () => run('reply', '--session', id, '--as-is');
+        const status = () => run('status', '--session', id).stdout;
+        if (mode === 'dead runner') {
+          crashAfterSave(dir, env, 'st.phase === "awaiting-codex"');
+          assert.equal(run(...args).status, 91);
+          delete env.NODE_OPTIONS;
+        } else {
+          const queue = mode === 'queue cancellation';
+          if (queue) fs.writeFileSync(path.join(home, '.queue', '000-barrier'), String(process.pid));
+          const child = start(args);
+          await wait(() => queue ? states()[0].phase === 'queued' : read(calls).calls.length === 2);
+          assert.match(end().stderr, /busy/);
+          assert.doesNotMatch(status(), /--as-is/);
+          if (queue) child.kill();
+          else assert.equal(run('stop', '--session', id).status, 0);
+          await wait(() => child.exitCode !== null);
+          assert.match(states()[0].pending.error, queue ? /cancelled/ : /stopped/);
+        }
+        assert.match(status(), /retry --session [^]*--as-is/);
+        assert.equal(end().status, 0);
+        assert.deepEqual(states()[0].decision.unrechecked, ['C1']);
+        assert.match(status(), /Decision: DONE/);
+      });
+  }
+
+  await scenario('as-is: an interrupted first round needs retry or discard', ({ run, states, script }) => {
+    write(script, [{ fail: 'offline' }]);
+    const failure = run(...plan);
+    const [{ id }] = states();
+    assert.doesNotMatch(failure.stderr + run('status', '--session', id).stdout, /--as-is/);
+    assert.match(run('reply', '--session', id, '--as-is').stderr, /retry.*discard/);
+    assert.equal(states()[0].pending.round, 1);
+  });
+
+  for (const earlier of [false, true]) {
+    await scenario('as-is: an optional build review check is omitted ' + (earlier ? 'after a narrowing' : 'without a gap'),
+      ({ dir, cwd, run, states, script }) => {
+        prepareBuild(cwd);
+        write(script, [implemented, { reply: { ...implemented.reply, responses: fixed.responses } }]);
+        assert.equal(run(...build, '--max-rounds', earlier ? '2' : '1').status, 0);
+        const [{ id }] = states();
+        const review = (...args) => run('review', '--session', id, ...args);
+        const input = path.join(dir, 'review');
+        if (earlier) {
+          write(input, { ...revise, request_check: gap });
+          assert.equal(review('--issues', input).status, 0);
+        }
+        write(input, { ...revise, request_check: undefined });
+        const ask = review('--issues', input);
+        assert.equal(ask.status, 0, ask.stderr);
+        for (const text of [ask.stdout, run('status', '--session', id).stdout]) {
+          assert.doesNotMatch(text, /Claude.*\(not reported\)/);
+          if (earlier) assert.match(text, /End as is.*accepts[^]*Claude \(round 1\).*JSON export is missing/);
+          else assert.doesNotMatch(text, /End as is.*accepts/);
+        }
+        const report = run('report', '--session', id);
+        assert.equal(report.status, 0, report.stderr);
+        assert.doesNotMatch(report.stdout, /Claude: unclear — \(not reported\)/);
+        if (earlier) assert.match(report.stdout, /Claude: narrowed — The JSON export is missing/);
+        const end = review('--as-is');
+        assert.equal(end.status, 0, end.stderr);
+        if (earlier) assert.match(states()[0].requestRuling.notes, /Claude \(round 1\).*JSON export is missing/);
+        else assert.equal(states()[0].requestRuling, undefined);
+      });
+  }
+
+  await scenario('as-is: a later failed build turn can be closed and reopened with permission',
+    ({ dir, cwd, run, states, script }) => {
+      prepareBuild(cwd);
+      const next = { reply: { ...implemented.reply, responses: fixed.responses } };
+      write(script, [implemented, next, { fail: 'offline' }, next]);
+      assert.equal(run(...build, '--max-rounds', '1').status, 0);
+      const [{ id }] = states();
+      const review = (...args) => run('review', '--session', id, ...args);
+      const input = path.join(dir, 'review');
+      write(input, revise);
+      assert.equal(review('--issues', input).status, 0);
+      assert.equal(review('--max-rounds', '4').status, 0);
+      const failed = review('--issues', input);
+      assert.equal(failed.status, 1, failed.stderr);
+      assert.match(failed.stderr, /review --session .* --as-is/);
+      assert.equal(review('--as-is').status, 0);
+      const [ended] = states();
+      assert.equal(ended.approval.round, 2);
+      assert.equal(ended.requestRuling, undefined);
+      const resumed = review('--max-rounds', '4');
+      assert.equal(resumed.status, 0, resumed.stderr);
+      assert.equal(states()[0].round, 3);
+    });
+
+  for (const mode of ['unchanged files', 'edits', 'saved answer']) {
+    await scenario('as-is: interrupted build with ' + mode, ({ dir, cwd, run, states, script, calls, env }) => {
+      const git = prepareBuild(cwd);
+      const next = { reply: { ...implemented.reply, responses: fixed.responses } };
+      const failed = { turnFailed: 'offline', write: mode === 'edits' ? { 'result.txt': 'partial', 'extra.txt': 'extra' } : {} };
+      if (mode === 'saved answer') {
+        const nested = path.join(dir, 'empty');
+        assert.equal(git('init', '-q', nested).status, 0);
+        next.write = { 'nested/.git': 'gitdir: ' + path.join(nested, '.git') + '\n', 'nested/b': 'work' };
+      }
+      write(script, [{ ...implemented, reply: { ...implemented.reply, request_check: gap } }, mode === 'saved answer' ? next : failed, next]);
+      assert.equal(run(...build, '--max-rounds', '1').status, 0);
+      const [{ id, subject }] = states();
+      const command = (cmd, ...args) => run(cmd, '--session', id, ...args);
+      const review = path.join(dir, 'review');
+      write(review, { ...revise, request_check: unclear });
+      const ask = command('review', '--issues', review);
+      assert.equal(ask.status, 0, ask.stderr);
+      const failure = command('review', '--max-rounds', '4');
+      assert.equal(failure.status, 1, failure.stderr);
+      const [before] = states();
+      const advice = [failure.stderr, command('status').stdout];
+      const end = command('review', '--as-is');
+      if (mode !== 'unchanged files') {
+        for (const text of advice) assert.doesNotMatch(text, /--as-is/);
+        assert.equal(end.status, 2);
+        assert.deepEqual(states()[0], before);
+        if (mode === 'edits') {
+          assert.match(end.stderr, /extra.txt[^]*result.txt[^]*retry.*finish --unreviewed.*discard/);
+          const blob = git('hash-object', path.join(subject.worktree, 'extra.txt'));
+          assert.equal(blob.status, 0, blob.stderr);
+          assert.notEqual(git('cat-file', '-e', blob.stdout.trim()).status, 0, 'a refusal must not store unreviewed content');
+        } else {
+          assert.ok(before.pending.answer);
+          assert.match(end.stderr, /retry.*record.*without another turn/i);
+          fs.unlinkSync(path.join(subject.worktree, 'nested/.git'));
+        }
+        const retried = command('retry');
+        assert.equal(retried.status, 0, retried.stderr);
+        assert.equal(read(calls).calls.length, mode === 'edits' ? 3 : 2);
+        return;
+      }
+      for (const text of [ask.stdout.split('### Continue')[1], ...advice]) {
+        assert.match(text, /End as is.*accepts[^]*Codex.*round 1.*JSON export[^]*Claude.*round 1.*Which format[^]*review --session .* --as-is/i);
+      }
+      assert.equal(end.status, 0, end.stderr);
+      assert.equal(states()[0].approval.tree, before.rounds[0].snapshot.tree);
+      assert.equal(states()[0].approval.by, 'owner');
+      assert.match(states()[0].requestRuling.notes, /Codex \(round 1\).*JSON export.*Claude \(round 1\).*Which format/);
+      assert.match(command('report').stdout, /Owner ended the build.*accepted.*gap/i);
+      assert.match(command('retry').stderr, /nothing to retry/);
+      assert.equal(command('verify').status, 0);
+      Object.assign(env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' });
+      const finish = command('finish');
+      assert.equal(finish.status, 0, finish.stderr);
+      assert.match(command('status').stdout, /Owner ended the build/);
+    });
+  }
+
   await scenario('interrupted reply persists the answer with pending and retry cannot duplicate it', ({ dir, env, states, run, script }) => {
     const issue = { id: 'C1', status: 'open', severity: 'high', title: 'Bug', body: 'Bug', location: 'plan.md:1',
       confidence: 1, recommendation: 'Fix', reply: '', choice: '' };

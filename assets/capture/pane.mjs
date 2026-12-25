@@ -28,6 +28,7 @@ const TEXT = {
     c1: ['parse_rows() crashes on an empty file', 'lines[0] raises IndexError when the upload is empty.', 'Return [] for an empty file and add a test.'],
     c2: ['dedupe() lowercases every column, not only the email', 'Names lose their case: "McDonald" is stored as "mcdonald".', 'Lowercase only the key used for matching.'],
     choices: { codex: 'Keep names as entered', claude: 'Lowercase every column' },
+    plain: 'Using one case makes it easier to match contacts across lists.',
     c3: ['No test covers a header that starts with a UTF-8 BOM', 'Excel exports start with a BOM, so the first column name never matches.', 'Add a BOM fixture.'],
     narration: 'The new parser handles the happy path. Next: the empty file, and what dedupe does to columns other than the email.',
     plan: ['Read the diff and the import spec', 'Run the test suite', 'Probe edge cases: empty file, BOM, mixed case', 'Write up issues with evidence'],
@@ -48,6 +49,7 @@ const TEXT = {
     c1: ['parse_rows() падает на пустом файле', 'lines[0] бросает IndexError, если загрузили пустой файл.', 'Возвращать [] для пустого файла и добавить тест.'],
     c2: ['dedupe() переводит в нижний регистр все колонки, а не только email', 'Имена теряют регистр: «McDonald» сохраняется как «mcdonald».', 'Приводить к нижнему регистру только ключ сравнения.'],
     choices: { codex: 'Сохранить регистр имён', claude: 'Записать всё строчными' },
+    plain: 'Когда регистр одинаковый, проще найти один и тот же контакт в разных списках.',
     c3: ['Нет теста на заголовок с UTF-8 BOM в начале', 'Excel пишет BOM в начало файла, и имя первой колонки не совпадает.', 'Добавить фикстуру с BOM.'],
     narration: 'Новый парсер справляется с обычным файлом. Дальше проверю пустой файл и что dedupe делает с остальными колонками.',
     plan: ['Прочитать дифф и спецификацию импорта', 'Запустить тесты', 'Проверить края: пустой файл, BOM, разный регистр', 'Описать замечания с доказательствами'],
@@ -68,6 +70,7 @@ const TEXT = {
     c1: ['parse_rows() 遇到空文件会崩溃', '上传空文件时 lines[0] 抛出 IndexError。', '空文件返回 []，并补充测试。'],
     c2: ['dedupe() 把所有列都转成小写，而不只是 email', '姓名丢失大小写：“McDonald”被存成“mcdonald”。', '只把用于匹配的键转成小写。'],
     choices: { codex: '保留姓名原有大小写', claude: '将所有列转为小写' },
+    plain: '统一大小写后，更容易在不同列表中找到同一个联系人。',
     c3: ['没有测试覆盖以 UTF-8 BOM 开头的表头', 'Excel 导出的文件以 BOM 开头，第一列的列名因此无法匹配。', '添加带 BOM 的测试数据。'],
     narration: '新的解析器能处理正常文件。接下来检查空文件，以及 dedupe 对 email 以外的列做了什么。',
     plan: ['阅读改动和导入规格', '运行测试', '检查边界情况：空文件、BOM、大小写混合', '附上证据写出问题'],
@@ -107,11 +110,11 @@ function demoScript(t, hold) {
     { commands: [{ command: TEST }], usage: { input_tokens: 8_425_288, cached_input_tokens: 8_080_575, output_tokens: 47_290 },
       reply: reply(t.summaries[1], [
         { ...open[0], status: 'resolved', reply: t.verified[0] },
-        { ...open[1], reply: t.counter[0] },
+        { ...open[1], reply: t.counter[0], plain: t.c2[1] },
         { ...open[2], status: 'resolved', reply: t.verified[1] },
       ]) },
     { commands: [{ command: TEST }], usage: { input_tokens: 11_459_078, cached_input_tokens: 11_027_332, output_tokens: 63_005 },
-      reply: reply(t.summaries[2], [{ ...open[1], reply: t.counter[1] }]) },
+      reply: reply(t.summaries[2], [{ ...open[1], reply: t.counter[1], plain: t.c2[1] }]) },
   ];
 }
 
@@ -191,11 +194,11 @@ async function demoSession(t, tmp) {
       const reply = (changes, responses) => run(process.execPath, [DUET, 'reply', '--session', id, '--responses', '-'], JSON.stringify({ changes, responses }));
       reply(t.changes[0], [
         { id: 'C1', action: 'fixed', note: t.fixed1 },
-        { id: 'C2', action: 'disputed', note: t.dispute[0], choice: t.choices.claude },
+        { id: 'C2', action: 'disputed', note: t.dispute[0], choice: t.choices.claude, plain: t.plain },
         { id: 'C3', action: 'fixed', note: t.fixed3 },
       ]);
       // 3. The delegate rejected the second dispute too: the deadlock goes to the owner.
-      reply(t.changes[1], [{ id: 'C2', action: 'disputed', note: t.dispute[1], choice: t.choices.claude }]);
+      reply(t.changes[1], [{ id: 'C2', action: 'disputed', note: t.dispute[1], choice: t.choices.claude, plain: t.plain }]);
       keep('decision', (st) => lasting(st, [372, 220, 125]));
     },
   };
@@ -455,15 +458,14 @@ async function decisionCard(compiled, tmp, language) {
   await engine.command('duet', 'demo');
   const pane = await engine.render('Pane', { surface: 'desktop', bodyColumns: columns, placement: 'dock' });
   const keys = new Set(nodes(pane).map(n => n.props.key));
-  const omit = new Set(['leave-demo', 'demo-notice', 'demo-hint']);
+  const omit = new Set(['leave-demo', 'demo-notice', 'demo-choose', 'demo-hint']);
   for (const key of [...omit, 'demo-chip', 'pick-codex-C3', 'pick-claude-C3', 'demo-history']) {
     if (!keys.has(key)) throw new Error(`Missing demo control: ${key}`);
   }
   // Keep the decision and the two closed issues, without the interactive demo controls.
   const last = pane.children.findIndex(child => child?.props?.key === 'demo-history');
-  const children = pane.children.slice(0, last + 1).filter(row => row && !omit.has(row.props.key)).map(row => ({
-    ...row, children: row.children.filter(child => !omit.has(child?.props?.key)),
-  }));
+  const children = pane.children.slice(0, last + 1).filter(Boolean);
+  for (const row of nodes(children)) row.children = row.children.filter(child => !omit.has(child?.props?.key));
   const visible = new Set(nodes(children).map(n => n.props.key));
   for (const key of omit) {
     if (visible.has(key)) throw new Error(`Unexpected demo control in card: ${key}`);

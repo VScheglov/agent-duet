@@ -322,6 +322,7 @@ test('executed receipt shows the outstanding failure and its exit code', { optio
 const TEXT = {
   ru: {
     failed: { code: 'Ревью окончено · упала 1 проверка', build: 'Сборка окончена · упала 1 проверка' },
+    buildChecks: '▸ Раунд 1 · Разбирает Claude · Упала 1 проверка',
     unconfirmed: 'Журнал команд не подтверждает 18 проверок', more: 'Ещё 15',
     probes: '▸ Codex воспроизвёл проблемы: 12 проверок',
     probe: '▸ Codex воспроизвёл проблему: 1 проверка', unavailable: 'не удалось запустить команду', failure: 'упало',
@@ -335,6 +336,7 @@ const TEXT = {
   },
   en: {
     failed: { code: 'Review complete · 1 check failed', build: 'Build complete · 1 check failed' },
+    buildChecks: '▸ Round 1 · Claude is reviewing · 1 check failed',
     unconfirmed: 'The command log does not confirm 18 checks', more: 'Show 15 more',
     probes: '▸ Codex reproduced bugs in 12 checks',
     probe: '▸ Codex reproduced a bug in 1 check', unavailable: 'command could not run', failure: 'failed',
@@ -348,6 +350,7 @@ const TEXT = {
   },
   zh: {
     failed: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
+    buildChecks: '▸ 第 1 轮 · Claude 正在核查 · 1 项检查失败',
     unconfirmed: '命令日志未能确认 18 项检查', more: '再显示 15 项',
     probes: '▸ Codex 用 12 项检查复现了问题',
     probe: '▸ Codex 用 1 项检查复现了问题', unavailable: '无法运行命令', failure: '失败',
@@ -567,7 +570,7 @@ for (const language of LANGUAGES) {
     }
 
     for (const kind of ['code', 'build'] as const) {
-      test(`a ${kind === 'build' ? 'failed build check' : 'contradicted claim'} still warns during the task (${surface}, ${language})`, { options: { language } }, async ($, on) => {
+      test(`${kind === 'build' ? 'Claude reviews a folded build failure' : 'a contradicted claim still warns during review'} (${surface}, ${language})`, { options: { language } }, async ($, on) => {
         const build = kind === 'build'
         const failure = loggedCheck('npm test', 1, build ? 'Unit tests failed' : 'Unit tests passed')
         const check = build ? failure : { ...failure, outcome: 'passed', confirmation: 'contradicted' }
@@ -577,7 +580,17 @@ for (const language of LANGUAGES) {
           rounds: [{ n: 1, verification: { label: build ? 'executed' : 'static-analysis-only', checks: [check], gaps: [] } }],
         }
         const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
-        expect((await ui.find({ key: 'needs-a-look' }))?.text).toContain(check.note)
+        if (build) {
+          expect(await ui.find({ key: 'needs-a-look' })).toBeUndefined()
+          expect(await ui.find({ key: 'check-0' })).toBeUndefined()
+          expect(await ui.find({ key: 'fold-build-checks' })).toMatchObject({
+            props: { label: TEXT[language].buildChecks, plain: true, dimColor: true },
+          })
+          await ui.press({ key: 'fold-build-checks' })
+        } else {
+          expect((await ui.find({ key: 'needs-a-look' }))?.text).toContain(check.note)
+          expect(await ui.find({ key: 'fold-build-checks' })).toBeUndefined()
+        }
         expect((await ui.find({ key: 'check-0' }))?.children).toMatchObject([
           { type: 'Text', children: [check.note] },
           { type: 'Text', props: { dimColor: true }, children: [expect.stringContaining('npm test (exit 1)')] },

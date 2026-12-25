@@ -107,6 +107,8 @@ export const en = {
     failed: (n: number) => `${n} ${plural(n, 'check', 'checks')} failed`,
   },
   moreChecks: (shown: boolean, n: number) => shown ? 'Show fewer' : `Show ${n} more`,
+  buildChecks: (shown: boolean, round: number, summary: string) =>
+    `${shown ? '▾' : '▸'} Round ${round} · Claude is reviewing · ${summary}`,
   reviewerProbes: (shown: boolean, engine: string, n: number) =>
     `${shown ? '▾' : '▸'} ${engine} reproduced ${plural(n, 'a bug', 'bugs')} in ${n} ${plural(n, 'check', 'checks')}`,
   verificationConfirmed: (confirmed: number, total: number) => `Confirmed ${confirmed} of ${total}`,
@@ -187,6 +189,8 @@ export const en = {
   roundTime: (n: number) => `A round here takes about ${n} ${plural(n, 'minute', 'minutes')}.`,
   endReview: 'The review will end without this check. The report will say so.',
   endBuild: 'You accept the result. The report will keep these issues open.',
+  acceptGap: '“End as is” also accepts this gap in your request.',
+  notReported: '(not reported)',
   continueMessage: (id: string, choice: string, command: string, answerFirst: boolean) =>
     `agent-duet ${id}: I choose “${choice}”. ${answerFirst ? 'Answer the open issues first, then run' : 'Run'} ${command}`,
   recordParked: 'Record only this decision with reply --responses - without another round. Ask whether to continue once all parked issues are settled.',

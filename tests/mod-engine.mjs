@@ -80,7 +80,7 @@ function entry(dir, d) {
 }
 
 // root: where the plugin is installed, as $.plugin.root tells the module; the test's checkout by default
-export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, beforeRead, beforeId, beforeStart, duringStart, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
+export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, beforeRead, beforeId, beforeStart, duringStart, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, scroll, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
   // Preference migration reads plugin-scoped JSON too; never consult the owner's store in a test.
   env = { CLAUDE_CONFIG_DIR: path.join(path.dirname(file), 'claude-config'), ...env };
   // a fresh module instance per boot, so its module-level state starts empty, as after a reload
@@ -234,6 +234,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
     },
     ui: {
       resolve: () => elements,
+      ...(scroll ? { scroll } : {}),
       toast: (text) => void seen.toasts.push(text),
       status: (text) => void seen.statuses.push(text),
       open: async (pane) => {
@@ -312,13 +313,14 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'Готово.', background_tasks: [], session_crons: [], ...fields,
       }, () => ({})),
     command: (name, args = '') => dispatch('command.run', { command: name, args }, () => ({})),
-    render: (component, { surface = 'desktop', isFullscreen = false, bodyColumns = 120, placement = 'dock' } = {}) =>
+    render: (component, { surface = 'desktop', isFullscreen = false, bodyColumns = 120, bodyRows, placement = 'dock' } = {}) =>
       dispatch('ui.render', {
         component,
         surface,
         requestId: component === 'Pane' ? 'agent-duet' : undefined,
         viewport: { columns: 120, rows: 40, isFullscreen },
-        props: component === 'SessionMode' ? { modes: [] } : { bodyColumns, hasSurvey: false, ...(component === 'Pane' ? { placement } : {}) },
+        props: component === 'SessionMode' ? { modes: [] } : { bodyColumns, hasSurvey: false,
+          ...(component === 'Pane' ? { placement, scroll: bodyRows == null ? undefined : { offset: 0, bodyRows } } : {}) },
       }, () => BELOW),
     // presses the Button with this key in a drawn tree
     press: async (tree, key) => {

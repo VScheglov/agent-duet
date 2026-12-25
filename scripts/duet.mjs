@@ -775,9 +775,14 @@ function verifiedLeader(old) {
   return false;
 }
 
-async function stopOrphan(st) {
+function orphanLeader(st) {
   const old = st.pending?.delegate;
-  if (!old || old.pid !== old.pgid || !Number.isSafeInteger(old.pid) || old.pid <= 1 || !verifiedLeader(old)) return false;
+  return old && old.pid === old.pgid && Number.isSafeInteger(old.pid) && old.pid > 1 && verifiedLeader(old) ? old : null;
+}
+
+async function stopOrphan(st) {
+  const old = orphanLeader(st);
+  if (!old) return false;
   const signal = async sig => {
     try { process.kill(-old.pgid, sig); }
     catch (err) {
@@ -1042,10 +1047,11 @@ async function takeSlot(st, round, extra) {
   }
 }
 
-// Checked under the lock: a round that started but never finished has to be retried first.
+// Under the session lock these are interrupted attempts, even if the runner died before saving a failure.
+const interrupted = (st) => ['awaiting-codex', 'codex-failed', 'queued'].includes(st.phase);
+
 function guardIdle(st) {
-  if (st.phase !== 'awaiting-codex' && st.phase !== 'codex-failed' && st.phase !== 'queued') return;
-  throw new UsageError(incompleteRound(st));
+  if (interrupted(st)) throw new UsageError(incompleteRound(st));
 }
 
 function incompleteRound(st) {
@@ -1255,10 +1261,10 @@ function takeSnapshot(st, round) {
 }
 
 // Compare entries by path, including modes and deletions. Keep tabs and newlines in filenames.
-function diffPaths(cwd, ...args) {
+function diffPaths(options, ...args) {
   return new Set(git([
     'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', ...args, '--',
-  ], { cwd }).stdout.split('\0').filter(Boolean));
+  ], typeof options === 'string' ? { cwd: options } : options).stdout.split('\0').filter(Boolean));
 }
 
 // Only report paths actually staged against HEAD (or the empty tree on an unborn branch).
@@ -2341,28 +2347,21 @@ async function decide(st, reply, ownerOverride = false) {
   }
   // Apply request checks last, including when another guard converted a decision to DONE.
   if (d.action === 'done') {
-    const rulingRound = st.requestRuling?.round;
-    const covered = (round) => Number.isFinite(rulingRound) && round <= rulingRound;
+    const gaps = requestGaps(st);
     if (st.kind !== 'build') {
-      // An inconclusive check leaves the last verified match or reported narrowing in effect.
-      const decisive = st.rounds.findLast((r) => !covered(r.n)
-        && ['matches', 'narrowed'].includes(normalizeRequestCheck(r.request_check).status));
-      if (decisive?.request_check.status === 'narrowed') {
+      // Only a reported narrowing blocks approval in a review.
+      if (gaps[0]?.check.status === 'narrowed') {
+        const rulingRound = st.requestRuling?.round;
+        const reviewer = gaps[0].round;
         const after = Number.isFinite(rulingRound) ? `, after the owner's decision in round ${rulingRound}` : '';
-        const reason = `the reviewer reports in round ${decisive.n} that the subject narrows the owner's request${after}`;
-        return { action: 'escalate', cause: 'request-check', requestCheckRounds: { reviewer: decisive.n }, reason, issues: [], enforced: true };
+        const reason = `the reviewer reports in round ${reviewer} that the subject narrows the owner's request${after}`;
+        return { action: 'escalate', cause: 'request-check', requestCheckRounds: { reviewer }, reason, issues: [], enforced: true };
       }
-    } else if (reply.verdict === 'approve') {
-      const implementerRound = lastCodexRound(st)?.n;
-      const delegate = codexRequestCheck(st).status;
-      const review = reply.request_check;
-      const needsImplementerCheck = delegate !== 'matches' && !covered(implementerRound);
-      if (needsImplementerCheck || (review.status !== 'matches' && !review.owner && !covered(st.round))) {
-        const reason = `the implementer reports ${delegate}, Claude reports ${review.status} on the owner's request`;
-        const requestCheckRounds = { implementer: implementerRound, reviewer: st.round };
-        const requestCheckSource = needsImplementerCheck ? 'implementer' : 'reviewer';
-        return { action: 'escalate', cause: 'request-check', requestCheckRounds, requestCheckSource, reason, issues: [], enforced: true };
-      }
+    } else if (reply.verdict === 'approve' && gaps.length) {
+      const reason = `the implementer reports ${codexRequestCheck(st).status}, Claude reports ${reply.request_check.status} on the owner's request`;
+      const requestCheckRounds = { implementer: lastCodexRound(st)?.n, reviewer: st.round };
+      const requestCheckSource = gaps[0].who === 'Claude' ? 'reviewer' : 'implementer';
+      return { action: 'escalate', cause: 'request-check', requestCheckRounds, requestCheckSource, reason, issues: [], enforced: true };
     }
   }
   if (d.action === 'escalate' && !d.issues.length) d.issues = [...view.open, ...view.parked].map((i) => i.id);
@@ -2459,7 +2458,18 @@ function retryAdvice(st) {
   else if (errorKind === 'usage-limit') advice = /hit your usage limit/i.test(error)
     ? 'The round is saved. After the limit resets, run:' : 'The round is saved. Add credits or raise the cap or quota. Then run:';
   else if (errorKind === 'key') advice = 'Fix the API key for your provider. Then run:';
-  return `${advice} node "${SELF}" retry --session ${st.id}`;
+  const retry = `${advice} node "${SELF}" retry --session ${st.id}`;
+  // status holds no lock. A failed eligibility check must never hide the original error or the retry command.
+  try {
+    if (st.kind === 'audit' || !interrupted(st)) return retry;
+    checkAsIs(st, { 'as-is': true });
+    orphanLeader(st); // An unverifiable process group would block the command.
+    guardStateHome(snapshotRepo(st));
+    checkAcceptance(st);
+  } catch { return retry; }
+  const verb = st.kind === 'build' ? 'review' : 'reply';
+  return [retry, ...gapWarning(st),
+    `Or, only on the owner's explicit instruction, end as is: node "${SELF}" ${verb} --session ${st.id} --as-is`].join('\n');
 }
 
 // Preserve any work and the submitted answers so retry can continue this attempt.
@@ -2777,46 +2787,99 @@ function askAfterReply(st, answers) {
 function checkAsIs(st, o) {
   if (!o['as-is']) return;
   const verb = st.kind === 'build' ? 'review --issues -' : 'reply --responses -';
-  if (st.phase !== 'escalated') {
+  if (interrupted(st) && st.kind !== 'audit') {
+    if (st.pending?.answer) {
+      throw new UsageError(`The paid answer is saved. Run retry --session ${st.id} to record it without another turn.`);
+    }
+    if (!st.pending || !st.rounds.length) throw new UsageError(`No completed round to accept. Run retry --session ${st.id} or discard --session ${st.id}.`);
+  } else if (st.phase !== 'escalated') {
     throw new UsageError(`--as-is requires an escalated session (phase: ${st.phase}). Run status --session ${st.id} and follow its next step.`);
-  }
-  if (st.decision?.cause === 'request-check') {
+  } else if (st.decision?.cause === 'request-check') {
     const ruling = st.kind === 'build' ? 'request_check with owner: true' : 'request_ruling';
     throw new UsageError(`--as-is cannot settle a request check. Relay the owner's decision in ${ruling} using ${verb}.`);
   }
   if (o.responses || o.issues || o['max-rounds']) throw new UsageError('Use --as-is alone, without new answers, issues or --max-rounds.');
 }
 
-function endAsIs(st, allowSecrets) {
+function checkInterruptedBuild(st) {
+  checkBuildWorktree(st, { forTurn: true });
   const last = st.rounds.at(-1);
+  const reviewed = last.snapshot?.tree;
+  const options = 'Use retry, finish --unreviewed or discard.';
+  if (!last.verdict || !reviewed || !snapshotExists(st, reviewed)) throw new UsageError(`No reviewed snapshot available. ${options}`);
+  // Even status checks this. Keep unreviewed content out of the repository's object store.
+  const cwd = st.cwd;
+  const dir = fs.mkdtempSync(path.join(sessionDir(st.id), 'compare-'));
+  let files;
+  try {
+    const objects = path.resolve(cwd, git(['rev-parse', '--git-path', 'objects'], { cwd }).stdout.trim());
+    const store = { GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
+    const index = fillIndex(cwd, path.join(dir, 'index'), (args, opts) => git(args, { ...opts, env: { ...opts.env, ...store } }));
+    files = diffPaths({ cwd, env: { ...index, ...store } }, '--cached', reviewed);
+  } catch (err) {
+    throw new UsageError(`Cannot compare the worktree with the last reviewed snapshot: ${err.message}. ${options}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  if (files.size) {
+    throw new UsageError(`The worktree differs from the last reviewed snapshot: ${quotedPaths([...files])}. ${options}`);
+  }
+}
+
+function checkAcceptance(st, allowSecrets) {
+  if (st.kind === 'build' && st.pending) checkInterruptedBuild(st);
+  if (st.kind !== 'code') return;
+  const previous = st.rounds.at(-1).snapshot.tree;
+  const secrets = checkSecrets(st, git, snapshotExists(st, previous) ? [previous] : [], allowSecrets);
+  if (secrets.refusal) throw new UsageError(secrets.refusal);
+  return secrets;
+}
+
+async function endAsIs(st, allowSecrets) {
+  const secrets = checkAcceptance(st, allowSecrets);
+  const last = st.rounds.at(-1);
+  const build = st.kind === 'build';
+  const gaps = requestGaps(st);
+  const acceptance = gaps.length ? `The owner accepted the scope gap reported by ${gaps.map(gapSource).join(' and ')}.` : '';
+  const answers = st.pending?.payload ?? st.decision?.answers;
+  let unused;
+  if (st.pending && !build) {
+    const responses = answers?.responses ?? [];
+    closeOwnerDecisions(st, { responses: responses.filter(r => st.issues[r.id]?.status === 'open') });
+    unused = await finishComparison(st, sessionDir(st.id), { late: true });
+    const { round, turnChanges, turnChangesTotal, changeWarning, turnAttempts } = st.pending;
+    if (turnChanges || changeWarning) {
+      (last.interruptions ??= []).push({ round, turnChanges, turnChangesTotal, changeWarning, late: turnAttempts?.some(a => a.late) });
+    }
+  }
+  delete st.pending;
   const open = outstanding(st);
   const issues = open.map(i => i.id);
-  const build = st.kind === 'build';
   const unrechecked = build ? [] : open.filter(i => i.author?.round === st.round && i.author.action === 'fixed').map(i => i.id);
   const left = issues.filter(id => !unrechecked.includes(id));
   for (const i of open) i.parked = false;
   const reason = `Owner ended the ${build ? 'build' : 'review'} as is.`
     + (unrechecked.length ? ` Fixed but not rechecked: ${unrechecked.join(', ')}.` : '')
-    + (left.length ? ` Still open: ${left.join(', ')}.` : '');
+    + (left.length ? ` Still open: ${left.join(', ')}.` : '')
+    + (acceptance ? ' ' + acceptance : '');
   st.decision = { action: 'done', cause: 'as-is', reason, issues, unrechecked };
+  if (answers) st.decision.answers = answers;
   st.endedRound = st.round; // Survives a worktree edit that sends a build back to Claude.
   if (st.kind === 'code') {
     // Keep the reviewed snapshot intact. The owner's tree includes later fixes.
-    const previous = last.snapshot.tree;
-    const secrets = checkSecrets(st, git, snapshotExists(st, previous) ? [previous] : [], allowSecrets);
-    if (secrets.refusal) throw new UsageError(secrets.refusal);
     st.approval = { tree: snapshotTree(st, 'owner'), round: st.round, at: now(), by: 'owner' };
     if (secrets.warning) st.approval.secretWarning = secrets.warning;
     if (secrets.sent) st.approval.allowedSecrets = secrets.sent;
   } else if (build) recordApproval(st, true);
-  const checks = [codexRequestCheck(st).status, build && last.request_check?.status];
-  if (st.brief && checks.some(status => ['narrowed', 'unclear'].includes(status))) {
-    recordRequestRuling(st, { status: 'narrowed-accepted', notes: 'The owner accepted the result and its current scope as is.' });
-  }
+  if (acceptance) recordRequestRuling(st, {
+    status: 'narrowed-accepted',
+    notes: 'The owner accepted the result and its current scope as is. ' + gaps.map(gapDetails).join(' '),
+  });
   restoreSnapshotRefs(st);
   st.phase = 'done';
-  if (!build) return saveReview(st);
-  saveBuildReview(st);
+  if (build) saveBuildReview(st);
+  else saveReview(st);
+  if (unused) forgetComparison(unused);
 }
 
 // ---------------------------------------------------------------- build mode
@@ -2957,7 +3020,7 @@ function guardFinalization(st, allowFailed) {
   guardDiscarded(st);
   // The caller holds the session lock and has reconciled any surviving
   // delegate. Discard and an explicit unreviewed finish can close a crash.
-  if (allowFailed && ['codex-failed', 'awaiting-codex', 'queued'].includes(st.phase)) return;
+  if (allowFailed && interrupted(st)) return;
   guardIdle(st);
 }
 
@@ -3304,7 +3367,7 @@ const roundCount = (st) => st.round > st.maxRounds ? `${st.round} (limit ${st.ma
 function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = false) {
   boundary = newBoundary();
   const last = st.rounds.at(-1);
-  const requestDecision = st.decision?.cause === 'request-check';
+  const requestDecision = !st.pending && st.decision?.cause === 'request-check';
   const { worktree, branch, base } = st.subject;
   const L = [
     `## agent-duet ${st.id} · build · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
@@ -3421,6 +3484,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
       if (quote) L.push(`  ${quote}`);
     }
   }
+  if (st.pending) return L.join('\n');
   if (d?.action === 'escalate' && !requestDecision) L.push(...ownerDecisionLines(st));
   if (d?.action === 'done') {
     L.push('', `Base: ${base}`, `Approved tree: ${st.approval?.tree ?? 'none'}${acceptedNote(st)}`);
@@ -3456,7 +3520,7 @@ async function readReview(file) {
       }
     }
     const review = normalizeReply(parsed);
-    review.request_check = normalizeBuildReviewCheck(check);
+    review.request_check = check == null ? undefined : normalizeBuildReviewCheck(check);
     return review;
   } catch (err) {
     throw new UsageError(`the review is not valid: ${err.message}`);
@@ -3486,13 +3550,15 @@ async function cmdReview(o) {
     guardDiscarded(st);
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
     if (st.kind !== 'build') throw new UsageError(`review is for --kind build sessions; answer a ${engineName(st)} review with reply`);
-    guardIdle(st);
     guardStateHome(st.subject.repo);
+    if (o['as-is'] && interrupted(st)) return await endAsIs(st);
+    guardIdle(st);
     if (!['awaiting-review', 'escalated', 'done'].includes(st.phase)) throw new UsageError(`nothing to review now (phase: ${st.phase})`);
     const continuing = pendingQuestion(st) && !!o['max-rounds'];
     const restart = restartsCount(st, o['max-rounds']);
     const asked = pendingQuestion(st) && !continuing ? st.decision : null;
-    if (!review && !continuing && !o['as-is']) throw new UsageError('pass --issues <file>, or --issues - with a heredoc to review or settle the decision');
+    const reopen = st.phase === 'done' && st.endedRound && o['max-rounds'];
+    if (!review && !continuing && !reopen && !o['as-is']) throw new UsageError('pass --issues <file>, or --issues - with a heredoc to review or settle the decision');
     requireOwnerText((review?.issues ?? []).filter(i => i.status === 'open' && !i.owner && contested(st.issues[i.id])));
     checkBuildWorktree(st, { forTurn: true });
     const submitted = st.rounds.at(-1).snapshot.tree;
@@ -3503,7 +3569,7 @@ async function cmdReview(o) {
       recordWorktreeRound(st, current, 'snapshot-recovery', missingSnapshot(st, submitted), st.subject.base);
       return;
     }
-    if (o['as-is']) return endAsIs(st);
+    if (o['as-is']) return await endAsIs(st);
     switchCodex(st, o);
     const previousLimit = st.maxRounds;
     if (o['max-rounds']) st.maxRounds = toInt(o['max-rounds'], 'max-rounds');
@@ -3518,7 +3584,7 @@ async function cmdReview(o) {
         return;
       }
     }
-    if (review.request_check.owner === true) recordRequestRuling(st, review.request_check);
+    if (review.request_check?.owner === true) recordRequestRuling(st, review.request_check);
     const quoteChecks = checkQuotes(st, review, st.rounds.at(-1)?.snapshot, st.round);
     mergeReply(st, review, st.round);
     if (review.verdict === 'revise' && !outstanding(st).length) {
@@ -3531,7 +3597,7 @@ async function cmdReview(o) {
     Object.assign(st.rounds.at(-1), {
       verdict: review.verdict,
       summary: review.summary,
-      request_check: review.request_check,
+      ...(review.request_check ? { request_check: review.request_check } : {}),
       open: openIssues(st).length,
       parked: parkedIssues(st).length,
       quoteChecks,
@@ -4024,6 +4090,42 @@ function codexRequestCheck(st) {
   return normalizeRequestCheck(st.kind === 'build' ? last?.author?.request_check : last?.request_check, st.kind !== 'build');
 }
 
+// Older runners saved this placeholder when a revise omitted its optional check.
+function lastBuildCheck(st) {
+  return st.rounds.findLast(({ verdict, request_check: check }) => verdict && check
+    && !(verdict === 'revise' && check.status === 'unclear' && check.notes === '(not reported)'));
+}
+
+// A ruling covers the checks through its round. An inconclusive review cannot erase a narrowing.
+function requestGaps(st) {
+  const ruling = st.requestRuling?.round;
+  const uncovered = n => !Number.isFinite(ruling) || n > ruling;
+  const who = engineName(st);
+  const last = lastCodexRound(st);
+  if (st.kind === 'build') {
+    const reviewer = lastBuildCheck(st);
+    if (!st.brief && !last?.author?.request_check && !reviewer) return [];
+    const checks = [{ who, round: last?.n, check: codexRequestCheck(st) }];
+    if (reviewer) checks.push({ who: 'Claude', round: reviewer.n, check: normalizeBuildReviewCheck(reviewer.request_check) });
+    return checks.filter(({ round, check }) => uncovered(round) && !check.owner && check.status !== 'matches');
+  }
+  const decisive = st.rounds.findLast(r => uncovered(r.n)
+    && ['matches', 'narrowed'].includes(normalizeRequestCheck(r.request_check).status));
+  if (decisive?.request_check.status === 'narrowed') return [{ who, round: decisive.n, check: decisive.request_check }];
+  const check = codexRequestCheck(st);
+  return st.brief && last && uncovered(last.n) && check.status === 'unclear' ? [{ who, round: last.n, check }] : [];
+}
+
+const gapSource = ({ who, round }) => `${who} (round ${round})`;
+const gapDetails = gap => `${gapSource(gap)}: ${requestCheckText(gap.check)}`;
+function gapWarning(st) {
+  const gaps = requestGaps(st);
+  if (!gaps.length) return [];
+  return ['Choosing “End as is” also accepts the following gap in the owner’s request:',
+    ...gaps.map(gap => `- ${gapDetails(gap)}`),
+    'Explain the gap to the owner in plain words before they choose.'];
+}
+
 const isWorktreeRound = (r) => r.kind === 'post-approval' || r.kind === 'snapshot-recovery';
 const lastCodexRound = (st) => st.rounds.findLast((r) => !isWorktreeRound(r));
 const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVerification();
@@ -4070,6 +4172,7 @@ function continuationLines(st) {
     lines.push(`- ${i.id} [${i.severity}] ${text}${dispute}`);
   }
   return [...lines,
+    ...gapWarning(st),
     "Ask this one question in the owner's language. Use plain words without file or function names. Explain the consequences and recommend one answer.",
     'Run only the command the owner explicitly chooses:',
     '', `Three more rounds. ${!open.length ? reviewer + ' takes another look.' : build ? engine + ' fixes the issues and Claude reviews.' : engine + ' checks the fixes and looks for more issues.'}`,
@@ -4098,6 +4201,7 @@ function ownerDecisionLines(st) {
     return [...lines, 'Ask only about the parked issues. Each decision authorizes no round, even at the limit.',
       `Record each with reply --session ${st.id} --responses - without --max-rounds. Fix and answer fixed, or record owner-decided to keep it.`,
       'Answers already recorded still count. Ask whether to continue once the parked decisions are in, if anything remains open.',
+      ...gapWarning(st),
       `If the owner would rather end the whole review as it is, run reply --session ${st.id} --as-is.`];
   }
   // review checks the policy before launching a turn. reply runs a turn first.
@@ -4196,7 +4300,7 @@ function requestCheckLines(st) {
   const L = st.kind !== 'build' && !st.brief ? ['Owner brief: none'] : [];
   L.push(`Owner's request: ${requestCheckText(codexRequestCheck(st))}`);
   if (st.kind === 'build') {
-    const reviewed = st.rounds.findLast((r) => r.verdict);
+    const reviewed = lastBuildCheck(st);
     if (reviewed) {
       const earlier = reviewed.n !== st.round ? `, round ${reviewed.n}` : '';
       L.push(`Owner's request (Claude${earlier}): ${requestCheckText(normalizeBuildReviewCheck(reviewed.request_check))}`);
@@ -4225,6 +4329,18 @@ function stagedAdvice(st, staged, matches) {
   return lines;
 }
 
+function interruptionLines(round) {
+  return (round.interruptions ?? []).flatMap(attempt => [
+    ...(attempt.changeWarning ? [attempt.changeWarning] : []),
+    ...(attempt.turnChanges ? [
+      `Files changed during interrupted round ${attempt.round}. No verdict covered that attempt.`,
+      ...(attempt.late ? ['The list can include edits made after the runner stopped.'] : []),
+      ...attempt.turnChanges.map(c => `- ${c.change}: ${JSON.stringify(c.path)}`),
+      ...(attempt.turnChangesTotal ? [`and ${attempt.turnChangesTotal - attempt.turnChanges.length} more`] : []),
+    ] : []),
+  ]);
+}
+
 function renderSummary(st, newRound = false, check) {
   const last = st.rounds.at(-1);
   const done = st.phase === 'done';
@@ -4233,7 +4349,7 @@ function renderSummary(st, newRound = false, check) {
     if (done && st.kind === 'code' && st.approval && (check || last.turnChanges)) staged = divergentStagedPaths(st.cwd, st.approval.tree);
   } catch {} // The folder may be gone. status says so after the summary.
   const d = st.decision;
-  const requestDecision = d.cause === 'request-check';
+  const requestDecision = !st.pending && d.cause === 'request-check';
   const open = openIssues(st);
   const parked = parkedIssues(st);
   const closedNow = Object.values(st.issues).filter((i) => i.closedRound === st.round).sort(byPriority);
@@ -4249,7 +4365,7 @@ function renderSummary(st, newRound = false, check) {
     ...(requestDecision ? [] : requestCheckLines(st)),
     decisionLine(st),
     ...verificationLines(codexVerification(st)),
-    ...(d.cause === 'as-is' ? [] : changeLines(st, last, sessionDir(st.id), git, { done, check, staged })),
+    ...(d.cause === 'as-is' ? interruptionLines(last) : changeLines(st, last, sessionDir(st.id), git, { done, check, staged })),
     ...stagedAdvice(st, staged, check?.matches),
   ];
   if (closedNow.length) {
@@ -4305,6 +4421,7 @@ function outcome(issue, st) {
 
 function renderReport(st) {
   const all = Object.values(st.issues).sort(byPriority);
+  const reviewer = st.kind === 'build' && lastBuildCheck(st);
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const discarded = st.phase === 'discarded';
   const L = [
@@ -4327,7 +4444,7 @@ function renderReport(st) {
     `Owner brief: ${st.brief || 'none'}`,
     ...(st.decision?.cause === 'request-check' ? requestQuestionLines(st, true) : [
       `${engineName(st)}: ${requestCheckText(codexRequestCheck(st))}`,
-      ...(st.kind === 'build' ? [`Claude: ${requestCheckText(normalizeBuildReviewCheck(st.rounds.findLast((r) => r.verdict)?.request_check))}`] : []),
+      ...(reviewer ? [`Claude: ${requestCheckText(normalizeBuildReviewCheck(reviewer.request_check))}`] : []),
       ...requestRulingLines(st),
     ]),
     '',
@@ -4338,7 +4455,7 @@ function renderReport(st) {
     `Last ${engineName(st)} turn: round ${lastCodexRound(st)?.n ?? 'unknown'}`,
     ...verificationLines(codexVerification(st), 'Verification', lastCodexRound(st)?.author?.tests),
     '',
-    ...st.rounds.flatMap(changeReport),
+    ...st.rounds.flatMap(r => [...changeReport(r), ...interruptionLines(r)]),
     '## Issues',
     '',
     '| ID | Severity | Title | Outcome | Rounds | Quote |',
@@ -4810,17 +4927,18 @@ async function cmdReply(o) {
     if (o['allow-secrets'] && st.kind !== 'code') throw new UsageError('--allow-secrets is only for code reviews.');
     if (st.kind === 'build') throw new UsageError('a build session is answered with: review --issues -');
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
-    guardIdle(st);
     guardStateHome(st.cwd);
-    if (o['as-is']) return endAsIs(st, o['allow-secrets']);
+    if (o['as-is']) return await endAsIs(st, o['allow-secrets']);
+    guardIdle(st);
     const stop = ['awaiting-author', 'escalated'].includes(st.phase) && st.decision?.question;
-    if (!o.responses && !(pendingQuestion(st) && o['max-rounds'])) {
+    const reopen = st.phase === 'done' && st.endedRound && o['max-rounds'];
+    if (!o.responses && !reopen && !(pendingQuestion(st) && o['max-rounds'])) {
       throw new UsageError('pass --responses <file>, or --responses - with a heredoc to answer the open issues');
     }
     if (stop === 'parked' && o['max-rounds']) {
       throw new UsageError('Record the parked decisions with reply --responses - without --max-rounds. The owner chooses whether to continue afterwards.');
     }
-    const waiting = o.responses ? [] : unansweredIssues(st).map(i => i.id);
+    const waiting = o.responses ? [] : (reopen && !st.decision.answers ? openIssues(st) : unansweredIssues(st)).map(i => i.id);
     if (waiting.length) {
       throw new UsageError(`answer ${waiting.join(', ')} first, then pass --responses - together with --max-rounds. No round was started.`);
     }
@@ -4845,7 +4963,7 @@ async function cmdReply(o) {
     if (st.round >= st.maxRounds || (st.endedRound && !o['max-rounds'])) throw roundPermissionError(st);
     if (stop || st.endedRound || restartsCount(st, o['max-rounds'])) st.continuedAt = st.round;
     delete st.endedRound;
-    if (stop) {
+    if (stop || reopen) {
       payload = combinedAnswers(st.decision.answers, payload ?? { responses: [] });
       delete st.decision.answers;
     }

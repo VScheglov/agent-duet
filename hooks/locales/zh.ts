@@ -106,6 +106,8 @@ export const zh: Locale = {
     failed: (n: number) => `${n} 项检查失败`,
   },
   moreChecks: (shown: boolean, n: number) => shown ? '收起' : `再显示 ${n} 项`,
+  buildChecks: (shown: boolean, round: number, summary: string) =>
+    `${shown ? '▾' : '▸'} 第 ${round} 轮 · Claude 正在核查 · ${summary}`,
   reviewerProbes: (shown: boolean, engine: string, n: number) =>
     `${shown ? '▾' : '▸'} ${engine} 用 ${n} 项检查复现了问题`,
   verificationConfirmed: (confirmed: number, total: number) => `已确认 ${confirmed}/${total}`,
@@ -186,6 +188,8 @@ export const zh: Locale = {
   roundTime: (n: number) => `本次每轮约需 ${n} 分钟。`,
   endReview: '审查将结束，报告会注明这些修改未经复查。',
   endBuild: '你将接受当前结果，报告会保留这些问题。',
+  acceptGap: '选择“按现状结束”也意味着你接受结果与原始要求之间的以下差距。',
+  notReported: '（未报告）',
   continueMessage: (id: string, choice: string, command: string, answerFirst: boolean) =>
     `agent-duet ${id}: 我选择“${choice}”。${answerFirst ? '请先回答未解决的问题，然后执行' : '请执行'} ${command}`,
   recordParked: '只用 reply --responses - 记录这项决定，不开启新一轮。等所有搁置的问题决定后，再问我是否继续审查。',

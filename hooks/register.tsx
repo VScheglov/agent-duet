@@ -600,12 +600,46 @@ async function logAtOf($: EngineInterface, st: any, digest: Digest | null, now: 
   return file ? (await $.fs.stat(file).catch(() => null))?.mtimeMs || null : null
 }
 
+function lastBuildCheck(st: any) {
+  // Older runners filled in this placeholder when a revise omitted its check.
+  return st.rounds?.findLast(({ verdict, request_check: check }: any) => verdict && check
+    && !(verdict === 'revise' && check.status === 'unclear' && check.notes === '(not reported)'))
+}
+
+// Mirror requestGaps in the runner for saved ledgers, including stops from older versions.
+function continuationGaps(st: any, last: any): DuetView['requestChecks'] {
+  const ruling = st.requestRuling?.round
+  const uncovered = (round: number) => !Number.isFinite(ruling) || round > ruling
+  const name = engineName(st)
+  const build = st.kind === 'build'
+  const check = (who: string, round: number, raw: any) => {
+    const valid = typeof raw?.notes === 'string' && (['matches', 'narrowed', 'unclear'].includes(raw.status)
+      || (!build && raw.status === 'no-brief'))
+    return { who, round, status: valid ? raw.status : 'unclear', notes: valid ? oneLine(raw.notes) : locale.notReported }
+  }
+  if (build) {
+    const review = lastBuildCheck(st)
+    if (!st.brief && !last?.author?.request_check && !review) return []
+    const raw = review?.request_check
+    const owner = raw?.owner === true && ['matches', 'narrowed-accepted'].includes(raw.status)
+      && typeof raw.notes === 'string' && raw.notes.trim()
+    return [check(name, last?.n, last?.author?.request_check), ...(!review || owner ? [] : [check('Claude', review.n, raw)])]
+      .filter(c => uncovered(c.round) && c.status !== 'matches')
+  }
+  const decisive = st.rounds?.findLast((r: any) => uncovered(r.n) && typeof r.request_check?.notes === 'string'
+    && ['matches', 'narrowed'].includes(r.request_check.status))
+  if (decisive?.request_check.status === 'narrowed') return [check(name, decisive.n, decisive.request_check)]
+  const latest = check(name, last?.n, last?.request_check)
+  return st.brief && last && uncovered(last.n) && latest.status === 'unclear' ? [latest] : []
+}
+
 function requestChecksFor(st: any, lastTurn?: any): DuetView['requestChecks'] {
+  if (isContinuation(st)) return continuationGaps(st, lastTurn)
   const decidingRounds = isRequestDecision(st) ? st.decision.requestCheckRounds : undefined
   const roundByNumber = (number: number) => st.rounds?.findLast((turn: any) => turn.n === number)
   const implementer = decidingRounds ? roundByNumber(decidingRounds.implementer) : lastTurn
   const reviewer = decidingRounds ? roundByNumber(decidingRounds.reviewer)
-    : st.kind === 'build' ? st.rounds?.findLast((turn: any) => turn.verdict) : lastTurn
+    : st.kind === 'build' ? lastBuildCheck(st) : lastTurn
   const name = engineName(st)
   const checks = [
     ...(st.kind === 'build' ? [{ who: name, check: implementer?.author?.request_check, round: decidingRounds?.implementer }] : []),
@@ -619,7 +653,10 @@ function requestChecksFor(st: any, lastTurn?: any): DuetView['requestChecks'] {
   return checks
 }
 
-function buildView(st: any, now: number, live: Liveness | null, digest: Digest | null, queuedAhead: number | null, logAt: number | null = null): DuetView {
+// A worktree-only round can follow the delegate's last verification.
+type PaneView = DuetView & { verificationRound?: number }
+
+function buildView(st: any, now: number, live: Liveness | null, digest: Digest | null, queuedAhead: number | null, logAt: number | null = null): PaneView {
   const runningRound: number | null = st.phase === 'awaiting-codex' ? st.pending?.round ?? null : null
   const isQueued = st.phase === 'queued'
   const since = runningRound ? st.pending?.startedAt : isQueued ? st.pending?.queuedAt : null
@@ -703,6 +740,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     roundMinutes: medianMinutes(st.rounds ?? []),
     requestChecks: requestChecksFor(st, lastTurn),
     verification: st.kind === 'audit' ? null : paneVerification(lastTurn?.verification),
+    verificationRound: lastTurn?.n,
     readOnlyViolations: (st.readOnlyViolations ?? (st.rounds ?? []).flatMap((r: any) =>
       (r.readOnlyViolations ?? []).map((violation: any) => ({ ...violation, round: violation.round ?? r.n }))))
       .map((violation: any) => ({ ...violation, path: oneLine(violation.path) })),
@@ -1072,7 +1110,7 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
     $.ui.toast(locale.toastReview(tag, view.round, engineName(view)), { timeoutMs: 8000 })
   } else if (view.phase === 'awaiting-author') {
     $.ui.toast(locale.toastAuthor(tag, view.round, open.length, blocking, engineName(view)), { timeoutMs: 8000 })
-    if (inConversation(view)) void $.prompt.suggest({ text: locale.continuePrompt })
+    if (!view.decision?.question && inConversation(view)) void $.prompt.suggest({ text: locale.continuePrompt })
   } else if (view.phase === 'escalated') {
     const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /duet`
       : isContinuation(view) ? `${tag}${locale.continueQuestion(view.kind === 'build')} · /duet` : locale.toastEscalated(tag, escalationDetail(view, escalation))
@@ -1461,7 +1499,8 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
     if ('continuation' in answer) {
       if (current.continuation !== 'pending' || ledger.decision.action !== 'escalate') return
       const latest = buildView(ledger, 0, null, null, null)
-      if (JSON.stringify(latest.issues) !== JSON.stringify(view.issues) || latest.roundMinutes !== view.roundMinutes) return
+      if (JSON.stringify(latest.issues) !== JSON.stringify(view.issues) || latest.roundMinutes !== view.roundMinutes
+        || JSON.stringify(latest.requestChecks) !== JSON.stringify(view.requestChecks)) return
       const choice = answer.continuation
       const answerFirst = choice === 'more' && unansweredByClaude(view)
       const option = choice === 'more' ? `${answerFirst ? '--responses - ' : ''}--max-rounds ${view.round + 3}` : '--as-is'
@@ -1875,7 +1914,7 @@ function turnChangeLines({ Text }: PaneKit, view: DuetView, width: number) {
   return rows
 }
 
-function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold) {
+function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<string, boolean>, toggle: ToggleFold) {
   const { Box, Button, Text } = kit
   const alerts = (view.readOnlyViolations ?? []).map((violation, n) => (
     <Text key={`read-only-${n}`} color="warning" wrap="wrap">
@@ -1899,16 +1938,29 @@ function verificationBlocks(kit: PaneKit, view: DuetView, expanded: Record<strin
     }
   }
   if (warnings.length) {
-    const key = `${view.id}:checks`
-    const shown = !!expanded[key]
     const summary = (['unconfirmed', 'contradicted', 'failed'] as const).map((status) => {
       const count = warnings.filter((row) => row.status === status).length
       return count ? locale.checkCounts[status](count) : ''
     }).filter(Boolean).join(' · ')
+    const rows = (items: typeof warnings) => items.map(({ check, status, unavailable }, n) =>
+      checkRow(kit, `check-${n}`, check, unavailable ? locale.couldNotRun : locale.verificationChecks[status]))
+    // Claude handles these checks until the build ends or needs the owner's decision.
+    if (view.kind === 'build' && ['queued', 'awaiting-codex', 'awaiting-review', 'codex-failed'].includes(view.phase)) {
+      const round = view.verificationRound ?? view.round
+      const key = `${view.id}:build-checks:${round}`
+      const shown = !!expanded[key]
+      return { alerts, evidence: (
+        <Box key="build-checks" flexDirection="column">
+          <Button key="fold-build-checks" label={locale.buildChecks(shown, round, summary)} plain dimColor onPress={toggle(key)} />
+          {shown ? rows(warnings) : null}
+        </Box>
+      ) }
+    }
+    const key = `${view.id}:checks`
+    const shown = !!expanded[key]
     alerts.push(
       <Text key="verification-summary" color="warning" wrap="wrap">{summary}</Text>,
-      ...(shown ? warnings : warnings.slice(0, CHECK_PREVIEW)).map(({ check, status, unavailable }, n) =>
-        checkRow(kit, `check-${n}`, check, unavailable ? locale.couldNotRun : locale.verificationChecks[status])),
+      ...rows(shown ? warnings : warnings.slice(0, CHECK_PREVIEW)),
     )
     if (warnings.length > CHECK_PREVIEW) alerts.push(
       <Button key="fold-checks" label={locale.moreChecks(shown, warnings.length - CHECK_PREVIEW)} plain onPress={toggle(key)} />,
@@ -2123,6 +2175,10 @@ function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, esc
       {disputed.map(line)}
       {waiting.length ? <Text wrap="wrap">{locale.parkedReason(author)}</Text> : null}
       {waiting.map(line)}
+      {view.requestChecks.length ? <Box flexDirection="column">
+        <Text wrap="wrap">{locale.acceptGap}</Text>
+        {view.requestChecks.map(check => <Text key={check.who} wrap="wrap">{checkText(check)}</Text>)}
+      </Box> : null}
       {sent ? <Text wrap="wrap">{continuationReceipt(sent)}</Text>
         : escalation ? <Box flexDirection="column">
             {button('more', escalation)}
@@ -2138,8 +2194,10 @@ function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, esc
   return plain ? contents : card(kit, 'continuation', sent ? 'success' : 'warning', contents)
 }
 
+const stackDemoChoices = (width: number, plain: boolean) => width - (plain ? 0 : 4) < 80
+
 // The plain demo keeps its advertised hotkeys even without card styling.
-function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: number, escalation?: DuetEscalation, plain = false) {
+function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: number, escalation?: DuetEscalation, plain = false, compact = false) {
   if (isContinuation(view)) return continuationBlock($, kit, view, escalation, plain)
   const { Box, Button, Text } = kit
   const issues = (view.decision?.issues ?? []).flatMap((id) => view.issues.find((issue) => issue.id === id) ?? [])
@@ -2147,8 +2205,10 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   // On narrow surfaces the buttons can stack and use the whole row.
   const inner = width - (plain ? 0 : 4)
   const padding = plain && view.id !== DEMO ? 2 : 5
-  const labelWidth = (inner >= 68 ? Math.floor((inner - 1) / 2) : inner) - padding
+  const stackDemo = view.id === DEMO && stackDemoChoices(width, plain)
+  const labelWidth = (inner >= 68 && !stackDemo ? Math.floor((inner - 1) / 2) : inner) - padding
   const decisionButtons = (hasOutcomes: boolean, first: RenderChildren, second: RenderChildren) => {
+    if (stackDemo) return <Box flexDirection="column">{first}{second}</Box>
     const row = <Box flexWrap="wrap" gap={1}>{first}{second}</Box>
     return hasOutcomes ? row : (
       <Box flexDirection="column">
@@ -2211,8 +2271,10 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     const { selected, label } = choiceLabel(issue, side)
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
     const onPress = async () => {
-      if (view.id === DEMO) return update($, demoAtom, current => !current || current.sent.C3 ? current
-        : { ...current, sent: { C3: side } })
+      if (view.id === DEMO) {
+        await update($, demoAtom, current => !current || current.sent.C3 ? current : { ...current, sent: { C3: side } })
+        return scrollDemo($)
+      }
       if (direct) return sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
       if (await read($, demoAtom) || !await canAnswer($, view)) return
       return changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
@@ -2230,8 +2292,6 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   const label = atLimit ? locale.sendAtLimit(next) : locale.sendDecisions(picked, remaining.length)
   return (
     <Box flexDirection="column" gap={plain ? 0 : 'sm'}>
-      {atLimit && remaining.length > 0
-        ? <Text key="round-limit" wrap="wrap">{locale.roundLimit(locale.roundOf(view.round, view.maxRounds))}</Text> : null}
       {issues.map((issue) => {
         const side = escalation?.sent[issue.id]
         const outcome = escalation?.sentOutcomes?.[issue.id]
@@ -2247,28 +2307,33 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
         const reviewer = issue.plain || issue.codexReply
         const delegate = view.kind === 'build' ? author : reviewer
         const claude = view.kind === 'build' ? reviewer : author
-        const why = view.id === DEMO ? '' : issue.parked || issue.lastAction === 'needs-user' ? locale.parkedReason(view.roles.author)
+        const why = view.id === DEMO ? view.decision?.reason : issue.parked || issue.lastAction === 'needs-user' ? locale.parkedReason(view.roles.author)
           : view.decision?.cause === 'deadlock' || issue.disputes >= 2 ? locale.deadlock(engine)
             : view.decision?.cause === 'stall' ? locale.stalled : atLimit ? '' : locale.policyStop
+        const decision = [
+          choicesRow,
+          view.id === DEMO ? <Text key="demo-choose" wrap="wrap">{locale.demo.choose}</Text> : null,
+          why ? <Text wrap="wrap">{why}</Text> : null,
+        ]
         const key = `esc-${issue.id}`
         if (plain) return (
           <Box key={key} flexDirection="column">
-            {why ? <Text wrap="wrap">{why}</Text> : null}
-            <Text>{`${heading} · ${issue.title}`}</Text>
+            <Text>{issue.disputes ? `${heading} · ${locale.disputedTimes(issue.disputes)}` : heading}</Text>
+            <Text wrap="wrap">{issue.title}</Text>
+            {decision}
             {delegate ? <Text>{`${engine}: ${delegate}`}</Text> : null}
             {fullChoice('codex')}
             {claude ? <Text>{`Claude: ${claude}`}</Text> : null}
             {fullChoice('claude')}
-            {choicesRow}
           </Box>
         )
-        return card(kit, key, 'warning', [
-          why ? <Text wrap="wrap">{why}</Text> : null,
+        const contents = [
           <Box gap="sm" flexWrap="wrap" alignItems="center">
             {chip(kit, heading, severityColor(issue.severity))}
             {issue.disputes ? <Text size="caption" color="subtle">{locale.disputedTimes(issue.disputes)}</Text> : null}
           </Box>,
           <Text weight="semibold" wrap="wrap">{issue.title}</Text>,
+          ...decision,
           <Box flexDirection="column">
             <Text weight="semibold" color="suggestion">{engine}</Text>
             {delegate ? <Text wrap="wrap">{delegate}</Text> : null}
@@ -2279,11 +2344,14 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
             {claude ? <Text wrap="wrap">{claude}</Text> : null}
             {fullChoice('claude')}
           </Box>,
-          choicesRow,
-        ])
+        ]
+        return compact
+          ? <Box key={key} flexDirection="column" borderStyle="round" borderColor="warning" paddingX="sm">{contents}</Box>
+          : card(kit, key, 'warning', contents)
       })}
       {escalation && atLimit && remaining.length > 0 ? (
         <Box flexDirection="column">
+          <Text key="round-limit" wrap="wrap">{locale.roundLimit(locale.roundOf(view.round, view.maxRounds))}</Text>
           {left > 0 ? <Text key="picks-left" wrap="wrap">{locale.picksLeft(left)}</Text> : null}
           <Text dimColor wrap="wrap">{outside.length
             ? locale.otherOpenIssues(outside.map((i) => i.id).join(', ')) : locale.roundHint(view.roles.author)}</Text>
@@ -2593,11 +2661,21 @@ const DEMO = ':demo:'
 const demoPhones = { codex: '020 7946 0123', claude: '020 7946 0456' }
 const demoAtom = atom({ plugin: 'agent-duet', key: 'demo' } as const, null)
 const leaveDemo = ($: EngineInterface) => update($, demoAtom, () => null)
-async function startDemo($: EngineInterface) {
+async function scrollDemo($: EngineInterface) {
+  // An older host can lack scroll, and some surfaces refuse to move the pane.
+  try {
+    if (await read($, demoAtom)) await $.ui.scroll({ in: PANE, to: 'start' })
+  } catch {}
+}
+
+async function startDemo($: EngineInterface, open = false) {
   await update($, expandedAtom, folds => Object.fromEntries(Object.entries(folds).filter(([key]) => !key.startsWith(DEMO + ':'))))
   await update($, demoAtom, () => ({
     round: 3, openedAt: '2026-01-01T00:03:00Z', picked: {}, sent: {},
   }))
+  const opened = open ? await showPane($, true) : undefined
+  await scrollDemo($)
+  return opened
 }
 
 function demoView(shown: DuetEscalation) {
@@ -2632,38 +2710,40 @@ function demoView(shown: DuetEscalation) {
 }
 
 async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: DuetEscalation,
-  list: DuetView[], escalations: Record<string, DuetEscalation>, widget: boolean, plain = false) {
+  list: DuetView[], escalations: Record<string, DuetEscalation>,
+  pane: { surface: string, props: { placement?: string, scroll?: { bodyRows: number } | null } }, plain = false) {
   const { Box, Text, Button } = kit
   const d = locale.demo
   const view = demoView(shown)
   const side = shown.sent.C3
   const badge = plain ? <Text>{d.chip}</Text> : chip(kit, d.chip, 'suggestion', 'demo-chip')
-  if (widget) return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{badge}</Box>
+  if (pane.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{badge}</Box>
+  // With normal card spacing, the last line of the hint fits in 12 rows, or 13 with stacked choices.
+  const compact = pane.surface === 'terminal' && pane.props.placement === 'inline'
+    && (pane.props.scroll?.bodyRows ?? Infinity) < (stackDemoChoices(width, plain) ? 13 : 12)
   const { expanded, toggle } = await paneFolds($)
   const phone = view.issues.find(issue => issue.id === 'C3')
   const closed = view.issues.filter(issue => issue.status !== 'open').length
   return (
-    <Box width={width} flexDirection="column" gap={plain ? 0 : 1}>
-      <Box flexWrap="wrap" gap={1}>
-        {badge}
-        <Text>{paneTitle(view)}</Text>
-        <Button key="leave-demo" label={d.leave} onPress={() => leaveDemo($)} />
+    <Box width={width} flexDirection="column" gap={1}>
+      <Box flexDirection="column" gap={compact ? 0 : 1}>
+        <Box flexWrap="wrap" gap={1}>
+          {badge}
+          <Text>{paneTitle(view)}</Text>
+          <Button key="leave-demo" label={d.leave} onPress={() => leaveDemo($)} />
+        </Box>
+        {side ? <Box key="esc-C3" flexDirection="column">
+          <Text wrap="wrap">{`${d.chip} · ${side === 'codex' ? 'Codex' : 'Claude'} · ${d[side]}`}</Text>
+          <Text wrap="wrap">{view.decision?.reason}</Text>
+          <Text wrap="wrap">{side === 'codex' ? d.change : d.keep}</Text>
+          {plain ? <Text wrap="wrap">{`Codex: ${phone?.codexReply}`}</Text> : null}
+          {plain ? <Text wrap="wrap">{`Claude: ${phone?.authorNote}`}</Text> : null}
+        </Box> : decisionBlock($, kit, view, width, shown, plain, compact)}
       </Box>
       <Box flexDirection="column">
         <Text wrap="wrap">{`${paneSubject(view)} · ${locale.roundOf(view.round, view.maxRounds)}`}</Text>
         <Text key="demo-notice" wrap="wrap">{d.notice}</Text>
-        {!side ? <Text wrap="wrap">{view.decision?.reason}</Text> : null}
-      </Box>
-      {side ? <Box key="esc-C3" flexDirection="column">
-        <Text wrap="wrap">{`${d.chip} · ${side === 'codex' ? 'Codex' : 'Claude'} · ${d[side]}`}</Text>
-        {plain ? <Text wrap="wrap">{`Codex: ${phone?.codexReply}`}</Text> : null}
-        {plain ? <Text wrap="wrap">{`Claude: ${phone?.authorNote}`}</Text> : null}
-        <Text wrap="wrap">{view.decision?.reason}</Text>
-        <Text wrap="wrap">{side === 'codex' ? d.change : d.keep}</Text>
-      </Box> : decisionBlock($, kit, view, width, shown, plain)}
-      <Box key="demo-hint" flexDirection="column">
-        {!side ? <Text wrap="wrap">{d.choose}</Text> : null}
-        <Text wrap="wrap">{d.exit}</Text>
+        <Text key="demo-hint" wrap="wrap">{d.exit}</Text>
       </Box>
       {plain ? list.map(task => <Button key={`task-${task.id}`} plain label={clip(taskLine(task, escalationFor(task, escalations)), width)}
         onPress={() => selectTask($, task.id)} />)
@@ -2862,9 +2942,8 @@ export const register: Register = (on, options) => {
     if (extra) return { text: locale.commandUsage }
     if (what === 'doctor' && !value) return { text: await doctor($) }
     if (!what || (what === 'demo' && !value)) {
-      if (what) await startDemo($)
-      else await leaveDemo($)
-      const opened = await showPane($, what === 'demo')
+      if (!what) await leaveDemo($)
+      const opened = what ? await startDemo($, true) : await showPane($)
       return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
     if (what === 'stop' && !value) return { text: await stopRound($) }
@@ -3016,7 +3095,7 @@ export const register: Register = (on, options) => {
     const escalations = await read($, escalationsAtom)
     const width = Math.max(1, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
     const demo = await read($, demoAtom)
-    if (demo) return demoPane($, kit, width, demo, list, escalations, e.props.placement === 'widget')
+    if (demo) return demoPane($, kit, width, demo, list, escalations, e)
     if (e.props.placement === 'widget') {
       const task = view || list[0] || null
       return glance(kit, task, width, escalationFor(task, escalations))
@@ -3090,7 +3169,7 @@ export const register: Register = (on, options) => {
     const demo = await read($, demoAtom)
     const escalations = await read($, escalationsAtom)
     if (demo) return demoPane($, kit, e.props.bodyColumns ?? e.viewport?.columns ?? 80, demo,
-      await read($, listAtom), escalations, e.props.placement === 'widget', true)
+      await read($, listAtom), escalations, e, true)
     const view = await focusedView($)
     if (!view) return <Box flexDirection="column">
       <Text>{locale.noSessions}</Text>
