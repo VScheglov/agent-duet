@@ -2,6 +2,19 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.21.2 (2026-12-26)
+
+The result of a finished review no longer sits above the prompt after you have read it.
+
+### Added
+
+- **Hide a finished review or build from the line above the prompt.** The desktop app draws its own close button there, a terminal shows `✕`. Only the line goes away: the result stays in the pane, and Claude is told nothing. A running task and a question for you have no such button.
+
+### Fixed
+
+- **Your next message clears the result too.** It used to stay for ten minutes even after you had moved on. A review that ends while you are typing stays until the message after that.
+- **“Continue the review?” no longer lists fixed problems as if they were still there.** The heading above fixes that nobody has rechecked now ends with “What was wrong:”.
+
 ## 0.21.1 (2026-12-25)
 
 A check of the plugin through a newcomer's eyes: in a small terminal the demo hid its own buttons. It also closes three gaps in **End as is** and stops a running build from alarming you about checks that Claude handles.
