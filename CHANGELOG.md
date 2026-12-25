@@ -2,6 +2,23 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.21.1 (2026-12-25)
+
+A check of the plugin through a newcomer's eyes: in a small terminal the demo hid its own buttons. It also closes three gaps in **End as is** and stops a running build from alarming you about checks that Claude handles.
+
+### Changed
+
+- **The question comes first.** Dispute cards, in the demo and in real reviews, start with the question and both choices. The reason for the stop and the two positions follow. In an 80×24 terminal `/duet demo` now shows both buttons without scrolling.
+- **Failed checks of a running build are Claude's to sort out.** The pane shows one dim line, for example “Round 1 · Claude is reviewing · 8 checks failed”, which opens into the list. The yellow “Needs a look” card returns when the build needs your decision or has ended.
+- After **End as is**, another round needs only `--max-rounds`: the answers already given are sent with it.
+
+### Fixed
+
+- **The demo shows what your choice did.** After scrolling down and pressing `1` or `2`, the result stayed out of view. The pane now returns to the top.
+- **End as is works after a failed turn.** It also works after a stopped or cancelled turn, or a lost runner, once at least one round is complete. Before, only `retry` or `discard` worked. The runner refuses if a paid answer is waiting to be recorded, or if a build was left with edits nobody reviewed, and says what to do.
+- **End as is no longer accepts a gap in your request silently.** If the reviewer said that something you asked for is missing but raised no issue, the question now tells you before you choose. The report records what you accepted.
+- The “continue agent-duet” suggestion no longer appears beside a question for you.
+
 ## 0.21.0 (2026-12-24)
 
 When a review stops although nobody disagrees, you now get one clear question. Before, the pane asked you to side with Codex or with Claude, showed Claude's technical notes as its position, and sometimes no position at all.
