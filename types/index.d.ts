@@ -145,6 +145,7 @@ declare module 'claude-code' {
       list: DuetView[] // this Claude session's tasks in play, newest change first
       focus: string // the task picked in the pane's list
       hiddenFailures: Record<string, string> // failed build session id → updatedAt of the hidden attempt
+      seenEnd: string // '<session>:<round>' of the end the person has seen above the prompt
       prefs: DuetPrefs
       choices: Record<string, DuetChoice> // unscoped picks imported from older pane versions
       escalations: Record<string, DuetEscalation> // by runner session, retired on phase or round change

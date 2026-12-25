@@ -42,6 +42,8 @@ const isRequestDecision = (state: { decision?: { cause?: string } | null }) => s
 const isContinuation = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'continue'
 const parkedFirst = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'parked'
 const ownerEnded = (view: DuetView) => view.decision?.cause === 'as-is' && ['done', 'finished'].includes(view.phase)
+// Names the end the line above the prompt reports. An audit's end is not shown there, and another round ends anew.
+const endShown = (view: DuetView | null) => view && view.kind !== 'audit' && (view.phase === 'done' || ownerEnded(view)) ? `${view.id}:${view.round}` : ''
 const contested = (parked: boolean, action?: string | null) => parked || action === 'disputed' || action === 'needs-user'
 const isLimitDecision = (state: Pick<DuetView, 'round' | 'maxRounds'>) =>
   (state.round ?? 0) >= (state.maxRounds ?? 10)
@@ -62,6 +64,7 @@ const sessionsAtom = atom({ plugin: 'agent-duet', key: 'sessions' } as const, nu
 const listAtom = atom({ plugin: 'agent-duet', key: 'list' } as const, [])
 const focusAtom = atom({ plugin: 'agent-duet', key: 'focus' } as const, '')
 const hiddenFailuresAtom = atom({ plugin: 'agent-duet', key: 'hiddenFailures' } as const, {})
+const seenEndAtom = atom({ plugin: 'agent-duet', key: 'seenEnd' } as const, '')
 const prefsAtom = atom({ plugin: 'agent-duet', key: 'prefs' } as const, DEFAULT_PREFS)
 const choicesAtom = atom({ plugin: 'agent-duet', key: 'choices' } as const, {})
 const escalationsAtom = atom({ plugin: 'agent-duet', key: 'escalations' } as const, {})
@@ -405,6 +408,7 @@ let mySessionId = ''
 let sessions: DuetSessions = { current: '', previous: {}, parents: {} }
 let rememberedFocus = ''
 let hiddenFailures: Record<string, string> = {}
+let seenEnd = ''
 let paneLanguage = 'en'
 let waiting: WaitingTask[] = []
 type TurnSnapshot = { previous: WaitingTask[]; ready: Promise<WaitingTask[] | undefined> }
@@ -1188,11 +1192,12 @@ function refreshWindow($: EngineInterface, source = '') {
     // A turn or Stop can reach the new module before session.start does.
     // Hydrate all window state together before interpreting a mismatch.
     if (!sessions.current) {
-      const [focus, hidden] = await Promise.all([read($, focusAtom), read($, hiddenFailuresAtom)])
+      const [focus, hidden, seen] = await Promise.all([read($, focusAtom), read($, hiddenFailuresAtom), read($, seenEndAtom)])
       sessions = stored ?? sessions
       mySessionId = sessions.current
       rememberedFocus = focus
       hiddenFailures = hidden
+      seenEnd = seen
     }
     const changed = !!id && id !== mySessionId
     const confirmedParent = sessions.inferredParent && (source === 'clear' || source === 'fork')
@@ -1217,6 +1222,7 @@ function refreshWindow($: EngineInterface, source = '') {
       if (JSON.stringify(await read($, hiddenFailuresAtom)) !== JSON.stringify(hiddenFailures)) {
         await update($, hiddenFailuresAtom, () => hiddenFailures)
       }
+      if (await read($, seenEndAtom) !== seenEnd) await update($, seenEndAtom, () => seenEnd)
       if (reset) await update($, sessionsAtom, () => sessions)
     }
     if (changed || source === 'startup') await publishLanguage($, paneLanguage).catch(() => {})
@@ -2994,9 +3000,12 @@ export const register: Register = (on, options) => {
     const isPerson = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
     if (isPerson) markLoop('person')
     else if (!e.turnId) markLoop('notification')
+    // Read the line before the scan: a review that ends during it is still news.
+    const seen = isPerson ? endShown(await read($, viewAtom)) : ''
     if (isPerson) await freshTick($)
     else await refreshWindow($)
     if (!isPerson) return next(e)
+    if (seen) await update($, seenEndAtom, () => seenEnd = seen)
     const cwd = await canonical($, await $.session.cwd())
     const active = lastList.filter((v) => v.isActive && !v.superseded && inConversation(v) && (v.owner || sameTree(v.project, cwd)))
     const first = active[0]
@@ -3021,7 +3030,9 @@ export const register: Register = (on, options) => {
     const below = await next(e)
     const view: DuetView | null = await read($, viewAtom)
     const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
-    const recentDone = view && (view.phase === 'done' || ownerEnded(view)) && view.kind !== 'audit'
+    // The end stays until the person writes again, for ten minutes at most.
+    const end = endShown(view)
+    const recentDone = view && end && end !== await read($, seenEndAtom)
       && (await $.clock.now()) - Date.parse(view.updatedAt) < RECENT_MS
     if (e.props.hasSurvey || !view || (!activeInPane(view) && !recentDone) || !view.isMine || !prefs.band) return below
     const { Box, Button, Text } = $.ui.resolve(e)

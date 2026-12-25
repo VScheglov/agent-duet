@@ -1846,6 +1846,38 @@ function demoRows(pane, columns, language) {
   return draw(pane, columns);
 }
 
+await test("the end of a review leaves the line above the prompt with the person's next message", async () => {
+  for (const [kind, decision] of [['code', { action: 'done', cause: 'as-is', issues: ['C1'], unrechecked: ['C1'], reason: 'x' }],
+    ['plan', { action: 'done', reason: 'x', issues: [] }], ['build', { action: 'done', reason: 'x', issues: [] }]]) {
+    const { engine, write } = await languageEngine({ language: 'en' });
+    const fields = kind === 'build' ? buildOf('band') : { kind };
+    const band = () => engine.render('AbovePrompt');
+    const end = (round = 1) => write({ ...fields, phase: 'done', round, decision });
+    write(fields);
+    await engine.tick();
+    // The review ends while the person is typing. That message cannot be about a result nobody has seen.
+    end();
+    await engine.prompt('How is it going?');
+    assert.notEqual(await band(), BELOW, kind);
+    for (const origin of ['notification', 'plugin', 'peer']) await engine.prompt('Round finished.', origin);
+    assert.notEqual(await band(), BELOW, 'only the person dismisses it');
+    await engine.prompt('Next task');
+    assert.equal(await band(), BELOW);
+    assert.match(paneText(await engine.render('Pane')), /round 1/i, 'the pane still shows the result');
+    end(); // A later save of the same end is not news.
+    await engine.tick();
+    assert.equal(await band(), BELOW);
+    write({ ...fields, round: 2 });
+    await engine.tick();
+    assert.notEqual(await band(), BELOW, 'a running review is always shown');
+    await engine.prompt('Go on');
+    assert.notEqual(await band(), BELOW);
+    end(2);
+    await engine.tick();
+    assert.notEqual(await band(), BELOW, 'another end is news');
+  }
+});
+
 await test('only the demo scrolls to the start, on open and after a choice, even on a limited host', async () => {
   for (const mode of ['ok', 'missing', 'denied', 'throws', 'rejects']) {
     const seen = [];

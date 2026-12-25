@@ -15,7 +15,7 @@ When `CLAUDE_CODE_SESSION_ID` is set for a command, the runner records which win
 | Surface | Contents |
 |---|---|
 | **Pane** (`/duet`) | Everything about the session; see the list below |
-| **Line above the prompt** | Shows the current task on one line, with its phase, timer and the delegate's current action. Other modules’ lines appear below it |
+| **Line above the prompt** | Shows the current task on one line, with its phase, timer and the delegate's current action. After a review or build ends, the result stays there until your next message, for ten minutes at most. Other modules’ lines appear below it |
 | **Footer** | A label such as “Duet r3 ⏳ 4:12”; click it to open the pane. Visible even when the band is turned off |
 | **Notifications** | Pop up when a round starts or ends, your decision is needed, a task finishes or a turn fails. After a review round without a question for you, accept the “continue agent-duet” suggestion with Tab |
 | **Sound** | Off by default. Turn it on for a short cue when your decision is needed, a task finishes, or a turn fails or its process disappears. Previews and alerts use the Claude app's built-in sounds (`tool_approval_needed`, `enter_voice_mode` and `disconnected`) or the files in `sounds/` when the app is unavailable |
