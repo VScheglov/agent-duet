@@ -184,7 +184,7 @@ export const ru: Locale = {
   allFixed: (author: string, reviewer: string) => `Спора нет: ${author} исправил всё, что нашёл ${reviewer}.`,
   noChangesNamed: (reviewer: string) => `${reviewer} не одобрил результат, но не назвал, что исправить.`,
   policyStop: 'Сработало правило остановки. Дальше решать тебе.',
-  unchecked: (author: string, reviewer: string) => `${author} исправил, но ${reviewer} ещё не проверил:`,
+  unchecked: (author: string, reviewer: string) => `${author} исправил, ${reviewer} ещё не проверил. Что было не так:`,
   openNow: 'Сейчас открыто:',
   unfixed: 'Останется неисправленным, если закончить:',
   disagrees: (author: string) => `${author} не согласен:`,

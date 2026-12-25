@@ -178,7 +178,7 @@ export const zh: Locale = {
   allFixed: (author: string, reviewer: string) => `双方没有争议。${author} 已修复 ${reviewer} 发现的所有问题。`,
   noChangesNamed: (reviewer: string) => `${reviewer} 没有通过审查，也没有指出需要修改的地方。`,
   policyStop: '触发了停止规则。接下来由你决定。',
-  unchecked: (author: string, reviewer: string) => `${author} 已修复，但 ${reviewer} 尚未复查：`,
+  unchecked: (author: string, reviewer: string) => `${author} 已修复，但 ${reviewer} 尚未复查。原来的问题：`,
   openNow: '目前未解决：',
   unfixed: '如果现在结束，以下问题将保留：',
   disagrees: (author: string) => `${author} 不同意：`,

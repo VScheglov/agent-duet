@@ -2527,6 +2527,25 @@ await test('parked rulings at the limit grant no turn and the same round then of
   }
 });
 
+await test('fixes awaiting a check are introduced as what was wrong, not as problems that are still there', async () => {
+  const headings = {
+    en: 'Claude fixed these, but Codex has not checked them yet. What was wrong:',
+    ru: 'Claude исправил, Codex ещё не проверил. Что было не так:',
+    zh: 'Claude 已修复，但 Codex 尚未复查。原来的问题：',
+  };
+  for (const [language, heading] of Object.entries(headings)) {
+    const { engine, write } = await languageEngine({ language });
+    const C1 = issue('C1', 'open', 'critical', { plain: 'People can create money.', author: { round: 1, action: 'fixed', note: 'Fixed.' } });
+    write({ phase: 'escalated', round: 1, maxRounds: 1, issues: { C1 },
+      decision: { action: 'escalate', cause: 'round-limit', question: 'continue', reason: 'round limit 1 reached', issues: ['C1'] } });
+    await engine.tick();
+    const lines = paneText(byKey(await engine.render('Pane'), 'continuation')).split('\n');
+    const at = lines.indexOf(heading);
+    assert.ok(at > 0, `${language}: ${lines.join(' | ')}`);
+    assert.match(lines[at + 1], /People can create money\./);
+  }
+});
+
 await test('a mixed stall names the disputed outcome and an empty revise asks only for another look', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
   const C1 = disputedIssue('C1', { plain: 'Names can be lost.',

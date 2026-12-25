@@ -179,7 +179,7 @@ export const en = {
   allFixed: (author: string, reviewer: string) => `No dispute. ${author} fixed everything ${reviewer} found.`,
   noChangesNamed: (reviewer: string) => `${reviewer} did not approve the result but gave no specific change to make.`,
   policyStop: 'A stopping rule applied. What happens next is up to you.',
-  unchecked: (author: string, reviewer: string) => `${author} fixed these, but ${reviewer} has not checked them yet:`,
+  unchecked: (author: string, reviewer: string) => `${author} fixed these, but ${reviewer} has not checked them yet. What was wrong:`,
   openNow: 'Open now:',
   unfixed: 'These issues will remain if you finish now:',
   disagrees: (author: string) => `${author} disagrees:`,
