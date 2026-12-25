@@ -226,6 +226,24 @@ for (const surface of SURFACES) {
     await band.unmount()
   })
 }
+for (const surface of SURFACES) {
+  test(`the end of a review can be hidden from the line above the prompt on ${surface}`, { options: { language: 'en' } }, async ($, on) => {
+    const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'done', issues: {}, decision: { action: 'done', reason: 'x', issues: [] } }
+    const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+    await ui.unmount()
+    const band = await $.ui.mount({
+      plugin: 'agent-duet', surface, component: 'AbovePrompt',
+      props: { bodyColumns: 44, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 2,
+        scroll: { offset: 0, bodyRows: 2 }, view: {} },
+      viewport: { columns: 44, rows: 60, isFullscreen: true },
+    })
+    expect(await band.find({ key: 'hide-end' })).toMatchObject({ props: { role: 'dismiss', label: surface === 'terminal' ? '✕' : 'Hide' } })
+    await band.press({ key: 'hide-end' })
+    expect(await band.find({ key: 'hide-end' })).toBeUndefined()
+    expect(await band.find({ key: 'open-pane' })).toBeUndefined()
+    await band.unmount()
+  })
+}
 for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убрать', 'Скрыть'], ['zh', '移除', '隐藏']] as const) {
   test(`a failed task with no live runner shows ${label}`, { options: { language } }, async ($, on) => {
     const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'codex-failed', pending: { round: 2, error: 'Stopped' } }

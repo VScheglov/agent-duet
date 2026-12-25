@@ -3030,7 +3030,7 @@ export const register: Register = (on, options) => {
     const below = await next(e)
     const view: DuetView | null = await read($, viewAtom)
     const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
-    // The end stays until the person writes again, for ten minutes at most.
+    // The end stays until the person hides it or writes again, for ten minutes at most.
     const end = endShown(view)
     const recentDone = view && end && end !== await read($, seenEndAtom)
       && (await $.clock.now()) - Date.parse(view.updatedAt) < RECENT_MS
@@ -3071,6 +3071,9 @@ export const register: Register = (on, options) => {
         <Box gap={1}>
           <Text color={color}>{isRequestDecision(view) && view.requestChecks?.[0]?.options ? clipLabel(line, width) : clip(line, width)}</Text>
           <Button key="open-pane" label={locale.paneButton} plain onPress={() => pressPane($)} />
+          {/* A desktop draws its own close control and the label names it. A terminal draws the label: one sign leaves room for the result. */}
+          {recentDone ? <Button key="hide-end" role="dismiss" label={e.surface === 'terminal' ? '✕' : locale.hideButton} plain
+            onPress={() => update($, seenEndAtom, () => seenEnd = end)} /> : null}
         </Box>
         {below}
       </Box>

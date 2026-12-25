@@ -1878,6 +1878,35 @@ await test("the end of a review leaves the line above the prompt with the person
   }
 });
 
+await test('the end of a review can be hidden from the line above the prompt, a running one cannot', async () => {
+  for (const [language, label] of [['en', 'Hide'], ['ru', 'Скрыть'], ['zh', '隐藏']]) {
+    const { engine, write } = await languageEngine({ language });
+    const band = () => engine.render('AbovePrompt');
+    const draw = async (fields) => { write(fields); await engine.tick(); return band(); };
+    const end = (round = 1) => ({ phase: 'done', round, issues: {}, decision: { action: 'done', reason: 'x', issues: [] } });
+    for (const fields of [{}, { phase: 'escalated', decision: { action: 'escalate', reason: 'x', issues: ['C1', 'C2'] } }]) {
+      const line = await draw(fields);
+      assert.ok(byKey(line, 'open-pane'), language);
+      assert.equal(byKey(line, 'hide-end'), undefined, 'work in progress and questions stay in view');
+    }
+    const shown = await draw(end());
+    for (const [surface, text] of [['terminal', '✕'], ['desktop', label], ['mobile', label]]) {
+      const { props } = byKey(await engine.render('AbovePrompt', { surface }), 'hide-end');
+      assert.deepEqual([props.role, props.label], ['dismiss', text], surface);
+    }
+    await engine.press(shown, 'hide-end');
+    assert.equal(await band(), BELOW);
+    assert.equal(engine.submitted.length, 0, 'hiding says nothing to Claude');
+    assert.match(paneText(await engine.render('Pane')), /1/, 'the pane still shows the result');
+    assert.equal(await draw(end()), BELOW, 'a later save of the same end is not news');
+    const second = await draw(end(2));
+    assert.ok(byKey(second, 'hide-end'), 'another end is news');
+    // A press on a line drawn for the earlier end leaves the new one in view.
+    await engine.press(shown, 'hide-end');
+    assert.notEqual(await band(), BELOW);
+  }
+});
+
 await test('only the demo scrolls to the start, on open and after a choice, even on a limited host', async () => {
   for (const mode of ['ok', 'missing', 'denied', 'throws', 'rejects']) {
     const seen = [];
