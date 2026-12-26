@@ -2,6 +2,19 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.23.0 (2026-12-26)
+
+A closed issue now shows what became of the check that had failed. A review asks whether to continue only when a fix keeps failing, not whenever new issues turn up.
+
+### Added
+
+- **Failed, fixed, passed.** Before it accepts a fix, the reviewer is asked to run the command that showed the bug once more. The end of the closed issue's row says how that went, for example “check failed → passed”, “check failed → failed again” or “check failed → not repeated”. Expand the row to see the failure, Claude's answer and the rerun. The summary and the report say the same. The exit code comes from the command log, not from the reviewer's word, and only a run in the round that closed the issue counts. Try C1 in `/duet demo`. Plan, code and file reviews have this, builds do not yet. See [what counts as a rerun](docs/verification.md).
+
+### Changed
+
+- **A review counts as stalled only when a fix keeps failing.** A review or build used to stop and ask you when the number of open issues had not fallen for two rounds, even if every earlier issue had been fixed. Now one issue must also still be open after three fixes. The question shows how many fixes did not help. Disputes and the round limit work as before. See the [stop policy](docs/guide.md#stop-policy-scriptspolicymjs).
+- **The pane leaves out tasks of other projects.** A review running in another project could push your own finished one out of the pane. Now another window's task appears only in the same project: a Git repository with all its worktrees or, outside Git, a folder with its subfolders. Your own tasks stay visible wherever they run.
+
 ## 0.22.0 (2026-12-26)
 
 In Manual mode, one “don't ask again” now covers every round of a review or build. The rest closes an audit of 0.21.2: a build could lose an edit, a High issue could turn into Medium, and a failed test could pass for a clean finish.
