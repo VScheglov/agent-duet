@@ -2,6 +2,30 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.22.0 (2026-12-26)
+
+In Manual mode, one “don't ask again” now covers every round of a review or build. The rest closes an audit of 0.21.2: a build could lose an edit, a High issue could turn into Medium, and a failed test could pass for a clean finish.
+
+### Added
+
+- **A guide to [choosing a model](docs/engines.md#choosing-a-model)** for one review, one project or every session.
+
+### Changed
+
+- **Claude answers each round in plain text instead of JSON.** Claude Code can't check a command that contains JSON. In Manual mode it asked before every answer, and no rule could stop that. The new format has a section per issue and a line per field. An error names the line, the issue and the field. JSON still works.
+- **Commands call the runner directly, without `node` in front.** The permission question now offers a rule for that runner command alone. It used to offer `node *`, which covers every script. The skill's own permission shrinks from any `node` command to this one script. [What runs in your sessions](docs/security.md#what-runs-in-your-sessions) says how long it lasts and gives a rule for all projects. `claude -p` in Manual mode needs that rule, or the loop stops after the first round.
+- **`AGENT_DUET_MODEL` and `AGENT_DUET_EFFORT` apply to the default engine only.** A Codex model there used to stop a session started with agy. If yours name an agy model, set `AGENT_DUET_ENGINE=agy` as well. Without it they no longer take effect.
+
+### Fixed
+
+- **A build keeps edits that Git hides.** With Git's `core.ignorestat` on, `finish` could remove the worktree although an edit had not reached the branch. A code review now names files whose local edits Git hides, because the verdict does not cover them.
+- **High no longer turns into Medium by accident.** When Claude's review of a build left the severity out, the runner recorded Medium and could end the build as approved. Now it keeps the recorded severity, refuses unknown values and asks for a reason before lowering an open Critical or High issue. The report shows every change.
+- **A test that failed in the log counts as failed, even if it was reported as passed.** The decision, the line above the prompt and the notification show it. Before, only the open pane did.
+- **The summary, the pane and `doctor` show the model Codex really used,** also when a project's `.codex/config.toml` or a resumed conversation decides.
+- New files outside the folders of a sparse checkout no longer stop a review or build. This needs Git 2.34 or later.
+- `status` and `verify` no longer copy new files, such as a fresh `.env`, into Git's object store.
+- The README says that the commit block of a code review ends 12 hours after the review's last update.
+
 ## 0.21.2 (2026-12-26)
 
 The result of a finished review no longer sits above the prompt after you have read it.
