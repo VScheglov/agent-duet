@@ -2,6 +2,25 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.24.0 (2026-12-26)
+
+After a code review, the pane now shows whether Claude committed the version that was approved. Until now only the files before the commit were checked.
+
+### Added
+
+- **What made it into the commit.** A green line says that everything approved is committed. Under it are any files in the same commit that nobody reviewed. If only some of the approved files went in, the pane lists the rest. The commit is never blocked: if another version went in, a yellow card names the files, and Claude gets a note to tell you and to commit the approved version or offer another round. The plugin checks every commit Claude makes in the 12 hours after the approval, including an amended one and one that was undone and made again. See [how commits are compared](docs/verification.md).
+- **Compare it yourself.** Before a commit, click **Compare with the approved version** in the pane or type `/duet verify`. Both check your working files and what you staged. Use them after a commit made in a terminal or by a script too, because the plugin doesn't notice those on its own.
+
+### Changed
+
+- For a code review, `verify` also says what was committed and exits with 1 if it was another version. The report keeps the result.
+
+### What to expect
+
+- Whole files are compared. If you pull in a teammate's edits to the same file before the commit, or a commit hook reformats it, that counts as another version.
+- A review approved before this update is compared only after its next round.
+- Builds have no such line. There `finish` commits only the approved version.
+
 ## 0.23.0 (2026-12-26)
 
 A closed issue now shows what became of the check that had failed. A review asks whether to continue only when a fix keeps failing, not whenever new issues turn up.
