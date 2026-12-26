@@ -145,7 +145,8 @@ const USAGE = `Usage: "${COMMAND_PATH}" <command> [options]
           --unreviewed: only on the owner's explicit word, commit without an approval check
           Ignored work stays in the session folder, except dependencies, caches, links and large output folders.
           finish stops if merging could overwrite ignored files in your checkout.
-  verify  [--session <id>]     code/build: check working and staged content against the approved tree
+  verify  [--session <id>]     code/build: check working and staged content, and commits for code
+          --json [--committed]   code: return the comparison, optionally for commits alone
   discard [--session <id>]     close an audit or review and keep its files
           For a build, discard removes its worktree and branch
   retry   [--session <id>] [--fresh]   re-run a round that failed; a turn the engine had begun goes on
@@ -168,7 +169,7 @@ class BusySessionError extends UsageError {}
 
 // ---------------------------------------------------------------- CLI
 
-const BOOLEAN_FLAGS = new Set(['json', 'all', 'fresh', 'unreviewed', 'untrusted', 'allow-secrets', 'as-is']);
+const BOOLEAN_FLAGS = new Set(['json', 'committed', 'all', 'fresh', 'unreviewed', 'untrusted', 'allow-secrets', 'as-is']);
 const cliError = (message) => Object.assign(new UsageError(message), { showUsage: true });
 
 function unsupportedOption(cmd, key, sessionId) {
@@ -1277,6 +1278,10 @@ function snapshotTree(st, round, keep = false) {
   }
 }
 
+// Writing a temporary index must not create sharedindex files in the real
+// checkout or notify the checkout's post-index-change hook.
+const comparisonGit = (args, opts) => git(['-c', 'core.splitIndex=false', '-c', 'core.hooksPath=/dev/null', ...args], opts);
+
 // Throwaway comparisons must not leave even unreachable blobs in the repository.
 // The tree and all diffs that read it share the same private object directory.
 function withComparisonIndex(st, compare) {
@@ -1285,15 +1290,26 @@ function withComparisonIndex(st, compare) {
   try {
     const objects = path.resolve(cwd, git(['rev-parse', '--git-path', 'objects'], { cwd }).stdout.trim());
     const store = { GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
-    const env = fillIndex(st, path.join(dir, 'index'), git, store);
+    const env = fillIndex(st, path.join(dir, 'index'), comparisonGit, store);
     return compare({ cwd, env });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
+function codeSnapshot(st, round) {
+  const head = headCommit(st.cwd), at = now();
+  // Reflog dates have only second precision. A checkout can return to this
+  // same HEAD within that second, so remember which occurrence we saw.
+  const steps = head ? headJournal(st.cwd) : [];
+  const stamp = steps[0]?.at;
+  const reflog = steps[0]?.id === head ? { stamp, count: steps.filter(s => s.id === head && s.at === stamp).length } : undefined;
+  return { head, at, reflog, tree: snapshotTree(st, round, round !== 'owner') };
+}
+
 function takeSnapshot(st, round) {
-  if (st.kind === 'code' || st.kind === 'build') return { tree: snapshotTree(st, round, st.kind === 'code') };
+  if (st.kind === 'build') return { tree: snapshotTree(st, round) };
+  if (st.kind === 'code') return codeSnapshot(st, round);
   const root = path.resolve(sessionDir(st.id), 'snapshots', `r${round}`);
   fs.mkdirSync(root, { recursive: true });
   const dir = st.pending?.snapshot?.docs ? fs.mkdtempSync(root + '-retry-') : root;
@@ -1364,7 +1380,7 @@ function compareApproval(st, tree, approval = st.approval, options) {
   return { tree, approval, paths, matches: Boolean(approval && approval.tree === tree) };
 }
 
-function currentApprovalCheck(st) {
+function currentApprovalCheck(st, includeUncommitted = false) {
   if (st.kind === 'build') {
     const { branch, repo } = st.subject;
     if (st.phase === 'discarded') throw new UsageError(`build ${st.id} was discarded; there is no build branch to verify. ${closedSessionHint(st)}`);
@@ -1379,8 +1395,10 @@ function currentApprovalCheck(st) {
   }
   requireSnapshot(st, st.approval?.tree);
   return withComparisonIndex(st, opts => {
-    const tree = git(['write-tree'], opts).stdout.trim();
-    return { ...compareApproval(st, tree, st.approval, opts), source: 'Working tree' };
+    const tree = comparisonGit(['write-tree'], opts).stdout.trim();
+    const check = { ...compareApproval(st, tree, st.approval, opts), source: 'Working tree' };
+    if (includeUncommitted) check.uncommitted = diffPaths(opts, '--cached');
+    return check;
   });
 }
 
@@ -1393,7 +1411,7 @@ function approvalVerdict(check) {
 function clearApproval(st) {
   // Keep the last witness for an explicit unreviewed finish, even after a later
   // decision or post-approval round invalidated the active approval.
-  if (st.approval) st.lastApproval = st.approval;
+  if (st.kind === 'build' && st.approval) st.lastApproval = st.approval;
   delete st.approval;
 }
 
@@ -1404,7 +1422,304 @@ function recordApproval(st, ownerOverride = false) {
     clearApproval(st);
     return;
   }
-  st.approval = { tree: last.snapshot.tree, round: st.round, at: now(), ...(ownerOverride ? { by: 'owner' } : {}) };
+  setApproval(st, last.snapshot, ownerOverride);
+}
+
+const headCommit = cwd => git(['rev-parse', '-q', '--verify', 'HEAD^{commit}'], { cwd, allowFail: true }).stdout.trim() || null;
+const emptyTree = cwd => git(['hash-object', '-t', 'tree', '--stdin'], { cwd, input: '' }).stdout.trim();
+const listed = files => ({ count: files.length, paths: files.slice(0, 20) });
+const alreadyCommitted = head => ({ head, at: now(), single: false, total: 0, same: 0,
+  left: listed([]), stale: listed([]), other: listed([]), outside: listed([]) });
+
+// The branch can move while the reviewer is reading the snapshot.
+function setApproval(st, { tree, head, at, reflog }, ownerOverride) {
+  st.approval = { tree, round: st.round, at: now(), ...(ownerOverride ? { by: 'owner' } : {}) };
+  if (st.kind !== 'code' || head === undefined) return;
+  Object.assign(st.approval, { head, since: at, reflog });
+  // With --base all reviewed work may already have been committed.
+  if (head && git(['rev-parse', `${head}^{tree}`], { cwd: st.cwd }).stdout.trim() === tree) {
+    st.approval.commit = alreadyCommitted(head);
+  }
+}
+
+// With --no-renames each raw header has exactly one NUL-delimited path. Consume
+// it verbatim, even when it looks like a commit id or another raw header.
+function rawChanges(output, visit, commit = () => {}) {
+  const fields = output.split('\0');
+  for (let i = 0; i < fields.length; i++) {
+    const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) /.exec(fields[i]);
+    if (m) visit(fields[++i], `${m[2]} ${m[4]}`, `${m[1]} ${m[3]}`);
+    else if (fields[i]) commit(fields[i]);
+  }
+}
+
+const rawDiff = ['--raw', '-z', '--no-abbrev', '--no-renames', '--ignore-submodules=none',
+  '--no-color', '--no-ext-diff', '--no-textconv', '-O/dev/null'];
+
+function headJournal(cwd) {
+  const journal = git(['reflog', 'show', '-n', '1000', '--no-show-signature', '--no-color', '--no-notes',
+    '--date=unix', '--format=%H %gd %gs', 'HEAD', '--'], { cwd, allowFail: true });
+  if (journal.status) return [];
+  return journal.stdout.split('\n').flatMap(row => {
+    const m = /^([0-9a-f]+) HEAD@\{(\d+)\} (.*)$/.exec(row);
+    return m ? [{ id: m[1], at: Number(m[2]), action: m[3] }] : [];
+  });
+}
+
+// Compare each commit with HEAD immediately before it. Pulls, rebases,
+// resets and checkouts move HEAD but don't themselves commit reviewed work.
+function commitsSince(cwd, { head, at, since = at, reflog }) {
+  const steps = headJournal(cwd);
+  const start = Math.floor(Date.parse(since) / 1000);
+  let end;
+  if (reflog) {
+    const matches = steps.filter(s => s.id === head && s.at === reflog.stamp);
+    end = steps.indexOf(matches.at(-reflog.count));
+    if (end < 0) return []; // The snapshot's entry expired. Don't guess what was committed.
+  } else {
+    end = steps.findIndex(step => step.at < start || (step.id === head && step.at === start));
+    if (end < 0) end = steps.length;
+    // An orphan branch has no HEAD to anchor the snapshot. Its journal
+    // can still contain the old branch's initial commit in the same second.
+    if (!head) {
+      const root = steps.findIndex(step => step.action.startsWith('commit (initial):'));
+      if (root >= 0) end = Math.min(end, root + 1);
+    }
+  }
+  const commits = [];
+  let rebasing = false;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const { id, action } = steps[i];
+    // A rebase may have started before the snapshot. A manual commit in
+    // the middle of it looks just like an ordinary commit in the journal.
+    const move = /^(?:rebase|pull)\b.*\((start|finish|abort)\)$/.exec(action.split(': ', 1)[0]);
+    if (move) rebasing = move[1] === 'start';
+    if (i >= end) continue;
+    const m = /^commit(?: \(([a-z-]+)\))?:(?: |$)/.exec(action);
+    if (!m) continue;
+    // A journal that began after the snapshot starts from the HEAD we saw.
+    const before = m[1] === 'initial' ? null : steps[i + 1]?.id ?? head;
+    commits.push({ id, before, kind: m[1], quiet: rebasing || m[1] === 'merge', files: new Map() });
+  }
+  if (!commits.length) return commits;
+  const input = commits.map(c => [c.id, c.before].filter(Boolean).join(' ') + '\n').join('');
+  const output = git(['diff-tree', '--stdin', '--root', '-r', ...rawDiff], { cwd, input }).stdout;
+  let next = 0, commit; // Git prints no section for a commit without changes.
+  rawChanges(output, (file, version, was) => commit.files.set(file, { version, was }), id => {
+    while (commits[next].id !== id) next++;
+    commit = commits[next++];
+  });
+  return commits;
+}
+
+function changedFiles(cwd, before, after) {
+  const files = new Map();
+  rawChanges(git(['diff-tree', '-r', ...rawDiff, before, after, '--'], { cwd }).stdout,
+    (file, version) => files.set(file, version));
+  return files;
+}
+
+// Undefined means there is no evidence. Null means no commit changed a
+// reviewed file, or those changes were taken back.
+function compareCommits(st, start, due, same, reported, edited) {
+  const { cwd, approval } = st, head = headCommit(cwd);
+  if (!head) return undefined;
+  if (!due.size) return alreadyCommitted(head);
+  const steps = commitsSince(cwd, approval);
+  const commits = new Map(), found = new Map(), later = new Map(), reachable = new Map();
+  const parentOf = id => git(['rev-parse', '-q', '--verify', `${id}^`], { cwd, allowFail: true }).stdout.trim() || emptyTree(cwd);
+  const isMerge = id => git(['rev-parse', '-q', '--verify', `${id}^2`], { cwd, allowFail: true }).status === 0;
+  const ancestors = new Map([[head, true]]);
+  const isAncestor = id => {
+    if (!ancestors.has(id)) ancestors.set(id, git(['merge-base', '--is-ancestor', id, head], { cwd, allowFail: true }).status === 0);
+    return ancestors.get(id);
+  };
+  // Reset, amend and rebase leave a commit behind. It still counts on another branch, remote or tag.
+  const kept = id => {
+    if (!reachable.has(id)) reachable.set(id, isAncestor(id) || !!git(['for-each-ref', '--count=1', `--contains=${id}`,
+      'refs/heads', 'refs/remotes', 'refs/tags'], { cwd, allowFail: true }).stdout.trim());
+    return reachable.get(id);
+  };
+  for (const step of steps) {
+    // An amend replaces the old commit unless another ref still keeps it.
+    const amended = step.kind === 'amend' && commits.get(step.before);
+    step.commit = amended && !kept(step.before) ? amended : { start: step.before };
+    step.commit.id = step.id;
+    commits.set(step.id, step.commit);
+  }
+  for (const { id, kind, quiet, files, commit } of steps) {
+    const amend = kind === 'amend';
+    const replay = quiet || (amend && isMerge(id));
+    let parentChanges;
+    for (const [file, { version, was }] of files) {
+      const wanted = due.get(file), previous = found.get(file);
+      if (!wanted) continue;
+      if (version === wanted.approved) {
+        if (!previous?.matches || !kept(previous.commit.id)) {
+          found.set(file, { commit, matches: true, corrected: previous?.matches ? previous.corrected : previous });
+        }
+        continue;
+      }
+      if (previous?.matches) {
+        // Squashing later work must not turn it into an unreviewed replacement.
+        // Squashing a full revert can still remove the only approved copy.
+        const known = later.get(file) ?? new Set();
+        later.set(file, known);
+        const replaces = (version === wanted.original || !known.has(version))
+          && (previous.commit === commit || !kept(previous.commit.id))
+          && (amend
+            ? was === wanted.approved && (parentChanges ??= changedFiles(cwd, approval.tree, parentOf(id))).has(file)
+            : was === wanted.original || commit.start === previous.commit.start);
+        if (!replaces) { known.add(version); continue; }
+      }
+      // Replaying older work or amending a merge can remove a match without proving a mismatch.
+      if (version === wanted.original || (replay && previous?.matches)) found.delete(file);
+      else if (!replay) found.set(file, { commit, matches: false, version });
+    }
+  }
+  // HEAD can confirm the approved version even without a journal. A reset
+  // can also take a file back to the version we saw before the review.
+  const held = changedFiles(cwd, start, head);
+  for (const [file, { approved }] of due) {
+    const result = found.get(file), corrected = result?.corrected;
+    const current = held.get(file);
+    if (current === approved) {
+      if (!result?.matches) found.set(file, { matches: true });
+    } else if (result && !current && !(result.matches && kept(result.commit.id))) {
+      found.delete(file);
+    } else if (corrected && current === corrected.version && !later.get(file)?.has(current)
+      && !kept(result.commit.id) && isAncestor(corrected.commit.id)) {
+      // Resetting just the fix can expose an earlier mismatch still on this branch.
+      found.set(file, corrected);
+    }
+  }
+  if (!found.size) {
+    if (steps.length) return null;
+    const previous = recordedCommit(st);
+    if (previous && !kept(previous.head)) return null;
+    return undefined;
+  }
+  const wrong = [...due.keys()].filter(file => found.get(file)?.matches === false);
+  for (const [file, { matches }] of found) (matches ? same : reported).add(file);
+  // Only a mismatch needs a look at the working files during an automatic check.
+  if (wrong.length && !edited) edited = withComparisonIndex(st, opts => diffPaths(opts, '--cached', approval.tree));
+  // Name a commit only if it alone explains the result and is still on the branch.
+  const named = new Set((wrong.length ? wrong : [...found.keys()]).map(file => found.get(file).commit)), [only] = named;
+  // A merge also holds the other side. A squash can retain the result but
+  // no longer hold the approved versions at that particular commit.
+  const holds = id => {
+    if (id === head) return [...same].every(file => held.get(file) === due.get(file).approved);
+    const differs = changedFiles(cwd, approval.tree, id);
+    return ![...same].some(file => differs.has(file));
+  };
+  const single = named.size === 1 && !!only && isAncestor(only.id) && !isMerge(only.id) && (wrong.length > 0 || holds(only.id));
+  let outside = [];
+  if (single && same.size === due.size) {
+    const changes = only.id === head && only.start === approval.head ? held : changedFiles(cwd, only.start ?? emptyTree(cwd), only.id);
+    outside = [...changes.keys()].filter(file => !due.has(file));
+  }
+  return {
+    head: single ? only.id : head, at: now(), single, total: due.size, same: same.size,
+    left: listed([...due.keys()].filter(file => !found.has(file))),
+    stale: listed(wrong.filter(file => !edited.has(file))),
+    other: listed(wrong.filter(file => edited.has(file))),
+    outside: listed(outside),
+  };
+}
+
+const settledCommit = c => Boolean(c) && c.same === c.total;
+const wrongCommit = c => Boolean(c?.stale.count || c?.other.count);
+
+function verifyCode(st, check, json) {
+  const { tree, head } = st.approval;
+  const previous = recordedCommit(st);
+  if (head === undefined && (!json || !check)) return { commit: null, news: false };
+  const { cwd } = st;
+  const start = head === undefined ? st.subject.base : head ?? emptyTree(cwd);
+  const due = new Map(), same = new Set(), reported = new Set();
+  rawChanges(git(['diff-tree', '-r', ...rawDiff, start, tree, '--'], { cwd }).stdout,
+    (file, approved, original) => due.set(file, { approved, original }));
+  const edited = check && new Set(check.paths.filter(p => p.state !== 'covered').map(p => p.path));
+  let commit = head === undefined ? null : compareCommits(st, start, due, same, reported, edited);
+  if (commit === undefined) {
+    commit = previous;
+    if (commit) {
+      for (const file of [...commit.stale.paths, ...commit.other.paths]) reported.add(file);
+      if (commit.left.count + commit.stale.count + commit.other.count === commit.left.paths.length + reported.size) {
+        for (const file of due.keys()) if (!reported.has(file) && !commit.left.paths.includes(file)) same.add(file);
+      }
+    }
+  }
+  if (settledCommit(previous) && settledCommit(commit) && (!previous.single || previous.head === commit.head)) commit = previous;
+  const news = ['stale', 'other'].some(key => commit?.[key].count && (
+    commit[key].count > (previous?.[key]?.count ?? 0)
+    || commit[key].paths.some(file => !previous?.[key]?.paths?.includes(file))));
+  // A repeated warning must not bring back a dismissed line above the prompt.
+  if (!news && wrongCommit(commit) && commit !== previous) commit.at = previous.at;
+  const result = { commit, news };
+  if (json && check) {
+    const pending = file => due.has(file) && !settledCommit(commit) && !same.has(file);
+    result.files = {
+      changed: listed([...edited].filter(file => pending(file) && !reported.has(file))),
+      staged: listed(divergentStagedPaths(cwd, tree).filter(pending)),
+      unreviewed: listed([...edited].filter(file => !due.has(file) && check.uncommitted.has(file))),
+    };
+  }
+  if (commit !== previous) saveCommit(st, commit);
+  return result;
+}
+
+function saveCommit(st, commit) {
+  // Keep the report's local-change warnings without walking the working tree again.
+  const file = path.join(sessionDir(st.id), 'report.md');
+  const report = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const block = () => approvalReportLines(st).map(line => '- ' + line).join('\n');
+  const before = block();
+  // Keep ownership, recency and even any in-memory legacy migrations untouched.
+  const saved = readJSON(statePath(st.id));
+  for (const approval of [st.approval, saved.approval]) {
+    if (commit) approval.commit = commit;
+    else delete approval.commit;
+  }
+  writeJSON(statePath(st.id), saved);
+  fs.writeFileSync(file, report.includes(before) ? report.replace(before, block) : renderReport(st, []));
+}
+
+function recordedCommit(st) {
+  const c = st.approval?.commit;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const list = l => count(l?.count) && Array.isArray(l.paths) && l.paths.length === Math.min(l.count, 20)
+    && l.paths.every(p => typeof p === 'string' && p.length);
+  if (!c || st.kind !== 'code' || st.approval.head === undefined || !count(c.total) || !count(c.same)
+    || typeof c.head !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(c.head)
+    || typeof c.single !== 'boolean' || typeof c.at !== 'string' || !Number.isFinite(Date.parse(c.at))
+    || ![c.stale, c.other, c.left, c.outside].every(list) || (!c.single && c.outside.count)
+    || (c.total ? c.left.count === c.total : c.single)
+    || c.same + c.left.count + c.stale.count + c.other.count !== c.total) return null;
+  return c;
+}
+
+function commitLines(st) {
+  const c = recordedCommit(st);
+  if (!c) return [];
+  const { same, total, single, left, stale, other, outside } = c;
+  const files = list => quotedPaths(list.paths) + (list.count > list.paths.length ? ` and ${list.count - list.paths.length} more` : '');
+  const accepted = st.approval.by === 'owner';
+  const word = accepted ? 'accepted' : 'approved';
+  const subject = single ? `Commit ${c.head.slice(0, 7)}` : `The commits since ${accepted ? 'your decision' : 'the approval'}`;
+  const holds = subject + (single ? ' holds' : ' hold');
+  if (same === total) {
+    if (!single) return [`All ${word} files are committed.`];
+    if (!outside.count) return [`${holds} exactly the ${word} files.`];
+    return [`${holds} all ${word} files, and ${outside.count} more that ${outside.count === 1 ? 'was' : 'were'} not reviewed: ${files(outside)}.`];
+  }
+  if (!stale.count && !other.count) return [`Committed so far: ${same} of ${total} ${word} files. Not committed: ${files(left)}.`];
+  const lines = [];
+  if (stale.count) lines.push(`${holds} another version of ${files(stale)}. The ${word} one is in the working files. Commit it, or amend that commit if it has not been pushed.`);
+  if (other.count) lines.push(accepted
+    ? `${subject} ${single ? 'does' : 'do'} not hold the accepted version of ${files(other)}.`
+    : `${holds} a version of ${files(other)} that ${engineName(st)} has not seen.`);
+  return lines;
 }
 
 function unifiedDiff(before, after, label) {
@@ -3013,7 +3328,7 @@ async function endAsIs(st, allowSecrets) {
   st.endedRound = st.round; // Survives a worktree edit that sends a build back to Claude.
   if (st.kind === 'code') {
     // Keep the reviewed snapshot intact. The owner's tree includes later fixes.
-    st.approval = { tree: snapshotTree(st, 'owner'), round: st.round, at: now(), by: 'owner' };
+    setApproval(st, codeSnapshot(st, 'owner'), true);
     if (secrets.warning) st.approval.secretWarning = secrets.warning;
     if (secrets.sent) st.approval.allowedSecrets = secrets.sent;
   } else if (build) recordApproval(st, true);
@@ -4534,7 +4849,7 @@ function hiddenLines(st, refused = false) {
   let hidden;
   try {
     if (!fs.statSync(st.cwd, { throwIfNoEntry: false })) return [];
-    hidden = hiddenChanges(st.cwd, sessionDir(st.id), git);
+    hidden = hiddenChanges(st.cwd, sessionDir(st.id), comparisonGit);
   } catch {
     return ['WARNING: Could not check for local changes hidden by Git.'];
   }
@@ -4748,6 +5063,7 @@ const acceptedNote = (st) => st.approval?.by === 'owner' && st.endedRound ? ' (a
 function approvalReportLines(st) {
   if (!['code', 'build'].includes(st.kind)) return [];
   const L = [`Base: ${st.subject.base}`, `Approved tree: ${st.approval?.tree ?? 'none'}${acceptedNote(st)}`];
+  if (st.kind === 'code') L.push(...commitLines(st));
   if (st.subject.committedTree) {
     L.push(`Committed tree: ${st.subject.committedTree}`);
     if (st.approval) L.push(`Approved and committed trees are ${st.approval.tree === st.subject.committedTree ? 'equal' : 'not equal'}.`);
@@ -5317,16 +5633,29 @@ function cmdStatus(o) {
 }
 
 function cmdVerify(o) {
+  if (o.committed && !o.json) throw new UsageError('--committed requires --json');
   const { id } = resolveSession(o.session);
   const release = acquireLock(id);
   try {
     const st = loadState(id);
     if (!['code', 'build'].includes(st.kind)) throw new UsageError('verify applies to code and build sessions');
+    if (o.json && (st.kind !== 'code' || !st.approval)) throw new UsageError('verify --json requires a code review with an approval');
     guardStateHome(snapshotRepo(st));
-    const check = currentApprovalCheck(st);
+    const check = o.committed ? null : currentApprovalCheck(st, o.json);
+    let comparison = null, failure = '';
+    if (o.json || (st.kind === 'code' && st.approval?.head !== undefined)) {
+      try { comparison = verifyCode(st, check, o.json); } catch (err) {
+        if (o.json) throw err;
+        const reason = err.message.replace(/^git .*?: (?=fatal|error)/s, '').replace(/\s+/g, ' ').trim();
+        failure = `The commits could not be compared: ${reason}`;
+      }
+    }
+    if (o.json) return console.log(JSON.stringify(comparison));
+    const { commit } = comparison ?? {};
     const L = [
       `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}${acceptedNote(st)}`,
       ...(st.decision?.cause === 'as-is' ? [st.decision.reason] : []),
+      ...(failure ? [failure] : commitLines(st)),
       `${check.source}: ${check.tree}`,
       ...hiddenLines(st),
       ...pathStateLines(check.paths),
@@ -5371,7 +5700,7 @@ function cmdVerify(o) {
     L.push(`${check.source}: ${approvalVerdict(check)}`);
     if (indexMismatch) L.push('Verification failed: the staged tree differs from the approval.');
     console.log(L.join('\n'));
-    if (!check.matches || indexMismatch) process.exitCode = 1;
+    if (!check.matches || indexMismatch || commit?.stale.count || commit?.other.count) process.exitCode = 1;
   } finally {
     release();
   }
@@ -5428,7 +5757,7 @@ const COMMANDS = {
   report: { run: cmdReport, options: ['session'] },
   list: { run: cmdList, options: ['all'] },
   finish: { run: cmdFinish, options: ['session', 'unreviewed'] },
-  verify: { run: cmdVerify, options: ['session'] },
+  verify: { run: cmdVerify, options: ['session', 'json', 'committed'] },
   discard: { run: cmdDiscard, options: ['session'] },
   help: { run: () => console.log(USAGE), options: [] },
 };

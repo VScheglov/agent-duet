@@ -10,7 +10,7 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetContinuation, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRecheck, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetCommit, DuetComparison, DuetContinuation, DuetDiag, DuetEscalation, DuetFiles, DuetIssue, DuetModel, DuetPaths, DuetPlanStep, DuetPrefs, DuetRecheck, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -43,7 +43,11 @@ const isContinuation = (state: Pick<DuetView, 'decision'>) => state.decision?.qu
 const parkedFirst = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'parked'
 const ownerEnded = (view: DuetView) => view.decision?.cause === 'as-is' && ['done', 'finished'].includes(view.phase)
 // Names the end the line above the prompt reports. An audit's end is not shown there, and another round ends anew.
-const endShown = (view: DuetView | null) => view && view.kind !== 'audit' && (view.phase === 'done' || ownerEnded(view)) ? `${view.id}:${view.round}` : ''
+function endShown(view: DuetView | null) {
+  if (!view || view.kind === 'audit' || (view.phase !== 'done' && !ownerEnded(view))) return ''
+  const warning = wrongCommit(view)
+  return `${view.id}:${view.round}` + (warning ? `:${warning.at}` : '')
+}
 const contested = (parked: boolean, action?: string | null) => parked || action === 'disputed' || action === 'needs-user'
 const isLimitDecision = (state: Pick<DuetView, 'round' | 'maxRounds'>) =>
   (state.round ?? 0) >= (state.maxRounds ?? 10)
@@ -422,6 +426,10 @@ type SessionFile = {
   claudeTokens?: DuetView['claudeTokens']
   readingTokens?: Promise<void>
 }
+// Only the commit record belongs to the ledger. A working copy answer is a
+// short-lived observation in this window, tied to one approval and comparison.
+const comparing = new Set<string>()
+let lastComparison: { id: string; approvedAt: string; commitAt?: string; at: number; files?: DuetFiles; error?: string } | undefined
 const states = new Map<string, SessionFile>()
 type GuardScan = { root: string; candidates: SessionFile[]; complete: boolean }
 let lastGuard: GuardScan = { root: '', candidates: [], complete: false }
@@ -781,6 +789,59 @@ const isRunning = (st: any, now: number) => ACTIVE_PHASES.includes(st.phase) && 
 const awaitsMyDecision = (st: any) => st.phase === 'escalated' && owns(sessions, st)
 const activeInPane = (view: DuetView) => view.isActive || (view.phase === 'escalated' && !!view.owner && view.isMine)
 
+const objectId = (id: unknown) => typeof id === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)
+const countOfFiles = (n: number) => Number.isSafeInteger(n) && n >= 0
+const listedPaths = (list: any): list is DuetPaths => countOfFiles(list?.count) && Array.isArray(list.paths)
+  && list.paths.length === Math.min(20, list.count) && list.paths.every((p: unknown) => typeof p === 'string' && p.length)
+
+function commitRecord(c: any): c is DuetCommit {
+  return objectId(c?.head) && typeof c.at === 'string' && Number.isFinite(Date.parse(c.at)) && typeof c.single === 'boolean'
+    && countOfFiles(c.total) && countOfFiles(c.same) && [c.left, c.stale, c.other, c.outside].every(listedPaths)
+    && c.same + c.left.count + c.stale.count + c.other.count === c.total && (c.single || !c.outside.count)
+    && (c.total ? c.left.count < c.total : !c.single)
+}
+
+const settled = (c?: DuetCommit | null) => !!c && c.same === c.total
+function wrongCommit(view: DuetView) {
+  const c = view.comparison?.commit
+  return c && (c.stale.count || c.other.count) ? c : null
+}
+
+function recentMismatch({ st }: SessionFile, now: number) {
+  const c = st.approval?.commit
+  return st.kind === 'code' && st.phase === 'done' && st.approval?.head !== undefined
+    && commitRecord(c) && (c.stale.count || c.other.count) && now - Date.parse(c.at) < RECENT_MS
+}
+
+// Code reviews store the real checkout root. A later review there takes over
+// future commits, unless the owner closed it.
+const started = (s: SessionFile) => Date.parse(s.st.createdAt) || Date.parse(s.st.updatedAt) || s.mtimeMs
+function newestCode(seen: SessionFile[]) {
+  const latest = new Map<string, SessionFile>()
+  for (const s of seen) {
+    const { id, st } = s
+    if (st.kind !== 'code' || st.phase === 'discarded' || id !== st.id || !reviewId(id) || typeof st.cwd !== 'string' || !st.cwd) continue
+    const previous = latest.get(st.cwd)
+    if (!previous || started(s) > started(previous)) latest.set(st.cwd, s)
+  }
+  return latest
+}
+
+function comparison(s: SessionFile, latest: Map<string, SessionFile>, now: number): DuetComparison | undefined {
+  const { id, st } = s
+  const a = st.approval
+  if (st.kind !== 'code' || st.phase !== 'done' || st.id !== id || !reviewId(id)
+    || (a?.head !== null && !objectId(a?.head)) || typeof a.at !== 'string' || !Number.isFinite(Date.parse(a.at))) return
+  const commit = commitRecord(a.commit) ? a.commit : null
+  const current = latest.get(st.cwd) === s
+  const result: DuetComparison = { approvedAt: a.at, isAccepted: a.by === 'owner', canVerify: current && !settled(commit), commit, running: comparing.has(id) }
+  const recent = lastComparison
+  if (current && recent?.id === id && recent.approvedAt === a.at && recent.commitAt === commit?.at && now - recent.at < RECENT_MS) {
+    result.answer = { ageMs: now - recent.at, files: recent.files, error: recent.error }
+  }
+  return result
+}
+
 // Older runners could leave parked issues off the last decision. Use the same
 // list when drawing the card, tracking its picks and rechecking it before send.
 function parseLedger(raw: unknown) {
@@ -850,7 +911,10 @@ async function scanSessions($: EngineInterface, root: string, forTurn = false) {
   if (!forTurn) {
     for (const file of states.keys()) if (!files.has(file)) states.delete(file)
   }
-  return { seen: seen.sort((a, b) => b.mtimeMs - a.mtimeMs || b.id.localeCompare(a.id)), error, unreadable }
+  // Persisting a comparison changes the file's mtime, not the age of the task.
+  const activity = (s: SessionFile) => s.st.phase === 'done' && typeof s.st.updatedAt === 'string'
+    ? Date.parse(s.st.updatedAt) || s.mtimeMs : s.mtimeMs
+  return { seen: seen.sort((a, b) => activity(b) - activity(a) || b.id.localeCompare(a.id)), error, unreadable }
 }
 
 // Refresh only the ledger part of tick for a new turn. It can start even
@@ -922,10 +986,14 @@ const sameProject = (a: Project, b: Project) =>
 // Resolve each project once, but read the window's current folder on every poll because the user can change it.
 const projects = new Map<string, Project>()
 let windowFolder = ''
-async function localSessions($: EngineInterface, seen: SessionFile[]) {
+async function currentFolder($: EngineInterface) {
   // Some hosts give us a folder only at session.start. Never fall back to showing every project.
   try { windowFolder = await $.session.cwd() || windowFolder } catch {}
-  const here = windowFolder && await projectAt($, windowFolder)
+  return windowFolder
+}
+async function localSessions($: EngineInterface, seen: SessionFile[]) {
+  const cwd = await currentFolder($)
+  const here = cwd && await projectAt($, cwd)
   const local: SessionFile[] = []
   for (const s of seen) {
     if (s.st.owner && isMine(s.st)) {
@@ -943,9 +1011,10 @@ async function localSessions($: EngineInterface, seen: SessionFile[]) {
 // Which of them this Claude session shows: its own while it runs; else one that runs in another window (the
 // pane shows it, nothing announces it); else its own last one; else whatever ran last. A discarded task can
 // still be picked from the list, but never becomes the default.
-function pickSession(seen: SessionFile[], now: number) {
+function pickSession(seen: SessionFile[], now: number, latest: Map<string, SessionFile>) {
   return seen.find((s) => isMine(s.st) && (isRunning(s.st, now) || awaitsMyDecision(s.st)))
     ?? seen.find((s) => !isMine(s.st) && isRunning(s.st, now))
+    ?? seen.find((s) => isMine(s.st) && latest.get(s.st.cwd) === s && recentMismatch(s, now))
     ?? seen.find((s) => s.st.phase !== 'discarded' && isMine(s.st))
     ?? seen.find((s) => s.st.phase !== 'discarded')
     ?? null
@@ -1018,14 +1087,16 @@ async function readSession($: EngineInterface) {
         .filter(([id, at]) => hiddenIds.has(id) || at !== hidden[id])))
     }
     for (const { id, st } of seen) if (!isMine(st)) announced.delete(id)
+    const latest = newestCode(seen)
     const local = await localSessions($, seen)
     const owned = local.filter((s) => isMine(s.st))
     const replaced = replacedFailures(owned)
     const visible = local.filter((s) => !hiddenIds.has(s.id) && !replaced.has(s.id))
     let recent = 0
     const mine = owned.filter((s) => isRunning(s.st, now) || awaitsMyDecision(s.st)
-      || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30))
-    const picked = pickSession(visible, now)
+      || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30)
+      || recentMismatch(s, now))
+    const picked = pickSession(visible, now, latest)
     let focus: string = (await read($, focusAtom)) ?? ''
     const previousFocus = lastList.find(v => v.id === focus)
     const replacement = replaced.get(focus)
@@ -1043,6 +1114,7 @@ async function readSession($: EngineInterface) {
       const digest = detailed.has(s.id) ? await digestOf($, root, s) : null
       const logAt = detailed.has(s.id) && s.st.phase === 'awaiting-codex' ? await logAtOf($, s.st, digest, now) : null
       const view = buildView(s.st, now, await aliveOf($, root, s, now), digest, ahead >= 0 ? ahead : null, logAt)
+      view.comparison = comparison(s, latest, now)
       const newer = replaced.get(s.id)
       if (newer) {
         view.superseded = true
@@ -1059,6 +1131,8 @@ async function readSession($: EngineInterface) {
     const list: DuetView[] = []
     for (const s of mine) list.push(await viewOf(s))
     const view = picked ? list.find((v) => v.id === picked.id) ?? await viewOf(picked) : null
+    const shown = list.find(v => v.id === focus) ?? view
+    if (lastComparison && (shown?.id !== lastComparison.id || !shown.comparison?.answer)) lastComparison = undefined
     for (const id of [...digests.keys()]) if (!detailed.has(id)) digests.delete(id)
     lastList = list
     const visibleList = list.filter((v) => !hiddenIds.has(v.id))
@@ -1772,6 +1846,157 @@ const reviewKind = (st: any) => ['code', 'file', 'plan', 'audit'].includes(st.ki
 const closable = (st: any) => st.phase === 'starting' || ACTIVE_PHASES.includes(st.phase)
 const reviewId = (id: string) => validSessionId(id) && !id.startsWith('-')
 
+type Compared = { commit: DuetCommit | null; news: boolean; files?: DuetFiles }
+// Both ending as is and overruling the reviewer are the owner's decision.
+type ComparisonSource = Pick<DuetView, 'engine' | 'comparison'> & { approval?: { by?: string } }
+const comparisonWords = (state: ComparisonSource, commit?: DuetCommit | null) =>
+  locale.compare(state.comparison?.isAccepted ?? (state.approval?.by === 'owner'), engineName(state), commit?.single ? commit.head.slice(0, 7) : '')
+
+async function runComparison($: EngineInterface, root: string, s: SessionFile, committed: boolean): Promise<Compared> {
+  const argv = ['node', `${$.plugin.root}/scripts/duet.mjs`, 'verify', '--session', s.id, '--json']
+  if (committed) argv.push('--committed')
+  const result = await $.process.run(argv, {
+    timeoutMs: committed ? 15000 : 30000,
+    env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: '' },
+  })
+  const invalid = comparisonWords(s.st).invalid
+  if (result.exitCode !== 0) throw new Error(oneLine(result.stderr || result.stdout) || invalid)
+  let data
+  try { data = JSON.parse(result.stdout) } catch { throw new Error(invalid) }
+  const files = data?.files
+  if (typeof data?.news !== 'boolean' || (data.commit !== null && !commitRecord(data.commit))
+    || (!committed && ![files?.changed, files?.staged, files?.unreviewed].every(listedPaths))) throw new Error(invalid)
+  return data
+}
+
+function commitNote($: EngineInterface, { st, id }: SessionFile, c: DuetCommit) {
+  const t = comparisonWords(st, c)
+  const quote = (list: DuetPaths, n: number) => list.paths.slice(0, n).map(p => JSON.stringify(p)).join(t.separator)
+  const n = Math.min(c.other.count, c.stale.count ? 4 : 5)
+  const lines = []
+  if (n) lines.push(t.noteOther(quote(c.other, n), `${runnerCommand($)} verify --session ${id}`))
+  if (c.stale.count) lines.push(t.noteStale(quote(c.stale, 5 - n)))
+  return lines.length ? `agent-duet ${id}: ${lines.join(' ')}` : ''
+}
+
+// The command has already run. Even a failed command may have committed
+// successfully before failing on a later step, such as a push.
+async function afterCommit($: EngineInterface, dirs: (string | null)[]) {
+  const { root, seen, now, unreadable, ids } = await tickLedgers($, true)
+  const latest = newestCode(seen)
+  const targets = await Promise.all(dirs.map(dir => dir === null ? null : canonical($, dir)))
+  const notes = []
+  let compared = false
+  for (const s of latest.values()) {
+    const check = comparison(s, latest, now)
+    // Even a regular commit after a reset can replace the approved version.
+    if (!check || check.commit?.total === 0 || unreadable.has(s.id) || now - Date.parse(check.approvedAt) >= ACTIVE_MS) continue
+    const folder = await canonical($, s.st.cwd)
+    let match = targets.includes(null) && owns(ids, s.st) && related(ids, s.st.owner)
+    for (const dir of targets) {
+      if (match) break
+      if (dir !== null) match = await sameCheckout($, folder, dir)
+    }
+    if (!match) continue
+    const result = await runComparison($, root, s, true).catch(() => null)
+    if (!result) continue
+    compared = true
+    if (lastComparison?.id === s.id) lastComparison = undefined
+    if (result.news && result.commit) notes.push(commitNote($, s, result.commit))
+  }
+  // Publish the new record before the next prompt can dismiss the old one.
+  if (compared) await freshTick($).catch(() => {})
+  return notes.filter(Boolean)
+}
+
+type ComparisonLine = { text: string; tone?: ThemeKey; dim?: boolean }
+function comparisonLines(t: ReturnType<Locale['compare']>, c: DuetCommit | null, files?: DuetFiles, width = Infinity) {
+  const names = ({ paths, count }: DuetPaths) => paths.slice(0, 3).map(p => wrapPath(p, width - 4)).join(t.separator)
+    + (count > 3 ? t.more(count - 3) : '')
+  const info: ComparisonLine[] = [], warnings: ComparisonLine[] = [], working: ComparisonLine[] = []
+  if (c) {
+    if (settled(c)) {
+      const text = !c.single ? t.settled : c.outside.count ? t.all : t.exact
+      info.push({ text, tone: 'success' })
+    } else {
+      for (const kind of ['other', 'stale'] as const) {
+        if (c[kind].count) warnings.push({ text: t[kind] + names(c[kind]), tone: 'warning' },
+          { text: kind === 'other' ? t.otherStep : t.staleStep })
+      }
+      if (!warnings.length) info.push({ text: t.partial(c.same, c.total) })
+      if (c.left.count) info.push({ text: t.missing + names(c.left), dim: true })
+    }
+    if (c.outside.count) info.push({ text: t.outside + names(c.outside), dim: true })
+  }
+  if (files) {
+    if (!settled(c)) {
+      if (files.staged.count) working.push({ text: t.staged + names(files.staged), tone: 'warning' })
+      else if (files.changed.count) working.push({ text: t.changed + names(files.changed), tone: 'warning' })
+      else if (!warnings.length) working.push({ text: t.ready, tone: 'success' })
+    }
+    if (files.unreviewed.count) working.push({ text: t.unreviewed + names(files.unreviewed), dim: true })
+  }
+  return { info, warnings, working }
+}
+
+// A click refers to a particular approval. The command can fall back to
+// another checkout in this project, never a task from a previous folder.
+async function verifyReview($: EngineInterface, clicked?: DuetView) {
+  const fallback = locale.compare(false, 'Codex', '')
+  try {
+    const { root, seen, now, unreadable, error } = await tickLedgers($, true)
+    const latest = newestCode(seen)
+    const shown = await read($, demoAtom) ? null : await focusedView($)
+    if (clicked && clicked.id !== shown?.id) return fallback.none
+    // The button goes once everything is committed. The command still answers.
+    const candidates = [...latest.values()].filter(s => {
+      const check = comparison(s, latest, now)
+      return !unreadable.has(s.id) && check && (!clicked || check.canVerify)
+    })
+    let task: SessionFile | undefined
+    if (clicked) {
+      if (unreadable.has(clicked.id)) throw new Error(error || clicked.id)
+      task = candidates.find(s => s.id === clicked.id && s.st.approval.at === clicked.comparison?.approvedAt)
+    } else {
+      const cwd = await currentFolder($)
+      if (!cwd) return fallback.none
+      const here = await projectAt($, cwd)
+      if (shown?.comparison && unreadable.has(shown.id) && sameProject(here, await projectAt($, shown.project))) {
+        throw new Error(error || shown.id)
+      }
+      for (const s of candidates.sort((a, b) => started(b) - started(a))) {
+        if (!sameProject(here, await projectAt($, s.st.cwd))) continue
+        task ??= s
+        if (s.id === shown?.id) { task = s; break }
+      }
+    }
+    if (!task) return fallback.none
+    const { id, st } = task
+    if (comparing.has(id)) return fallback.running
+    comparing.add(id)
+    lastComparison = undefined
+    try {
+      await freshTick($)
+      const { commit, files } = await runComparison($, root, task, false)
+      lastComparison = { id, approvedAt: st.approval.at, commitAt: commit?.at, at: await $.clock.now(), files }
+      const { warnings, info, working } = comparisonLines(comparisonWords(st, commit), commit, files)
+      return [...warnings, ...info, ...working].map(line => line.text).join('\n')
+    } catch (err) {
+      const error = fallback.failed(oneLine((err as Error)?.message ?? err))
+      const commitAt = commitRecord(st.approval.commit) ? st.approval.commit.at : undefined
+      lastComparison = { id, approvedAt: st.approval.at, commitAt, at: await $.clock.now(), error }
+      return error
+    } finally {
+      comparing.delete(id)
+      await freshTick($)
+    }
+  } catch (err) {
+    const error = fallback.failed(oneLine((err as Error)?.message ?? err))
+    if (clicked) $.ui.toast(error)
+    return error
+  }
+}
+
 async function listReviews($: EngineInterface) {
   const { root, seen, unreadable } = await tickLedgers($, true)
   const cwd = await canonical($, await $.session.cwd())
@@ -1949,6 +2174,26 @@ function wrapPath(path: string, columns: number) {
   return text
 }
 
+function comparisonBlock($: EngineInterface, { Text, Button, Box }: PaneKit, view: DuetView, width: number) {
+  if (!view.comparison) return { block: null, warnings: [] }
+  const { commit, canVerify, running, answer } = view.comparison
+  const t = comparisonWords(view, commit)
+  const { info, warnings, working } = comparisonLines(t, commit, answer?.files, width)
+  if (answer?.error) working.push({ text: answer.error, tone: 'error' })
+  const rows = (key: string, lines: ComparisonLine[]) => lines.map(({ text, tone, dim }, i) =>
+    <Text key={`${key}-${i}`} color={tone} dimColor={dim} wrap="wrap">{tone === 'success' ? `✓ ${text}` : text}</Text>)
+  const block = info.length || canVerify || working.length ? (
+    <Box flexDirection="column" gap="sm">
+      {info.length ? <Box flexDirection="column">{rows('commit', info)}</Box> : null}
+      {running ? <Text>{t.running}</Text> : canVerify
+        ? <Button key="verify" label={t.button} onPress={async () => { await verifyReview($, view) }} /> : null}
+      {rows('working', working)}
+      {answer && working.length ? <Text dimColor>{answer.ageMs < 60_000 ? t.justNow : t.age(ago(answer.ageMs))}</Text> : null}
+    </Box>
+  ) : null
+  return { block, warnings: rows('commit-warning', warnings) }
+}
+
 function turnChangeLines({ Text }: PaneKit, view: DuetView, width: number) {
   if (!view.turnChanges?.length) return []
   const changes = view.turnChanges.filter(file => {
@@ -2079,6 +2324,7 @@ const answered = (view: DuetView, escalation?: DuetEscalation) => !!escalation &
     : !!view.decision?.issues?.length && !unanswered(view, escalation).length)
 
 function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string; tone: ThemeKey } {
+  if (wrongCommit(view)) return { text: comparisonWords(view).chip, tone: 'warning' }
   if (ownerEnded(view)) return { text: view.phase === 'finished' ? `${locale.endedByOwner} · ${locale.chipFinished}` : locale.endedByOwner, tone: 'inactive' }
   if (view.isProcessGone || view.phase === 'codex-failed') return { text: locale.chipFailed, tone: 'error' }
   switch (view.phase) {
@@ -2138,7 +2384,9 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   const status = paneStatus(view, escalation)
   const failedChecks = view.phase === 'done' && status.tone === 'warning'
   let detail = paneSubject(view)
-  if (view.isProcessGone) detail = locale.phaseGone
+  const mismatch = wrongCommit(view)
+  if (mismatch) detail = comparisonLines(comparisonWords(view, mismatch), mismatch).warnings[0]!.text
+  else if (view.isProcessGone) detail = locale.phaseGone
   else if (view.phase === 'codex-failed') detail = view.failure || retryHint(view)
   else if (view.phase === 'escalated') {
     const remaining = unanswered(view, escalation)
@@ -2688,6 +2936,7 @@ const escalationDetail = (v: DuetView, escalation?: DuetEscalation) =>
 
 // One line per task for the pane's list: what it is, where it stands, how long, on what model.
 function taskLine(v: DuetView, escalation?: DuetEscalation) {
+  if (wrongCommit(v)) return `${comparisonWords(v).chip} · ${v.label}`
   const model = modelTag(v.codexModel, engineName(v))
   if (v.isProcessGone) return locale.taskGone(v.label)
   if (v.isQueued) return locale.taskQueued(v.label, v.queuedAhead, clock(v.elapsedMs))
@@ -2733,6 +2982,7 @@ function contextNote(view: DuetView, runner: string, escalations: Record<string,
 }
 
 async function selectTask($: EngineInterface, id: string) {
+  if (lastComparison && lastComparison.id !== id) lastComparison = undefined
   await update($, focusAtom, () => rememberedFocus = id)
   await leaveDemo($)
 }
@@ -3055,6 +3305,7 @@ export const register: Register = (on, options) => {
       return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
     }
     if (what === 'stop' && !value) return { text: await stopRound($) }
+    if (what === 'verify' && !value) return { text: await verifyReview($) }
     if (what === 'close') return { text: await closeReview($, value) }
     if (what === 'sound' && value === 'test') {
       void playAll($)
@@ -3078,10 +3329,16 @@ export const register: Register = (on, options) => {
       await refreshWindow($)
     }
     let targets: (string | null)[]
+    let commits: (string | null)[] = []
     try {
       const home = (await $.env.get('HOME')) ?? ''
-      const writes = gitWrites(command, await $.session.cwd(), home)
+      // The pane can keep its last folder, but the guard needs the current one.
+      // An unresolved expansion tells the shell parser the location is unknown.
+      let cwd = ''
+      try { cwd = await $.session.cwd() } catch {}
+      const writes = gitWrites(command, cwd || '$PWD', home)
       targets = [...new Set(writes.flatMap((write) => write.dirs))]
+      commits = [...new Set(writes.filter(w => w.action === 'commit').flatMap(w => w.dirs))]
     } catch {
       // Excessive nesting or another unreadable command must not throw out of this gating hook.
       // Fall back conservatively only for a Git mention while a session is guarded.
@@ -3089,11 +3346,18 @@ export const register: Register = (on, options) => {
     }
     if (!targets.length) return next(e)
     const { root, candidates } = await freshTick($) // a review may have started or finished since the pane polled
-    if (!candidates.length) return next(e)
-    const resolved = await Promise.all(targets.map((dir) => dir === null ? null : canonical($, dir)))
-    const hit = await blockingSession($, root, candidates, resolved)
-    if (!hit) return next(e)
-    return { deny: await refusal($, hit, resolved.includes(null)) }
+    if (candidates.length) {
+      const resolved = await Promise.all(targets.map((dir) => dir === null ? null : canonical($, dir)))
+      const hit = await blockingSession($, root, candidates, resolved)
+      if (hit) return { deny: await refusal($, hit, resolved.includes(null)) }
+    }
+    const result = await next(e)
+    if (!commits.length || result.deny !== undefined) return result
+    try {
+      const notes = await afterCommit($, commits)
+      if (notes.length) return { ...result, context: [...(result.context ?? []), ...notes] }
+    } catch { /* A comparison must never change the outcome of Bash. */ }
+    return result
   })
 
   // The person's own messages in the review's project carry the session's state, so a compacted context
@@ -3108,8 +3372,9 @@ export const register: Register = (on, options) => {
     else await refreshWindow($)
     if (!isPerson) return next(e)
     if (seen) await update($, seenEndAtom, () => seenEnd = seen)
-    const cwd = await canonical($, await $.session.cwd())
-    const active = lastList.filter((v) => v.isActive && !v.superseded && inConversation(v) && (v.owner || sameTree(v.project, cwd)))
+    const folder = await currentFolder($)
+    const cwd = folder && await canonical($, folder)
+    const active = lastList.filter((v) => v.isActive && !v.superseded && inConversation(v) && (v.owner || (cwd && sameTree(v.project, cwd))))
     const first = active[0]
     if (!first) return next(e)
     const runner = runnerCommand($)
@@ -3134,8 +3399,10 @@ export const register: Register = (on, options) => {
     const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
     // The end stays until the person hides it or writes again, for ten minutes at most.
     const end = endShown(view)
-    const recentDone = view && end && end !== await read($, seenEndAtom)
-      && (await $.clock.now()) - Date.parse(view.updatedAt) < RECENT_MS
+    const seen = await read($, seenEndAtom)
+    const mismatch = view && wrongCommit(view)
+    const recentDone = view && end && seen !== end && !seen.startsWith(end + ':')
+      && (await $.clock.now()) - Date.parse(mismatch?.at ?? view.updatedAt) < RECENT_MS
     if (e.props.hasSurvey || !view || (!activeInPane(view) && !recentDone) || !view.isMine || !prefs.band) return below
     const { Box, Button, Text } = $.ui.resolve(e)
     const width = Math.max(20, (e.props.bodyColumns ?? e.viewport?.columns ?? 80) - 10)
@@ -3162,7 +3429,7 @@ export const register: Register = (on, options) => {
       color = 'error'
     } else if (view.phase === 'done' || ownerEnded(view)) {
       const status = paneStatus(view)
-      line = ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
+      line = mismatch ? status.text : ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
       color = status.tone
     }
     // the others go into a count; the pane lists them
@@ -3240,7 +3507,8 @@ export const register: Register = (on, options) => {
     const escalation = escalationFor(view, escalations)
     const header = paneHeader($, kit, view, escalation)
     const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
-    const warnings = turnChangeLines(kit, view, width)
+    const { block, warnings } = comparisonBlock($, kit, view, width)
+    warnings.push(...turnChangeLines(kit, view, width))
     let headline: RenderChildren = header
     if (view.phase === 'escalated') {
       headline = [header,
@@ -3263,6 +3531,7 @@ export const register: Register = (on, options) => {
       <Box width={width} flexDirection="column" gap="md">
         {tasks}
         {headline}
+        {block}
         {ownerEnded(view) ? <Text wrap="wrap">{ownerEnding(view)}</Text> : null}
         {warnings.length ? card(kit, 'needs-a-look', 'warning', [
           <Text size="heading" weight="semibold">{locale.needsALook}</Text>, ...warnings,
@@ -3299,12 +3568,15 @@ export const register: Register = (on, options) => {
     if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{label}</Box>
     const { expanded, toggle } = await paneFolds($)
     const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
-    alerts.unshift(...turnChangeLines(kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80))
+    const width = e.props.bodyColumns ?? e.viewport?.columns ?? 80
+    const { block, warnings } = comparisonBlock($, kit, view, width)
+    alerts.unshift(...warnings, ...turnChangeLines(kit, view, width))
     const requestIssues = isRequestDecision(view) && view.phase === 'escalated' ? view.issues.filter((issue) => issue.status === 'open') : []
     return (
       <Box flexDirection="column">
         <Text>{paneTitle(view)}</Text>
         {label}
+        {block}
         {ownerEnded(view) ? <Text wrap="wrap">{ownerEnding(view)}</Text> : null}
         {view.phase === 'escalated' ? decisionBlock($, kit, view, e.props.bodyColumns ?? e.viewport?.columns ?? 80, escalation, true) : null}
         {view.failure || view.isProcessGone ? <Text>{view.failure || locale.phaseGone}</Text> : null}

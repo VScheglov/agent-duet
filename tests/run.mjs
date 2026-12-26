@@ -15,6 +15,7 @@ import { agyTests } from './agy.mjs';
 import { recoveryTests } from './recovery.mjs';
 import { safeguardTests } from './safeguards.mjs';
 import { snapshotTests } from './snapshots.mjs';
+import { commitTests } from './commits.mjs';
 import { severityTests } from './severity.mjs';
 import { documentation } from './documentation.mjs';
 import { compatibilityTests } from './compatibility.mjs';
@@ -165,6 +166,7 @@ await answerSessions(test, { snapshotFixture, scriptCodex, calls, turn, issue, s
 await recoveryTests(test);
 await severityTests(test);
 await snapshotTests(test);
+await commitTests(test);
 await safeguardTests(test);
 await test('documentation: links, anchors, landing pages and reference inventory', documentation);
 
@@ -1486,6 +1488,8 @@ await test('build: approval ends the loop; finish commits on the branch and remo
   assert.equal(approval.tree, rounds.at(-1).snapshot.tree);
   assert.equal(approval.round, 2);
   assert.ok(!Number.isNaN(Date.parse(approval.at)));
+  assert.ok(!Object.hasOwn(approval, 'head'));
+  assert.equal(duet(['verify', '--session', buildId, '--json']).code, 2);
   const f = duet(['finish', '--session', buildId], { env: gitIdentity });
   assert.equal(f.code, 0, f.err);
   assert.ok(!fs.existsSync(subject.worktree), 'the worktree is removed');

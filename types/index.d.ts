@@ -77,6 +77,28 @@ export type DuetPlanStep = { text: string; done: boolean }
 export type DuetFileChange = { path: string; change: 'added' | 'changed' | 'removed' }
 export type DuetReadOnlyViolation = DuetFileChange & { round?: number }
 
+export type DuetPaths = { count: number; paths: string[] }
+export type DuetCommit = {
+  head: string
+  at: string
+  single: boolean
+  total: number
+  same: number
+  left: DuetPaths
+  stale: DuetPaths
+  other: DuetPaths
+  outside: DuetPaths
+}
+export type DuetFiles = { changed: DuetPaths; staged: DuetPaths; unreviewed: DuetPaths }
+export type DuetComparison = {
+  approvedAt: string
+  isAccepted: boolean // the owner ended the review or overruled the reviewer
+  canVerify: boolean
+  commit: DuetCommit | null
+  running: boolean
+  answer?: { ageMs: number; files?: DuetFiles; error?: string }
+}
+
 export type DuetScore = { fixed: number; disputed: number; conceded: number; parked: number; ownerDecided: number }
 
 // What an engine turn runs on. fromConfig names values from its config; agy can take
@@ -119,6 +141,7 @@ export type DuetView = {
   roundMinutes?: number
   requestChecks: { who: string; status: string; notes: string; round?: number; options?: Record<DuetRequestChoice, string> }[]
   verification: DuetVerification | null // the latest real Codex turn; null for audits
+  comparison?: DuetComparison // a finished code review with a recorded starting commit
   readOnlyViolations: DuetReadOnlyViolation[] // cumulative read-only changes reported by the runner
   turnChanges?: DuetFileChange[]
   turnChangesTotal?: number

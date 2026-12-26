@@ -277,6 +277,31 @@ for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убр
   })
 }
 
+for (const [language, button, chip, hint] of [
+  ['en', 'Compare with the approved version', 'Another version was committed', 'Ask Claude to commit it.'],
+  ['ru', 'Сверить с одобренным', 'В коммите другая версия', 'Попроси Claude добавить её в коммит.'],
+  ['zh', '与批准的版本比对', '提交的是另一个版本', '请让 Claude 提交它。'],
+] as const) {
+  for (const surface of SURFACES) {
+    test(`a different commit at 44 columns without a live cwd (${language}, ${surface})`, { options: { language } }, async ($, on) => {
+      const empty = { count: 0, paths: [] }
+      const path = 'src/importer/文件/very-long-module-name-without-spaces.ts'
+      const at = new Date(NOW - 1000).toISOString()
+      const commit = { head: 'a'.repeat(40), at, single: true, same: 0, total: 1,
+        other: empty, left: empty, outside: empty, stale: { count: 1, paths: [path] } }
+      const state = { ...JSON.parse(STATE), owner: 'claude-me', kind: 'code', phase: 'done', issues: {},
+        approval: { head: null, at, commit }, decision: { action: 'done', issues: [] } }
+      const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
+      expect(await ui.find({ key: 'verify' })).toMatchObject({ props: { label: button } })
+      expect(await ui.find({ type: 'Text', text: ` ${chip} ` })).toMatchObject({ props: { backgroundColor: 'warning' } })
+      const card = await ui.find({ key: 'needs-a-look' })
+      expect(card?.text.replaceAll('\n', '')).toContain(path)
+      expect(card?.text).toContain(hint)
+      await ui.unmount()
+    })
+  }
+}
+
 for (const [language, actor, more, approval, limit, stopped] of [
   ['en', 'someone working', 'And 5 more', 'Approval does not cover', 'limit resets or you raise it', 'You stopped'],
   ['ru', 'кто здесь работал', 'И ещё 5', 'Одобрение не распространяется', 'лимит обновится или ты его поднимешь', 'Раунд остановлен по твоей команде'],

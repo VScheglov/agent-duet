@@ -249,19 +249,55 @@ export const zh: Locale = {
   noOpenIssues: '没有未解决的问题。',
   noteParked: (issues: string) => `交由所有者处理：${issues}。`,
   noteNext: (runner: string, id: string) => `查看状态和下一步：${runner} status --session ${id}（工作流程见 agent-duet 技能）。`,
-  commandDescription: '打开审查面板、停止轮次或用 /duet close 结束审查。用 /duet demo 试用示例，用 /duet doctor 检查配置，或设置输入框上方状态行、通知和声音。',
+  commandDescription: '打开审查面板、用 /duet verify 比对文件和提交、停止轮次或用 /duet close 结束审查。用 /duet demo 试用示例，用 /duet doctor 检查配置，或设置输入框上方状态行、通知和声音。',
   paneOpened: 'agent-duet 面板已打开。',
   paneWaiting: (reason: string) => `agent-duet 面板已打开，但未显示：${reason}`,
   soundPreview: 'agent-duet 声音依次为：需要决定 → 审查完成 → 失败。',
   commandSetting: (name: string, enabled: boolean) => `agent-duet ${name}：${enabled ? '开启' : '关闭'}`,
   commandUsage: [
     '/duet close [id] — 列出未结束的审查或按 ID 关闭审查',
+    '/duet verify — 将文件和提交与批准的版本比对',
     '/duet demo — 试用示例', '/duet doctor — 检查配置',
     '/duet — 打开面板', '/duet stop — 停止当前轮次',
     '/duet band on|off — 输入框上方状态行', '/duet toasts on|off — 通知',
     '/duet sound on|off — 声音', '/duet sound test — 试听声音',
   ].join('\n'),
   scoreAlways: '问题统计始终显示在“详情”中。',
+  compare: (accepted: boolean, engine: string, sha: string) => {
+    const version = accepted ? '接受' : '批准'
+    const commit = sha ? `提交 ${sha} ` : '这些提交'
+    const stale = `${commit}中不是${accepted ? '接受' : ` ${engine} 批准`}的版本：`
+    return {
+      button: `与${version}的版本比对`,
+      running: '正在比对…',
+      exact: `${commit}与${version}的内容完全一致`,
+      all: `${commit}包含全部已${version}的内容`,
+      settled: `已${version}的内容已全部提交`,
+      outside: '其中未经审查的文件：',
+      partial: (same: number, total: number) => `已提交 ${total} 个已${version}文件中的 ${same} 个`,
+      missing: '尚未提交：',
+      other: accepted ? stale : `${commit}含有 ${engine} 没有看过的改动：`,
+      otherStep: `${accepted ? '在你决定之后' : '批准之后'}又有改动。请让 Claude 送去复审。`,
+      stale,
+      staleStep: `${version}的版本在工作目录中。请让 Claude 提交它。`,
+      chip: '提交的是另一个版本',
+      ready: `文件与${version}的版本一致，可以提交。`,
+      changed: '工作目录中是另一个版本：',
+      staged: '暂存的是另一个版本：',
+      unreviewed: '其他未经审查的改动：',
+      separator: '、',
+      more: (n: number) => `，另有 ${n} 个`,
+      age: (duration: string) => `${duration}前已比对`,
+      justNow: '刚刚比对过',
+      none: '此项目没有可供比对的已批准代码审查。',
+      failed: (error: string) => `无法比对：${error}`,
+      invalid: '运行器返回的结果无效。',
+      noteOther: (files: string, command: string) =>
+        `提交的是另一个版本：${files}。请告诉所有者，并询问是否要将改动送去复审。运行 ${command} 即可查看复审命令。`,
+      noteStale: (files: string) =>
+        `提交的是另一个版本：${files}。${version}的版本在工作目录中。请提交该版本，或在这次提交尚未推送时修改它。请告诉所有者。`,
+    }
+  },
   commitDenied: (cwd: string, id: string) => `${cwd} 中正在进行审查（会话 ${id}）。在审查结束前，Claude 不能执行 commit、push 或 stash。`,
   guardBuild: (cwd: string, id: string) => `Claude 不能在构建的工作树 ${cwd}（会话 ${id}）中执行 commit、push 或 stash。`,
   guardUnknown: (cwd: string, id: string, build: boolean) => build

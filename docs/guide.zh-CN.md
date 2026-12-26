@@ -85,6 +85,7 @@ Claude 的总量只统计任务等待 Claude 答复期间开始的回合，包�
 /agent-duet code --engine agy         开始会话时选择 agy
 /agent-duet status                    当前进度（压缩上下文后也适用）
 /duet                                 # 打开实时面板
+/duet verify                          # 将文件和提交与批准的版本比对
 /duet demo                            # 体验内置示例
 /duet doctor                          # 检查配置
 ```

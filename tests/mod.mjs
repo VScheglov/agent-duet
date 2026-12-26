@@ -9,6 +9,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
+import { testCommitHook } from './commit-hook.mjs';
+import { testCommitPane } from './commit-pane.mjs';
 import { failureCases, rerunCases, reviewReceipt } from './verification.mjs';
 import { assertRunnerCommands } from './answers.mjs';
 import { layout as captureLayout } from '../assets/capture/pane.mjs';
@@ -1815,7 +1817,7 @@ await test('/duet accepts whole lines copied from every README, including the or
     await run('sound off\t#mute on');
     assert.equal(engine.stored.get('prefs').sound, false);
     for (const args of ['demo#comment', 'demo extra # text', 'doctor extra', 'unknown # text',
-      'stop now', 'sound typo', 'sound on extra', 'band off#typo', 'toasts test']) {
+      'stop now', 'verify extra', 'sound typo', 'sound on extra', 'band off#typo', 'toasts test']) {
       assert.equal(await run(args), usage, args);
     }
     assert.deepEqual(engine.stored.get('prefs'), { band: true, toasts: true, sound: false });
@@ -6859,6 +6861,9 @@ await test('durations and the age of Codex messages use each language’s units 
     ], expected[language]);
   }
 });
+
+await testCommitPane({ test, languageEngine, ago, paneText, byKey, waitFor, repo, elsewhere, DUET });
+await testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, DUET, git, duet, scriptCodex, turn, sessionId });
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${passed} mod tests passed`);

@@ -303,8 +303,8 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       for (const t of [...timers]) if (t.isOn) await t.fn();
       await settle();
     },
-    bash: (command, extra = {}) =>
-      dispatch('tool.call', { tool: 'Bash', command, tool_use_id: `u${++uses}`, ...extra }, () => ({ result: 'core reached' })),
+    bash: (command, extra = {}, core = () => ({ result: 'core reached' })) =>
+      dispatch('tool.call', { tool: 'Bash', command, tool_use_id: `u${++uses}`, ...extra }, core),
     // resolves with the prompt as the engine would send it on, context included
     prompt: (text, kind = 'composer', extra = {}) =>
       dispatch('prompt.submit', { text, origin: { kind }, wait: false, ...extra }, (e) => e),

@@ -30,6 +30,20 @@ In a sparse checkout, code reviews include changes to tracked files that `git st
 
 `status` and `verify` compare working files without adding their contents to the repository's object store.
 
+**What made it into the commit?** When the runner takes a snapshot for code review, it records where `HEAD` points. It checks files whose contents or Git mode differ between that commit and the snapshot. If you make the final decision yourself, it uses the version you accepted. With `--base`, everything may already be committed.
+
+The runner uses `git reflog` to find each `git commit` in this checkout since the snapshot. It compares each commit with the tip of the branch just before it. Commits on other branches in this checkout count too. A pull, branch switch or change to a commit message alone won’t trigger a warning. A merge or a rebase step can confirm a match, but won’t raise a warning about a different version on its own.
+
+Without the log, the runner can still see which approved versions are in `HEAD`. It can’t tell whether you committed a different version. Removing the checkout also removes its log.
+
+You can split the work across commits. The first comparison that finds a commit affecting the reviewed files adds the result to the report. The pane lists any files still missing. Edits on top of the approved version count as new work. If you replace the commit with `--amend` or undo it and commit again, the runner checks the replacement.
+
+If `git reset` takes the branch back to the original version of a file, the next check counts that file as uncommitted again. The commit still counts if another branch, remote-tracking branch or tag keeps it in its history. The pane updates the next time Claude’s commit triggers a check. To check now, use `/duet verify` or the button in [the pane](pane.md) if it’s visible.
+
+The comparison covers whole files. Committing only some lines counts as a different version until you commit the rest. You may also get a different version if you pull in a teammate’s edits to the same file before committing or a commit hook reformats it. If the approved version is still in your working files, commit it or amend an unpushed commit. Otherwise, ask Claude to send the changes for another review.
+
+For 12 hours after approval, the plugin automatically checks every commit Claude makes, even after all the approved files have been committed. It skips reviews where everything was already committed at the time of the snapshot. The comparison never blocks, changes or undoes a commit. If the same command also pushes, Claude gets any warning **after the push**.
+
 **Quotes in issues.** The runner checks new or changed quotes on open issues against the round's snapshot. A multiline quote must match successive non-blank lines in order. Original line numbers are preserved for both LF and CRLF files. When plans or files are too large to include in a prompt, the delegate reads that round's saved copies. Citations can use either the listed path or the saved copy's path.
 
 A complete fragment gets `ok` near the cited line, `moved:<L>` if it starts farther away at line L, or `other_file:<F>` if it occurs in snapshot file F instead. If the fragment is absent but one of its quoted lines of at least 12 trimmed characters occurs in the cited file, `partial:<L>` gives the first line matching that threshold. When every trimmed line is shorter than 12 characters, the runner treats the whole trimmed quote (at least six characters) as one literal string, including internal spaces and line breaks. An isolated line cannot earn `partial` in this case. A complete search with no match gives `MISSING`. Unusable citations or incomplete searches can give `unchecked`. For `partial` or `MISSING`, ask for a fresh contiguous quote. Summaries, `status` and prompts show quote problems. The report keeps the marks, and `/duet` flags partial, missing and other-file quotes on open issues. Closing replies and unchanged citations retain their earlier mark. Marks never close issues or change the stop decision.

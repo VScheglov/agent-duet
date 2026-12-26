@@ -250,19 +250,55 @@ export const en = {
   noOpenIssues: 'No open issues.',
   noteParked: (issues: string) => `Deferred to owner: ${issues}.`,
   noteNext: (runner: string, id: string) => `State and next step: ${runner} status --session ${id} (the workflow is described in the agent-duet skill).`,
-  commandDescription: 'Open the review pane, stop a round or end a review with /duet close. Try /duet demo, check setup with /duet doctor or change the line above the prompt, notifications and sound.',
+  commandDescription: 'Open the review pane, compare files and commits with /duet verify, stop a round or end a review with /duet close. Try /duet demo, check setup with /duet doctor or change the line above the prompt, notifications and sound.',
   paneOpened: 'The agent-duet pane is open.',
   paneWaiting: (reason: string) => `The agent-duet pane is open but not on screen: ${reason}`,
   soundPreview: 'agent-duet sounds in order: escalation → review complete → failure.',
   commandSetting: (name: string, enabled: boolean) => `agent-duet ${name}: ${enabled ? 'on' : 'off'}`,
   commandUsage: [
     '/duet close [id] — List open reviews or close one by ID',
+    '/duet verify — Compare files and commits with the approved version',
     '/duet demo — Try the example', '/duet doctor — Check setup',
     '/duet — Open the pane', '/duet stop — Stop a round',
     '/duet band on|off — Line above the prompt', '/duet toasts on|off — Notifications',
     '/duet sound on|off — Sound', '/duet sound test — Preview sounds',
   ].join('\n'),
   scoreAlways: 'Issue counts are always shown in Details.',
+  compare: (accepted: boolean, engine: string, sha: string) => {
+    const version = accepted ? 'accepted' : 'approved'
+    const after = accepted ? 'after your decision' : 'after the approval'
+    const stale = `${sha ? `Commit ${sha} does` : 'The commits do'} not hold ${accepted ? 'the accepted version' : `the version ${engine} approved`}: `
+    return {
+      button: `Compare with the ${version} version`,
+      running: 'Comparing…',
+      exact: `Commit ${sha} holds exactly what was ${version}`,
+      all: `Commit ${sha} holds everything that was ${version}`,
+      settled: `Everything ${version} is committed`,
+      outside: 'Also in it, not reviewed: ',
+      partial: (same: number, total: number) => `${same} of ${total} ${version} ${plural(total, 'file', 'files')} ${plural(same, 'is', 'are')} committed`,
+      missing: 'Not committed yet: ',
+      other: accepted ? stale : `${sha ? `Commit ${sha} holds` : 'The commits hold'} changes ${engine} has not seen: `,
+      otherStep: `Changed ${after}. Ask Claude to send it for review.`,
+      stale,
+      staleStep: `The ${version} version is in the working files. Ask Claude to commit it.`,
+      chip: 'Another version was committed',
+      ready: `The files are the ${version} ones. Ready to commit.`,
+      changed: 'The working files hold another version: ',
+      staged: 'Another version is staged for the commit: ',
+      unreviewed: 'Other edits, not reviewed: ',
+      separator: ', ',
+      more: (n: number) => ` and ${n} more`,
+      age: (duration: string) => `Compared ${duration} ago`,
+      justNow: 'Compared just now',
+      none: 'This project has no approved code review to compare with.',
+      failed: (error: string) => `Could not compare: ${error}`,
+      invalid: 'The runner returned an invalid response.',
+      noteOther: (files: string, command: string) =>
+        `Another version was committed for ${files}. Tell the owner and offer to send the changes for another round of review. ${command} prints the command for that round.`,
+      noteStale: (files: string) =>
+        `Another version was committed for ${files}. The ${version} version is in the working files. Commit it, or amend the commit if it has not been pushed. Tell the owner.`,
+    }
+  },
   commitDenied: (cwd: string, id: string) => `Claude cannot commit, push or stash while a review is in progress in ${cwd} (session ${id}).`,
   guardBuild: (cwd: string, id: string) => `Claude cannot commit, push or stash in the build worktree ${cwd} (session ${id}).`,
   guardUnknown: (cwd: string, id: string, build: boolean) => build

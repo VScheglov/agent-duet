@@ -85,6 +85,7 @@ Claude's total includes only turns that began while the task was waiting for Cla
 /agent-duet code --engine agy         choose agy when starting a session
 /agent-duet status                    current progress, also after context compaction
 /duet                                 # Open the live pane
+/duet verify                          # Compare files and commits with the approved version
 /duet demo                            # Try the built-in example
 /duet doctor                          # Check your setup
 ```

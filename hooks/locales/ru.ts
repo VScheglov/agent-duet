@@ -255,19 +255,57 @@ export const ru: Locale = {
   noOpenIssues: 'Открытых замечаний нет.',
   noteParked: (issues: string) => `Отложено для владельца: ${issues}.`,
   noteNext: (runner: string, id: string) => `Состояние и следующий шаг: ${runner} status --session ${id} (порядок работы описан в скилле agent-duet).`,
-  commandDescription: 'Открыть панель, остановить раунд или закрыть ревью через /duet close. Попробуй /duet demo, проверь настройку через /duet doctor или настрой строку над вводом, уведомления и звук.',
+  commandDescription: 'Открыть панель, сверить файлы и коммиты через /duet verify, остановить раунд или закрыть ревью через /duet close. Попробуй /duet demo, проверь настройку через /duet doctor или настрой строку над вводом, уведомления и звук.',
   paneOpened: 'Панель agent-duet открыта.',
   paneWaiting: (reason: string) => `Панель agent-duet открыта, но не показана: ${reason}`,
   soundPreview: 'Звуки agent-duet по очереди: эскалация → конец ревью → сбой.',
   commandSetting: (name: string, enabled: boolean) => `agent-duet ${name}: ${enabled ? 'вкл' : 'выкл'}`,
   commandUsage: [
     '/duet close [id] — Показать открытые ревью или закрыть одно по ID',
+    '/duet verify — Сверить файлы и коммиты с одобренной версией',
     '/duet demo — Открыть пример', '/duet doctor — Проверить настройку',
     '/duet — Открыть панель', '/duet stop — Остановить раунд',
     '/duet band on|off — Строка над вводом', '/duet toasts on|off — Уведомления',
     '/duet sound on|off — Звук', '/duet sound test — Прослушать звуки',
   ].join('\n'),
   scoreAlways: 'Счёт по замечаниям всегда виден в разделе «Подробности».',
+  compare: (accepted: boolean, engine: string, sha: string) => {
+    const version = accepted ? 'принято' : 'одобрено'
+    const after = accepted ? 'после твоего решения' : 'после одобрения'
+    const stale = `${sha ? `В коммите ${sha}` : 'В коммитах'} не та версия, ${accepted ? 'что принята' : `которую одобрил ${engine}`}: `
+    return {
+      button: accepted ? 'Сверить с принятым' : 'Сверить с одобренным',
+      running: 'Сверяю…',
+      exact: `В коммите ${sha} ровно то, что ${version}`,
+      all: `В коммите ${sha} всё, что ${version}`,
+      settled: accepted ? 'Всё принятое закоммичено' : 'Всё одобренное закоммичено',
+      outside: 'Ещё в нём, без ревью: ',
+      partial: (same: number, total: number) => `Закоммичено ${same} из ${total} ${accepted
+        ? plural(total, 'принятого файла', 'принятых файлов', 'принятых файлов')
+        : plural(total, 'одобренного файла', 'одобренных файлов', 'одобренных файлов')}`,
+      missing: 'Ещё не в коммите: ',
+      other: accepted ? stale : `${sha ? `В коммит ${sha}` : 'В коммиты'} попало то, чего ${engine} не видел: `,
+      otherStep: `Изменено уже ${after}. Попроси Claude отправить это на проверку.`,
+      stale,
+      staleStep: `${accepted ? 'Принятая' : 'Одобренная'} лежит в рабочей папке. Попроси Claude добавить её в коммит.`,
+      chip: 'В коммите другая версия',
+      ready: `Файлы те же, что ${accepted ? 'приняты' : 'одобрены'}. Можно коммитить.`,
+      changed: 'В рабочей папке другая версия: ',
+      staged: 'К коммиту подготовлена другая версия: ',
+      unreviewed: 'Другие правки, без ревью: ',
+      separator: ', ',
+      more: (n: number) => ` и ещё ${n}`,
+      age: (duration: string) => `Сверено ${duration} назад`,
+      justNow: 'Сверено только что',
+      none: 'В этом проекте нет одобренного ревью кода.',
+      failed: (error: string) => `Сверка не удалась: ${error}`,
+      invalid: 'Раннер вернул некорректный ответ.',
+      noteOther: (files: string, command: string) =>
+        `В коммите другая версия: ${files}. Сообщи владельцу и предложи провести ещё один раунд ревью. Команду для этого покажет ${command}.`,
+      noteStale: (files: string) =>
+        `В коммите другая версия: ${files}. ${accepted ? 'Принятая' : 'Одобренная'} версия в рабочей папке. Закоммить её или исправь этот коммит, если он ещё не отправлен. Сообщи владельцу.`,
+    }
+  },
   commitDenied: (cwd: string, id: string) => `В ${cwd} идёт ревью (сессия ${id}). Пока оно открыто, Claude не может выполнять commit, push и stash.`,
   guardBuild: (cwd: string, id: string) => `В рабочем дереве сборки ${cwd} (сессия ${id}) Claude не может выполнять commit, push и stash.`,
   guardUnknown: (cwd: string, id: string, build: boolean) => build
