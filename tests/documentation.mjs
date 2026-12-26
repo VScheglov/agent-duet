@@ -59,10 +59,22 @@ const reference = [
 ];
 
 export function documentation() {
-  assert.match(read('SKILL.md'), /^allowed-tools: Bash\(node "\$\{CLAUDE_SKILL_DIR\}\/scripts\/duet\.mjs" \*\)$/m);
+  const skill = read('SKILL.md');
+  const runner = '"${CLAUDE_SKILL_DIR}/scripts/duet.mjs"';
+  assert.deepEqual(skill.match(/^allowed-tools:.+$/gm), [`allowed-tools: Bash(${runner} *) Bash(node ${runner} *)`]);
   const files = dir => fs.readdirSync(path.join(root, dir), { recursive: true })
     .filter(name => name.endsWith('.md')).map(name => path.join(dir, name));
   const docs = files('docs');
+  for (const file of ['SKILL.md', ...files('references'), ...docs]) {
+    const text = read(file).replace(/^allowed-tools:.*$/m, '');
+    assert.doesNotMatch(text, /node "[^"\n]*\/scripts\/duet\.mjs"|DUET_JSON|"(?:responses|issues|owner)":/, file);
+  }
+  for (const suffix of ['', '.ru', '.zh-CN']) {
+    const settings = /^```json\n([^]*?)\n```$/m.exec(read(`docs/security${suffix}.md`));
+    assert.deepEqual(JSON.parse(settings[1]), { permissions: {
+      allow: ['Bash("/Users/you/.claude/plugins/cache/agent-duet/agent-duet/*/scripts/duet.mjs" *)'],
+    } });
+  }
   const pages = new Set(['guide', 'pane', 'verification', 'engines', 'configuration', 'security', 'troubleshooting', 'development']);
   for (const file of docs) pages.add(file.slice('docs/'.length).replace(/(?:\.ru|\.zh-CN)?\.md$/, ''));
   const inventory = [];

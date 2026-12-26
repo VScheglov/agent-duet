@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
 import { failureCases, rerunCases, reviewReceipt } from './verification.mjs';
+import { assertRunnerCommands } from './answers.mjs';
 import { layout as captureLayout } from '../assets/capture/pane.mjs';
 
 // Check every tree this suite draws, including the band, footer and open folds.
@@ -87,6 +88,7 @@ function scriptCodex(steps) {
 }
 function duet(args, input = '', env = {}, cwd = repo) {
   const r = spawnSync(process.execPath, [DUET, ...args], { cwd, input, env: { ...baseEnv, ...env }, encoding: 'utf8' });
+  assertRunnerCommands(r.stdout);
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 function git(args) {
@@ -100,7 +102,7 @@ const rewrite = (sid, change) => {
   fs.writeFileSync(stateFile(sid), JSON.stringify({ ...st, ...change(st), updatedAt: new Date().toISOString() }));
 };
 const footer = async (E, options) => lines(await E.render('SessionMode', options));
-const RUNNER = `node "${DUET}"`;
+const RUNNER = `"${DUET}"`;
 
 let passed = 0;
 async function test(name, fn) {
@@ -386,6 +388,22 @@ await test('commit guard: no commit, push or stash in the reviewed repository; e
   assert.match((await E.bash('cd sub && git push')).deny ?? '', /идёт ревью/);
   assert.equal((await E.bash('git status')).result, 'core reached');
   assert.equal((await E.bash(`git -C ${elsewhere} commit -m x`)).result, 'core reached');
+});
+
+await test('commit guard ignores Git in a quoted runner answer but blocks a chained commit', async () => {
+  const command = (suffix = '') => [
+    `"${installed}/scripts/duet.mjs" reply --session ${id} --responses - <<'DUET_REPLY'${suffix}`,
+    'changes: Documented git commit, git push and git stash.',
+    '## C1',
+    'action: fixed',
+    'note: `git commit`, `git push`, `git stash`',
+    '  $(git commit) $(git push) $(git stash)',
+    'DUET_REPLY',
+  ].join('\n');
+  assert.equal((await E.bash(command())).result, 'core reached');
+  const blocked = await E.bash(command(' && git commit'));
+  assert.ok(blocked.deny?.includes(id));
+  assert.equal(blocked.result, undefined);
 });
 
 // Every row goes through tool.call, without ever executing the supplied command on the host.
@@ -754,7 +772,7 @@ for (const [command, dirs] of [
 await test("context note: on the person's own messages in the Claude session that drives the review", async () => {
   const typed = await E.prompt('как дела?');
   assert.match(typed.context.join('\n'), new RegExp(`^\\[agent-duet\\] Активная сессия ревью ${id}`));
-  assert.ok(typed.context.join('\n').includes(`node "${installed}/scripts/duet.mjs" status --session ${id}`), 'the runner where the plugin is installed');
+  assert.ok(typed.context.join('\n').includes(`: "${installed}/scripts/duet.mjs" status --session ${id}`), 'the runner where the plugin is installed');
   assert.ok((await E.prompt('с телефона', 'bridge')).context, 'Remote Control is the person too');
   assert.equal((await E.prompt('<task-notification>', 'task-notification')).context, undefined);
   E.setCwd(elsewhere);
@@ -2151,7 +2169,7 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
     for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
       response = { exitCode, stdout, stderr: 'secret' };
       const failure = (await engine.command('duet', 'doctor')).text;
-      assert.ok(failure.includes(`node "${DUET}" doctor`));
+      assert.ok(failure.endsWith(` · node ${RUNNER} doctor`));
       assert.doesNotMatch(failure, /secret/);
     }
   });
@@ -2545,7 +2563,7 @@ await test('parked rulings at the limit grant no turn and the same round then of
   await engine.hotkey(pane, '1');
   await engine.hotkey(next, '2');
   assert.equal(engine.submitted.length, 2);
-  assert.ok(engine.submitted[1].endsWith(`reply --session ${sid} --as-is`));
+  assert.ok(engine.submitted[1].endsWith(`Run reply --session ${sid} --as-is`));
   write({ phase: 'done', maxRounds: 1, issues, decision: { action: 'done', cause: 'as-is',
     issues: ['C2'], unrechecked: ['C2'], reason: 'Owner ended the review as is.' } });
   await engine.tick();
@@ -4141,7 +4159,7 @@ await test('/duet close validates IDs and kinds, delegates busy checks and prese
   assert.equal(await close(sid), 'cannot safely stop process group 123 node');
   response = undefined;
   const manual = await close(sid);
-  assert.ok(manual.includes(`node '${script}' discard --session ${sid}`) && manual.includes('CLAUDE_CODE_SESSION_ID='), manual);
+  assert.ok(manual.endsWith(`CLAUDE_CODE_SESSION_ID='' node "${script}" discard --session ${sid}`), manual);
   assert.equal(JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json'))).phase, 'awaiting-codex');
 });
 
@@ -4483,7 +4501,7 @@ await test('Stop refuses a live unrelated PID and a stale button without sending
   const result = await engine.command('duet', 'stop');
   assert.doesNotMatch(result.text, /Stopping/);
   assert.match(result.text, /verify|belongs|ownership/i);
-  assert.ok(result.text.includes(`node "${DUET}" stop --session ${sid}`));
+  assert.ok(result.text.endsWith(`\nnode ${RUNNER} stop --session ${sid}`));
   fs.writeFileSync(lock, '0');
   if (nodes(pane).some((n) => n.props.key === 'stop')) await engine.press(pane, 'stop');
   assert.ok(!engine.procs.some((cmd) => cmd.startsWith('kill') || cmd.includes(' stop --session ')));
@@ -4508,7 +4526,7 @@ await test('Stop with an empty lock verifies the attempt and shows the CLI refus
     const stop = async () => (await engine.command('duet', 'stop')).text;
     const refusal = await stop();
     assert.match(refusal, /remaining processes|оставшиеся процессы|剩余进程/);
-    assert.ok(refusal.includes(reason) && refusal.includes(`node "${DUET}" stop --session ${sid}`), refusal);
+    assert.ok(refusal.endsWith(`${reason}\nnode ${RUNNER} stop --session ${sid}`), refusal);
     assert.deepEqual(calls, [JSON.stringify(['claude-me', 2, 'startedAt', pending.startedAt])]);
     exitCode = 4;
     assert.match(await stop(), /in time|отведённое время|未及时/);
@@ -4960,7 +4978,8 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
         if (digit === '1') assert.match(message, /--max-rounds 3\b/);
         else {
           assert.doesNotMatch(message, /--max-rounds|C1/);
-          assert.match(message, /request_ruling.*"responses": \[\]/);
+          assert.match(message, /request_ruling.*(?:Omit issue sections|без разделов с замечаниями|不要添加问题小节)/);
+          assert.doesNotMatch(message, /"responses"/);
         }
         assert.equal(byKey(await draw(), 'request-require'), undefined);
       }
@@ -5184,7 +5203,7 @@ await test('accepting CSV only at 1/1 leaves Low C1 open and grants no turn', as
     const [message] = engine.submitted;
     assert.match(message, /CSV only/);
     assert.doesNotMatch(message, /C1|owner-decided|--max-rounds/);
-    if (maxRounds === 1) assert.match(message, /request_ruling.*"responses": \[\].*without another round/);
+    if (maxRounds === 1) assert.match(message, /request_ruling without another round. Omit issue sections/);
     else assert.match(message, /Continue the agent-duet loop/);
   }
 });
@@ -6292,7 +6311,8 @@ for (const language of ['auto', 'en', 'ru', 'zh']) {
     assert.ok(engine.toasts.some((text) => expected.toast.test(text)), engine.toasts.join('\n'));
     const context = (await engine.prompt('How is the review going?')).context.join('\n');
     assert.match(context, expected.context);
-    assert.ok(context.includes(`status --session ${sid}`), context);
+    assert.ok(context.includes(`${RUNNER} status --session ${sid}`), context);
+    assert.doesNotMatch(context, /node "/);
     await engine.bash(`${RUNNER} status --session ${sid}`);
     const hold = (await engine.stop()).block ?? '';
     assert.ok(hold.startsWith(`agent-duet ${sid}:`), hold);

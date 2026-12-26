@@ -74,6 +74,9 @@ const diagAtom = atom({ plugin: 'agent-duet', key: 'diag' } as const, { root: ''
 // ---------------------------------------------------------------- text helpers
 
 const oneLine = (text: unknown) => String(text ?? '').replace(/\s+/g, ' ').trim()
+// Match the runner's COMMAND_PATH for commands copied into the shell. Process calls take an unquoted path.
+// Commands for the person's own terminal add node: it can be a shell function there, and no permission is involved.
+const runnerCommand = ($: EngineInterface) => `"${$.plugin.root.replace(/["$\x60\\]/g, '\\$&')}/scripts/duet.mjs"`
 // Codex's words keep their paragraphs for the pane, which draws them as markdown; the band takes one line.
 const paragraphs = (text: unknown) => String(text ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 const clip = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text)
@@ -1288,7 +1291,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
   if (!view || !round) return locale.noRoundToStop(engineName(view))
   if (!view.isMine || (!view.owner && !sameTree(view.project, await canonical($, await $.session.cwd())))) return locale.stopForeign
   const script = `${$.plugin.root}/scripts/duet.mjs`
-  const manual = `node "${script}" stop --session ${view.id}`
+  const manual = `node ${runnerCommand($)} stop --session ${view.id}`
   const refused = view.stopRequests ? `${locale.stopUnverified}\n${manual}` : locale.stopUnverified
   if (!view.attemptAt) return refused
   try {
@@ -1772,7 +1775,7 @@ async function closeReview($: EngineInterface, id: string) {
   }).catch(() => null)
   if (!result || result.exitCode === 126 || result.exitCode === 127 || result.stderr?.includes(`Cannot find module '${script}'`)) {
     const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`
-    return `${locale.closeManual}\nAGENT_DUET_HOME=${quote(root)} CLAUDE_CODE_SESSION_ID='' node ${quote(script)} discard --session ${id}`
+    return `${locale.closeManual}\nAGENT_DUET_HOME=${quote(root)} CLAUDE_CODE_SESSION_ID='' node ${runnerCommand($)} discard --session ${id}`
   }
   if (result.exitCode !== 0) {
     const reason = oneLine(result.stderr || result.stdout)
@@ -2828,7 +2831,7 @@ async function doctor($: EngineInterface) {
       return oneLine(`${mark} ${values[id]}` + (next ? d.end + parts.join(' ') : ''))
     }).join('\n')
   } catch {
-    return `${d.error} · node "${script}" doctor`
+    return `${d.error} · node ${runnerCommand($)} doctor`
   }
 }
 
@@ -3011,7 +3014,7 @@ export const register: Register = (on, options) => {
     const active = lastList.filter((v) => v.isActive && !v.superseded && inConversation(v) && (v.owner || sameTree(v.project, cwd)))
     const first = active[0]
     if (!first) return next(e)
-    const runner = `${$.plugin.root}/scripts/duet.mjs` // wherever the plugin is installed
+    const runner = runnerCommand($)
     const escalations = active.some(v => v.phase === 'escalated') ? await read($, escalationsAtom) : {}
     const note = active.length === 1 ? contextNote(first, runner, escalations) : tasksNote(active, runner, escalations)
     return next({ ...e, context: [...(e.context ?? []), note] })

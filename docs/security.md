@@ -24,7 +24,21 @@ A review covers the files as submitted. The runner lists changes detected during
 
 ### What runs in your sessions
 
-Typing `/agent-duet` lets Claude run the plugin's own runner without asking. Your permission settings still apply to other commands, including other `node` commands. In the default permission mode, Claude Code asks about each `reply` and `review` with inline JSON because it can't check those commands.
+Typing `/agent-duet` lets Claude run the plugin's runner without asking until that turn ends. Each round runs in the background, so Claude answers in a later turn. In Manual mode (`default` in the settings), Claude Code asks for permission again before sending that answer. Choosing “don't ask again” saves a rule for that runner command (such as `reply`) in this project. In auto mode, where new terminal and VS Code sessions start, a classifier reviews commands and these questions don't appear.
+
+To allow all commands of the installed runner in every project, add this rule to `permissions.allow` in `~/.claude/settings.json`. Replace `/Users/you` with the full path to your home folder and keep `*` in place of the plugin version.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(\"/Users/you/.claude/plugins/cache/agent-duet/agent-duet/*/scripts/duet.mjs\" *)"
+    ]
+  }
+}
+```
+
+Claude Code still asks when it can't check a command, for example if the command exceeds 10,000 characters or contains a single or double quote after `{` and before the next `}`. This includes the answer text. Other commands, including other `node` commands, follow your permission settings.
 
 The module loads in every Claude Code session and reads the text of each Bash command. During a code review or build, it blocks `git commit`, `git push` and `git stash` in that folder and when it cannot tell which folder the command uses. The [guard](pane.md#git-write-guard) lasts up to 12 hours after the last session update. Commands you type in your own terminal are never blocked.
 

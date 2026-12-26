@@ -44,6 +44,8 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 ### 无人值守会话
 
+在 Manual 模式下使用 `claude -p` 时，请在设置中添加[运行器权限规则](security.zh-CN.md#会话中运行的程序)，或通过 `--allowedTools` 传入该规则。否则 Claude Code 会拒绝发送回复，循环将在第一轮结束后停止。
+
 在终端、桌面应用和 VS Code 中，Claude Code 不限制后台命令的运行时间。在无人值守会话（`claude -p`、Agent SDK、CI 和云端）中，后台命令最多运行两小时。要将上限提高到 12 小时，请将以下设置加入 `~/.claude/settings.json`，然后启动新会话。
 
 ```json

@@ -18,6 +18,9 @@ import { snapshotTests } from './snapshots.mjs';
 import { severityTests } from './severity.mjs';
 import { documentation } from './documentation.mjs';
 import { compatibilityTests } from './compatibility.mjs';
+import { parseAnswer, renderAnswer } from '../scripts/answers.mjs';
+import { answerTests, assertRunnerCommands } from './answers.mjs';
+import { answerSessions } from './answer-sessions.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
@@ -115,6 +118,7 @@ function isAlive(pid) {
 
 function duet(args, { cwd = repo, input = '', env = {} } = {}) {
   const r = spawnSync(process.execPath, [DUET, ...args], { cwd, input, env: { ...baseEnv, ...env }, encoding: 'utf8' });
+  assertRunnerCommands(r.stdout);
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -128,6 +132,9 @@ function duetAsync(args, { cwd = repo, input = '', env = {} } = {}) {
     child.stderr.on('data', (d) => { err += d; });
     child.on('close', (code) => resolve({ code, out, err }));
     child.stdin.end(input);
+  }).then(result => {
+    assertRunnerCommands(result.out);
+    return result;
   });
 }
 
@@ -153,6 +160,8 @@ async function test(name, fn) {
   console.log(`ok - ${name}`);
 }
 
+await answerTests(test);
+await answerSessions(test, { snapshotFixture, scriptCodex, calls, turn, issue, sessionId });
 await recoveryTests(test);
 await severityTests(test);
 await snapshotTests(test);
@@ -639,7 +648,7 @@ await test('legacy reviewer falls back to the body alongside the author\'s plain
   fs.writeFileSync(file, 'Names\n');
   const start = duet(['start', '--kind', 'file', '--subject', file], { env });
   assert.equal(start.code, 0, start.err);
-  assert.match(start.out, /"choice": "", "plain": ""/);
+  assert.match(start.out, /^choice:\nplain:$/m);
   const sid = sessionId(start.out);
   const result = duet(['reply', '--session', sid, '--responses', '-'], {
     env, input: responses('No change.', [{ id: 'C1', action: 'disputed', note: 'Already correct.', choice: 'Keep names', plain: 'Spelling stays intact.' }]),
@@ -680,7 +689,7 @@ await test('review choices follow each side across rounds, with a history and no
   const env = { FIXTURE_DECISIONS: '{"3":"escalate","5":"escalate"}' };
   const start = duet(['start', '--kind', 'plan', '--subject', '-'], { env, input: 'Normalize input.' });
   assert.equal(start.code, 0, start.err);
-  assert.match(start.out, /"choice": ""/);
+  assert.match(start.out, /^choice:$/m);
   const sid = sessionId(start.out);
   const answer = (choices) => {
     const r = duet(['reply', '--session', sid, '--responses', '-'], {
@@ -1437,8 +1446,8 @@ await test('build: Codex implements the spec in a worktree on its own branch', (
     'a build without a language keeps the default prompt');
   assert.match(call.prompt, /Add greet\(name\)/);
   assert.match(r.out, /Codex: added greet\(\)/);
-  assert.match(r.out, /"require": "", "accept": ""/);
-  assert.match(r.out, /"choice": ""/);
+  assert.match(r.out, /^require:\naccept:$/m);
+  assert.match(r.out, /^choice:$/m);
   assert.match(r.out, /^\+export const greet/m);
   assert.match(r.out, /review --session[\s\S]*BEGIN DATA ([a-f0-9]{32})\n\n### Branch vs base[\s\S]*\+export const greet[\s\S]*END DATA \1/);
   assert.match(r.out, /review --session/);
@@ -1535,7 +1544,7 @@ await test('an empty --session cannot select the only build, but omitting the op
     for (const id of ['', ' \t ']) {
       const result = run([cmd, '--session', id]);
       assert.equal(result.code, 2, cmd);
-      assert.match(result.err, /--session.*id.*duet\.mjs list/i);
+      assert.match(result.err, /--session.*id.*duet\.mjs" list/i);
     }
   }
   assert.deepEqual(saved(sid), before);
@@ -1781,7 +1790,7 @@ await test('continuation: a parked decision at the limit costs no turn and keeps
   assert.match(first.out, /Claude: Names stay readable\./);
   assert.deepEqual(state(sid).decision.issues, ['C2', 'C3']);
   assert.doesNotMatch(first.out, /src\/parser|--max-rounds \d/);
-  assert.match(first.out, new RegExp(`end the whole review as it is, run reply --session ${sid} --as-is`));
+  assert.ok(first.out.includes(`end the whole review as it is, run "${DUET}" reply --session ${sid} --as-is`));
   assert.match(first.out, /Answers already recorded[^]*End as is.*accepts[^]*Missing JSON[^]*--as-is/);
   assert.equal(send([{ id: 'C2', action: 'owner-decided', note: 'Keep this.' }]).code, 0);
   assert.deepEqual(state(sid).decision.issues, ['C3']);
@@ -1919,7 +1928,7 @@ await test('continuation: a review the owner ended needs --max-rounds for anothe
   fs.appendFileSync(file, 'later\n');
   const verify = command('verify');
   assert.match(verify.out, /The owner ended this review, so another round requires --max-rounds 4\. Get the owner's explicit permission/);
-  assert.match(verify.out, /"note": "<evidence>", "choice": "", "plain": ""/);
+  assert.match(verify.out, /^note: <evidence>\nchoice:\nplain:$/m);
   const refused = command('reply', input, '--responses', '-');
   assert.equal(refused.code, 2);
   assert.match(refused.err, /the owner ended this review\. Another round needs the owner's explicit permission/);
@@ -2147,11 +2156,12 @@ for (const kind of ['code', 'build']) {
       assert.equal(commands.length, 2, summary.out);
       assert.doesNotMatch(commands[0], /--max-rounds/);
       assert.match(commands[1], /--max-rounds 3\b/);
+      const verb = build ? 'review' : 'reply';
       const filled = commands.map((command, more) => {
         const [header, ...lines] = command.split('\n');
         const end = lines.pop();
-        const payload = JSON.parse(lines.join('\n').replaceAll(/<[^>]+>/g, 'Owner decision.')
-          .replace(/matches\|(?:narrowed\|)?unclear/, 'matches'));
+        const payload = parseAnswer(lines.join('\n').replaceAll(/<[^>]+>/g, 'Owner decision.')
+          .replace(/matches\|(?:narrowed\|)?unclear/, 'matches'), verb);
         const items = build ? payload.issues : payload.responses;
         assert.deepEqual(items.map((item) => item.id), ['C1', 'C2']);
         for (const [i, item] of items.entries()) {
@@ -2163,8 +2173,12 @@ for (const kind of ['code', 'build']) {
         }
         return { header, payload, end };
       });
-      const send = ({ header, payload, end }) => spawnSync('sh', ['-c', [header, JSON.stringify(payload), end].join('\n')],
-        { cwd, env: { ...baseEnv, ...realPolicy }, encoding: 'utf8' });
+      const send = ({ header, payload, end }) => {
+        const result = spawnSync('sh', ['-c', [header, renderAnswer(payload, verb), end].join('\n')],
+          { cwd, env: { ...baseEnv, ...realPolicy }, encoding: 'utf8' });
+        assertRunnerCommands(result.stdout);
+        return result;
+      };
       const before = state(sid);
       // With a higher limit a build review can leave issues open for the next turn.
       for (const form of build ? [filled[0]] : filled) {
@@ -2219,10 +2233,10 @@ for (const kind of ['file', 'build']) {
     assert.deepEqual(before.decision.issues, ['C1', 'C2']);
     assert.match(stop.out, /Needs the owner's decision[\s\S]*\*\*C1\*\*[\s\S]*\*\*C2\*\*/);
     assert.doesNotMatch(stop.out, /ask separately about C2/);
-    const forms = [...stop.out.matchAll(/<<'DUET_JSON'\n([\s\S]*?)\nDUET_JSON/g)];
+    const forms = [...stop.out.matchAll(/<<'(DUET_REPLY|DUET_REVIEW)'\n([\s\S]*?)\n\1/g)];
     assert.equal(forms.length, 2, stop.out);
-    for (const [, form] of forms) {
-      const payload = JSON.parse(form);
+    for (const [, , form] of forms) {
+      const payload = parseAnswer(form, build ? 'review' : 'reply');
       assert.deepEqual((payload.issues ?? payload.responses).map(({ id }) => id), ['C1', 'C2']);
     }
     // Older ledgers omitted parked issues from the round-limit decision.
@@ -2265,7 +2279,7 @@ for (const parked of [true, false]) {
       assert.deepEqual(before.decision.issues, ['C1']);
       assert.match(stop.out, parked ? /critical\/high decision parked/ : /deadlock/);
       if (last) assert.match(stop.out, /ordinary reply with --max-rounds/);
-      const forms = [...stop.out.matchAll(/reply --session .*? --responses - <<'DUET_JSON'\n([\s\S]*?)\nDUET_JSON/g)];
+      const forms = [...stop.out.matchAll(/reply --session .*? --responses - <<'DUET_REPLY'\n([\s\S]*?)\nDUET_REPLY/g)];
       assert.equal(forms.length, last ? 2 : 0, stop.out);
       const answers = [{ id: 'C1', action: parked ? 'fixed' : 'owner-decided', note: 'Owner chose.' },
         ...extra.map(({ id }) => ({ id, action: 'fixed', note: 'Handled separately.' }))];
@@ -2274,7 +2288,7 @@ for (const parked of [true, false]) {
         assert.ok(forms[1][0].includes(`--max-rounds ${round + 1}`));
         if (!parked) {
           assert.match(stop.out, /ask separately about C2/);
-          assert.equal(JSON.parse(forms[1][1]).responses[1].action, 'fixed|disputed|needs-user');
+          assert.equal(parseAnswer(forms[1][1], 'reply').responses[1].action, 'fixed|disputed|needs-user');
         }
         assert.equal(reply(answers).code, 2);
         assert.deepEqual(state(sid), before);
@@ -2707,9 +2721,10 @@ function runVerifyReply(output, cwd, ids) {
   assert.ok(command, output);
   const filled = command.replace('<what changed after the approval>', 'Changed after approval.')
     .replaceAll('fixed|disputed|needs-user|owner-decided', 'fixed').replaceAll('<evidence>', 'Edited reviewed.txt.');
-  const payload = JSON.parse(filled.split('\n').slice(1, -1).join('\n'));
+  const payload = parseAnswer(filled.split('\n').slice(1, -1).join('\n'), 'reply');
   assert.deepEqual(payload.responses, ids.map((id) => ({ id, action: 'fixed', note: 'Edited reviewed.txt.', choice: '', plain: '' })));
   const reply = spawnSync('sh', ['-c', filled], { cwd, env: { ...baseEnv, ...realPolicy }, encoding: 'utf8' });
+  assertRunnerCommands(reply.stdout);
   assert.equal(reply.status, 0, reply.stderr);
 }
 
@@ -2737,7 +2752,7 @@ await test('approval: code verify and done status detect edits, and the printed 
   assert.match(drift.out, /edited-after-review.*reviewed\.txt/);
   assert.match(drift.out, /never-reviewed.*new\.txt/);
   assert.ok(drift.out.includes(`reply --session ${sid} --responses -`));
-  assert.match(drift.out, /"changes": "<what changed after the approval>", "responses": \[\]/);
+  assert.match(drift.out, /^changes: <what changed after the approval>\nDUET_REPLY$/m);
   assert.match(drift.out, /differs from the approved tree: 2 path\(s\)\n$/);
   assert.equal(git(['ls-files', '--stage'], dir), index);
   const status = duet(['status', '--session', sid]);
@@ -3241,7 +3256,7 @@ await test('build disagreement escalates with both checks, including missing and
     scriptCodex([{ reply }]);
     const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
     assert.equal(start.code, 0, start.err);
-    assert.match(start.out, /"choice": "", "plain": ""/);
+    assert.match(start.out, /^choice:\nplain:$/m);
     const sid = sessionId(start.out);
     const status = ['narrowed', 'unclear'].includes(request_check?.status) ? request_check.status : 'unclear';
     const approved = duet(['review', '--session', sid, '--issues', '-'], { input: reviewJSON('approve', []), env: realPolicy });
@@ -3740,7 +3755,7 @@ for (const atLimit of [false, true]) {
       assert.deepEqual(state(sid), before);
       return;
     }
-    assert.match(start.out, /request_ruling with "responses": \[\]/);
+    assert.match(start.out, /request_ruling without issue sections/);
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /Decision: DONE.*report: C1/);
     const after = state(sid);

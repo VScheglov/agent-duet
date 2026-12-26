@@ -10,6 +10,7 @@
 | `SKILL.md`, `references/protocol.md`, `references/build.md` | Инструкции для Claude |
 | `README.md`, `README.ru.md`, `README.zh-CN.md`, `docs/` | Документация на английском, русском и упрощённом китайском |
 | `scripts/duet.mjs` | Раннер: вызовы движков, журнал замечаний, снимки, вывод |
+| `scripts/answers.mjs` | Читает ответы и ревью Claude в виде текста или JSON и печатает текстовые шаблоны |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Настройки Codex, правки во время ревью, игнорируемые файлы и поиск секретов |
 | `scripts/policy.mjs` | **Твоя** политика остановки `decideNextStep` |
 | `prompts/`, `schemas/` | Промпты движка и JSON-схемы его ответов |

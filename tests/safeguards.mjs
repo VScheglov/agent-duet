@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { codexSetup, stderrCause } from '../scripts/codex.mjs';
 import { inspectFiles, looksSecret } from '../scripts/secrets.mjs';
+import { assertRunnerCommands } from './answers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const runner = path.resolve(here, '../scripts/duet.mjs');
@@ -64,6 +65,7 @@ export function fixture() {
     const result = spawnSync(process.execPath, [runner, ...args], { cwd, env, encoding: 'utf8',
       input: typeof input === 'string' ? input : JSON.stringify(input) });
     assert.equal(result.status, status, result.stderr + result.stdout);
+    assertRunnerCommands(result.stdout);
     return result.stdout + result.stderr;
   };
   const calls = () => fs.existsSync(log) ? json(log).calls : [];
@@ -99,13 +101,18 @@ export async function safeguardTests(test) {
     try { await fn(x); } finally { fs.rmSync(x.dir, { recursive: true, force: true }); }
   });
 
-  await scenario('next steps keep the quoted skill path through a symlink', ({ dir, repo, env, script }) => {
+  await scenario('the executable runner keeps its quoted path, including through a symlink', ({ dir, repo, env, script }) => {
     const alias = path.join(dir, 'linked skill');
     fs.symlinkSync(path.dirname(here), alias, 'dir');
     const cli = path.join(alias, 'scripts', 'duet.mjs');
-    write(script, [{ reply: revise }]);
-    const output = execFileSync(process.execPath, [cli, ...code], { cwd: repo, env, encoding: 'utf8' });
-    assert.ok(output.includes(`node "${cli}" reply --session `), output);
+    fs.accessSync(runner, fs.constants.X_OK);
+    assert.ok(read(runner).startsWith('#!/usr/bin/env node\n'));
+    write(script, [{ reply: revise }, { reply: revise }]);
+    for (const file of [runner, cli]) {
+      const output = execFileSync(file, code, { cwd: repo, env, encoding: 'utf8' });
+      assertRunnerCommands(output);
+      assert.ok(output.includes(`\n"${file}" reply --session `), output);
+    }
   });
 
   await scenario('Codex setup: literal trust, profiles, overrides and malformed answers', async ({ dir, repo, git, file }) => {

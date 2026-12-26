@@ -24,7 +24,21 @@
 
 ### 会话中运行的程序
 
-输入 `/agent-duet` 后，Claude 可以直接调用插件自己的运行器，无需逐次请求许可。其他命令（包括其他 `node` 命令）仍遵循你的权限设置。在默认权限模式下，每次执行带有内联 JSON 的 `reply` 或 `review` 时，Claude Code 仍会询问你，因为它无法检查这类命令。
+输入 `/agent-duet` 后，Claude 可以直接调用插件的运行器，无需请求许可，直到当前回合结束。每轮任务都在后台运行，所以 Claude 会在之后的回合中回复。此时，在 Manual 模式（设置中的 `default`）下，Claude Code 会再次询问。选择“don't ask again”后，Claude Code 会为当前项目保存一条仅适用于这条运行器命令（如 `reply`）的规则。终端和 VS Code 的新会话默认以 auto 模式启动，此时由分类器审查命令，不会出现这些询问。
+
+要让所有项目都能使用已安装的运行器的全部命令，请将以下规则添加到 `~/.claude/settings.json` 的 `permissions.allow` 列表中。将 `/Users/you` 替换为你的主目录的完整路径，保留代表插件版本的 `*`。
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(\"/Users/you/.claude/plugins/cache/agent-duet/agent-duet/*/scripts/duet.mjs\" *)"
+    ]
+  }
+}
+```
+
+如果 Claude Code 无法检查命令，仍会询问你。例如，命令超过 10,000 个字符，或在 `{` 之后、下一个 `}` 之前出现单引号或双引号。回复文本也算作命令的一部分。其他命令（包括其他 `node` 命令）仍遵循你的权限设置。
 
 模块会在每个 Claude Code 会话中加载，并检查每条 Bash 命令的文本。代码审查或构建期间，它会阻止在该目录中执行 `git commit`、`git push` 和 `git stash`，无法确定命令所用目录时也会阻止。[保护](pane.zh-CN.md#提交保护)有效期最长为会话上次更新后的 12 小时。你在自己的终端中输入的命令不会被阻止。
 

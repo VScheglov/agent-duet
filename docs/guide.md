@@ -91,7 +91,7 @@ Claude's total includes only turns that began while the task was waiting for Cla
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.
 
-`node "<base>/scripts/duet.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
+`"<base>/scripts/duet.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
 
 The engine check includes the sandbox mode and its source. The timeout check includes the per-turn limit and its source. Invalid settings and conflicting Codex permissions fail the check. A missing default engine fails its installation check. A missing optional engine gets `info` and leaves the exit code unchanged. For agy, `doctor` checks effort levels and conflicts with a fixed model level offline.
 

@@ -4,6 +4,8 @@
 
 ## 故障排查
 
+- **每次调用运行器时 Claude Code 都会询问。** 对以 `scripts/duet.mjs` 的完整路径开头的命令选择“don't ask again”。请勿授权 `node *`，因为这也会允许运行其他脚本。适用于所有运行器命令的规则及其限制见[会话中运行的程序](security.zh-CN.md#会话中运行的程序)。
+- **出现 `permission denied` 或 `env: node: No such file or directory`。** 运行器可能没有执行权限，或者 `node` 仅作为 shell 函数可用。请让 Claude 在带引号的路径前加上 `node` 重试。要恢复直接调用，请为脚本添加执行权限，并确保能通过 `PATH` 找到 Node.js 可执行文件。
 - **Claude 提示无法提交。** 该目录有尚未结束的代码审查。可以等审查结束，用 `/duet close <id>` 关闭审查（保留报告），或自行运行 Git。如果仍有一轮在运行，请先在面板中停止。失败或已停止的审查不会阻止提交。
 - **尚未登录 Codex。** 在终端执行 `codex login`，然后用 `retry` 重试。如果未创建会话，请重新执行原命令。如果提供商使用 API 密钥登录，请检查密钥。
 - **审查方无法运行测试。** 查看 `Model:` 行中的沙箱模式。审查会沿用你的 Codex 设置。如果其中没有指定模式，你也没有告诉过 Codex 是否信任该项目，审查方就只能读取文件。信任项目后，Codex 会运行每个检出分支的 MCP 命令并读取其 `AGENTS.md`。要在自己的代码上运行需要写入的检查，请加上 `--sandbox workspace-write` 开始新的审查。如果只读模式由 `default_permissions` 指定，该参数不起作用，请在 `config.toml` 中将其改为 `":workspace"`。在 Codex 尚不认识的项目中请求写入权限之前，请将 Codex 更新到 0.169.0 或更高版本。

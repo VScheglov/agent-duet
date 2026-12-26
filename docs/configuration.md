@@ -44,6 +44,8 @@ If `/agent-duet` and `/duet` do not appear after installation, open a new sessio
 
 ### Unattended sessions
 
+In Manual mode, `claude -p` needs the [runner permission rule](security.md#what-runs-in-your-sessions) in your settings or through `--allowedTools`. Without it, Claude Code denies the reply and the loop stops after the first round.
+
 In the terminal, the desktop app and VS Code, Claude Code sets no time limit on background commands. In unattended sessions (`claude -p`, the Agent SDK, CI and cloud runs), it stops them after at most two hours. To allow up to 12 hours there, add this to `~/.claude/settings.json` and start a new session.
 
 ```json

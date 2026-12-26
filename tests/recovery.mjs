@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { assertRunnerCommands } from './answers.mjs';
 
 const runner = fileURLToPath(new URL('../scripts/duet.mjs', import.meta.url));
 const fake = fileURLToPath(new URL('./fake-codex.mjs', import.meta.url));
@@ -48,7 +49,11 @@ export async function recoveryTests(test) {
       children.push(child);
       return child;
     };
-    const run = (...args) => spawnSync(process.execPath, [runner, ...args], { cwd, env, encoding: 'utf8' });
+    const run = (...args) => {
+      const result = spawnSync(process.execPath, [runner, ...args], { cwd, env, encoding: 'utf8' });
+      assertRunnerCommands(result.stdout);
+      return result;
+    };
     const ledger = id => path.join(home, id, 'state.json');
     const states = () => fs.readdirSync(home).filter(id => fs.existsSync(ledger(id))).map(id => read(ledger(id)));
     try {
@@ -468,6 +473,7 @@ echo "${writer} ${group}"
           : spawnSync(process.execPath, [runner, 'start', '--kind', 'plan', '--subject', subject.spec],
             { cwd: subject.worktree, env, encoding: 'utf8' });
         assert.equal(next.status, 0, next.stderr);
+        assertRunnerCommands(next.stdout);
         assert.match(next.stdout, /stopped the delegate/);
         assert.deepEqual(read(calls).calls.map(c => c.cwd), [subject.worktree, subject.worktree]);
         if (command === 'retry') assert.match(next.stdout, /BEGIN DATA ([a-f0-9]{32})\n\n### Branch vs base[\s\S]*forged[\s\S]*END DATA \1/);

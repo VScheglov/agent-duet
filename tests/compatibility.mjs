@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertRunnerCommands } from './answers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
@@ -32,6 +33,7 @@ export async function compatibilityTests(test, parent) {
   };
   const run = (args, more, cwd = root, input = '') => {
     const r = spawnSync(process.execPath, [DUET, ...args], { cwd, input, env: { ...env, ...more }, encoding: 'utf8', timeout: 20_000 });
+    assertRunnerCommands(r.stdout);
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const git = (args, cwd) => {

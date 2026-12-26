@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertRunnerCommands } from './answers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
@@ -32,6 +33,7 @@ export async function agyTests(test, parent) {
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT|CODEX)_DUET_/.test(key))), AGENT_DUET_HOME: home, AGENT_DUET_ENGINE: 'codex', AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGENT_DUET_AGY_HOME: agyHome, FAKE_AGY_SCRIPT: script, FAKE_AGY_STATE: callsFile, FAKE_CODEX_SCRIPT: script, FAKE_CODEX_STATE: callsFile, AGENT_DUET_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'), CODEX_HOME: path.join(dir, 'codex-home'), AGENT_DUET_MODEL: '', AGENT_DUET_EFFORT: '', AGENT_DUET_SANDBOX: 'inherit', AGENT_DUET_TIMEOUT_MIN: '', AGENT_DUET_TIMEOUT_MS: '', AGENT_DUET_KILL_GRACE_MS: '150', AGENT_DUET_POLICY: path.join(HERE, 'fixture-policy.mjs'), FIXTURE_DECISIONS: '{"1":"continue","2":"done"}', CLAUDE_CODE_SESSION_ID: '' };
     const run = (args, input = '', more = {}) => {
       const r = spawnSync(process.execPath, [DUET, ...args], { cwd, env: { ...env, ...more }, input, encoding: 'utf8' });
+      assertRunnerCommands(r.stdout);
       return { code: r.status, out: r.stdout, err: r.stderr };
     };
     const git = (...args) => {
@@ -937,12 +939,14 @@ export async function agyTests(test, parent) {
     const missing = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: bin });
     assert.equal(missing.code, 2);
     assert.match(missing.err, /no-agy.*--engine codex.*doctor/);
+    assert.ok(missing.err.includes(`Run "${DUET}" doctor.`));
     assert.deepEqual(x.ids(), []);
     // An executable with a missing interpreter passes preflight but fails at spawn.
     fs.writeFileSync(bin, '#!/no-such-agy-interpreter\n', { mode: 0o755 });
     const failed = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: bin });
     assert.equal(failed.code, 1);
     assert.match(x.state().pending.error, /cannot run.*no-agy.*ENOENT.*doctor/);
+    assert.ok(failed.err.includes(`Run "${DUET}" doctor.`), failed.err);
     assert.equal(x.run(['retry', '--session', x.state().id]).code, 0);
     for (const [hang, descendant] of [[true, 'stdout'], [true, 'quiet'], [false, 'stdout'], [false, 'quiet']]) {
       const y = setup([{ reply: review(), hang, descendant, ignoreTerm: true, commands: [{ command: 'node --test', completed: false }] }]);

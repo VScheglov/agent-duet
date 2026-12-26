@@ -10,6 +10,7 @@
 | `SKILL.md`, `references/protocol.md`, `references/build.md` | Instructions for Claude |
 | `README.md`, `README.ru.md`, `README.zh-CN.md`, `docs/` | Documentation in English, Russian and Simplified Chinese |
 | `scripts/duet.mjs` | Runner: engine calls, issue ledger, snapshots, output |
+| `scripts/answers.mjs` | Reads Claude's replies and reviews as text or JSON and prints text templates |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Codex setup, edits during review, ignored output and checks for secrets |
 | `scripts/policy.mjs` | **Your** `decideNextStep` stop policy |
 | `prompts/`, `schemas/` | Delegate prompts and response JSON schemas |

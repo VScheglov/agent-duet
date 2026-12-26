@@ -4,6 +4,8 @@
 
 ## Troubleshooting
 
+- **Claude Code asks before every runner command.** Choose “don't ask again” for the command that starts with the path to `scripts/duet.mjs`. Avoid granting `node *`, which would allow other scripts too. See [What runs in your sessions](security.md#what-runs-in-your-sessions) for the rule covering all runner commands and its limits.
+- **`permission denied` or `env: node: No such file or directory`.** The runner may have lost its execute bit, or `node` may be available only as a shell function. Ask Claude to retry with `node` before the quoted path. To restore direct calls, make the script executable and ensure the Node.js executable is on `PATH`.
 - **Claude says it can't commit.** A code review is open for that folder. Let it finish, close it with `/duet close <id>` (the report is kept), or run Git yourself. If a round is running, stop it in the pane before closing. A failed or stopped review does not block commits.
 - **Codex is not signed in.** Run `codex login` in a terminal, then `retry`. If no session was created, repeat the original command. If the provider uses an API key for sign-in, check that key.
 - **The reviewer could not run the tests.** Check the sandbox on the `Model:` line. A review uses your Codex settings. If they set no mode and you have never told Codex whether you trust this project, the reviewer can only read files. Trust lets Codex run MCP commands and read `AGENTS.md` from every branch checked out there. For checks that write files, start a new review with `--sandbox workspace-write` on code you control. If `default_permissions` sets read-only access, change it to `":workspace"` in `config.toml` instead. Update Codex to 0.169.0 or later before requesting writes in a project it does not know.

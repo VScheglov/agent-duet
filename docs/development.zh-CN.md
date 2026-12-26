@@ -10,6 +10,7 @@
 | `SKILL.md`、`references/protocol.md`、`references/build.md` | 给 Claude 的指令 |
 | `README.md`、`README.ru.md`、`README.zh-CN.md`、`docs/` | 英语、俄语和简体中文文档 |
 | `scripts/duet.mjs` | 运行器：调用引擎、问题记录、快照和输出 |
+| `scripts/answers.mjs` | 读取 Claude 的纯文本或 JSON 格式的回复和审查意见，输出纯文本模板 |
 | `scripts/codex.mjs`、`scripts/changes.mjs`、`scripts/ignored.mjs`、`scripts/secrets.mjs` | Codex 设置、审查期间的改动、忽略的文件和密钥检查 |
 | `scripts/policy.mjs` | **你的**停止策略 `decideNextStep` |
 | `prompts/`、`schemas/` | 引擎的提示词和回复的 JSON schema |
