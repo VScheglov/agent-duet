@@ -58,7 +58,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 |---|---|
 | `AGENT_DUET_ENGINE` | 启动时的默认引擎：`codex` 或 `agy`（默认 `codex`） |
 | `AGENT_DUET_LANGUAGE` | 新会话的引擎输出语言（`en`、`ru` 或 `zh`）。值为空或仅含空白字符时使用面板语言。`start --language` 的优先级最高 |
-| `AGENT_DUET_MODEL`、`AGENT_DUET_EFFORT` | 默认模型和推理级别 |
+| `AGENT_DUET_MODEL`、`AGENT_DUET_EFFORT` | 默认引擎的模型和推理级别。另一个引擎使用自身设置。参见[选择模型](engines.zh-CN.md#选择模型) |
 | `AGENT_DUET_TIMEOUT_MIN` | 引擎每轮时限，单位为分钟（默认 0，即不限制） |
 | `AGENT_DUET_TIMEOUT_MS` | 以毫秒覆盖每轮时限（主要用于测试） |
 | `AGENT_DUET_KILL_GRACE_MS` | 从 SIGTERM 到 SIGKILL，或从退出到关闭管道的宽限时间（默认 5000 毫秒） |

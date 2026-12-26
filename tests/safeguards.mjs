@@ -120,6 +120,13 @@ export async function safeguardTests(test) {
       assert.equal((await setup({ model_provider: 'local' }, { requiresOpenaiAuth: false })).signIn, 'other');
       assert.equal((await setup({ model_providers: { openai: { base_url: 'local' } } })).signIn, 'other');
       assert.equal((await setup({}, { requiresOpenaiAuth: false })).signIn, 'other');
+      const from = (type, more) => ({ name: { type, dotCodexFolder: 'private', ...more } });
+      const chosen = { model: 'a', model_reasoning_effort: 'high' };
+      const defaults = async (model, effort) => (await setup(chosen, { origins: { model, model_reasoning_effort: effort } })).defaults;
+      assert.equal(await defaults(from('user'), from('user', { profile: null })), undefined);
+      assert.deepEqual(await defaults(from('project'), from('user', { profile: 'work' })),
+        { model: { value: 'a', source: '.codex/config.toml' }, effort: { value: 'high', source: 'config.toml' } });
+      assert.deepEqual(await defaults(from('system'), null), { model: { value: 'a', source: 'Codex' } });
       process.env.CODEX_API_KEY = 'test';
       assert.equal((await setup({})).signIn, 'other');
       assert.equal(await setup({}, { error: 'private' }), null);

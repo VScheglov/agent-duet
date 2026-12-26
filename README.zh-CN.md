@@ -52,6 +52,8 @@ Claude 会修复问题，或在有异议时给出依据。审查方会复核修�
 /agent-duet code
 ```
 
+审查使用你在 Codex 或 agy 中设置的默认模型。想换模型，[告诉 Claude](docs/engines.zh-CN.md#选择模型) 即可。
+
 代码审查期间，插件会阻止 Claude 在该目录中执行 commit、push 和 stash。你自己仍然可以执行这些操作。
 
 ## 三种用法

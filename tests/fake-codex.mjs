@@ -15,9 +15,10 @@
 //                      rawCommand overrides the usual /bin/zsh -lc wrapper for shell-format tests,
 //                      and "tier": "priority": the service tier logged for the turn, as Codex 0.160 logs it
 //                      in $CODEX_HOME/sessions/…/rollout-…-<thread>.jsonl before the thread is named;
+//                      "context": {"model": "m", "effort": "high"}: the turn's own settings, logged the same way;
 //                      a "hang" entry with "started": true names its thread (and logs a "tier") first,
 //                      like a Codex cut off midway through its work
-//   FAKE_CODEX_SETUP  JSON app-server answers (version, config, account, requiresOpenaiAuth), hang or exit.
+//   FAKE_CODEX_SETUP  JSON app-server answers (version, config, origins, account, requiresOpenaiAuth), hang or exit.
 //   FAKE_CODEX_STATE   JSON file where calls (args, prompt, cwd) are appended; descendants' pids go to <file>.pids
 import { createInterface } from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
@@ -49,7 +50,7 @@ if (args[0] === 'app-server') {
     else if (!initialized) process.exit(1);
     else if (method === 'config/read' && params.includeLayers === false && params.cwd === process.cwd()) {
       if (setup.error) console.log(JSON.stringify({ id, error: setup.error }));
-      else respond(id, { config: setup.config ?? {} });
+      else respond(id, { config: setup.config ?? {}, origins: setup.origins });
       console.log(JSON.stringify({ method: 'notification' }));
     } else if (method === 'account/read' && params.refreshToken === false) {
       respond(id, { account: 'account' in setup ? setup.account : { type: 'chatgpt' }, requiresOpenaiAuth: setup.requiresOpenaiAuth ?? true });
@@ -137,7 +138,7 @@ function emitCommands() {
 if (!step.hang || step.started) {
   if (!step.noRollout) {
     if (!resume) logRecord(threadId, 'session_meta', { id: threadId });
-    if (step.sandbox) logRecord(threadId, 'turn_context', { sandbox_policy: { type: step.sandbox } });
+    if (step.sandbox || step.context) logRecord(threadId, 'turn_context', { ...step.context, ...(step.sandbox ? { sandbox_policy: { type: step.sandbox } } : {}) });
     if (step.tier) logRecord(threadId, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: { service_tier: step.tier } });
     if (!step.threadOnly) logRecord(threadId, 'event_msg', { type: 'user_message', message: prompt });
   }

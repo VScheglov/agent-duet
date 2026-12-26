@@ -52,6 +52,8 @@ Review your uncommitted changes.
 /agent-duet code
 ```
 
+It runs on your default Codex or agy model. To use another, [tell Claude](docs/engines.md#choosing-a-model).
+
 While a code review is open, the plugin stops Claude from committing, pushing or stashing in that folder. You still can.
 
 ## Three ways to use it

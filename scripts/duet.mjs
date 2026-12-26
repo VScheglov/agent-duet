@@ -38,8 +38,8 @@ const POLICY = duetEnv('POLICY') || path.join(ROOT, 'scripts', 'policy.mjs');
 
 const EMBED_LIMIT = 150_000; // max chars of subject content or diff inlined into one prompt
 const KILL_GRACE_MS = Number(duetEnv('KILL_GRACE_MS')) || 5000; // SIGTERM → SIGKILL, exit → pipes closed
-const TIER_POLL_MS = 3000; // a running turn's log is read for its service tier this often,
-const TIER_LOOKS = 20; // this many times at most, and once more when the turn is over
+const SETTINGS_POLL_MS = 3000; // a running turn's log is read for its model and settings this often,
+const SETTINGS_LOOKS = 20; // this many times at most, and once more when the turn is over
 const KINDS = ['plan', 'code', 'file', 'build', 'audit'];
 const LANGUAGES = { en: 'English', ru: 'Russian', zh: 'Simplified Chinese' };
 const SANDBOXES = ['inherit', 'read-only', 'workspace-write', 'danger-full-access'];
@@ -293,7 +293,24 @@ function codexCatalog() {
   return { models, defaults, permissions };
 }
 
-const engineOverrides = () => ({ model: duetEnv('MODEL'), effort: duetEnv('EFFORT') });
+// Codex may take a default from elsewhere: a project's .codex/config.toml, a profile or its own choice.
+const withDefaults = (catalog, values) => ({ ...catalog, configured: catalog.defaults, defaults: { ...catalog.defaults,
+  ...Object.fromEntries(Object.entries(values ?? {}).map(([key, { value }]) => [key, value])) } });
+
+// Keep the defaults Codex really used in this session until config.toml names something else.
+function sessionCatalog(codex) {
+  const catalog = codexCatalog();
+  const current = Object.entries(codex.usedDefaults ?? {}).filter(([key, used]) => used.configured === catalog.defaults[key]);
+  return withDefaults(catalog, Object.fromEntries(current));
+}
+
+function keepDefault(st, key, value) {
+  (st.codex.usedDefaults ??= {})[key] = { configured: codexCatalog().defaults[key], value };
+}
+
+const defaultEngine = () => duetEnv('ENGINE') || 'codex';
+// A model name fits one engine, so these variables apply to the default engine. The other one keeps its own settings.
+const engineOverrides = engine => engine === defaultEngine() ? { model: duetEnv('MODEL'), effort: duetEnv('EFFORT') } : {};
 const envSource = key => process.env[`AGENT_DUET_${key}`] != null ? `AGENT_DUET_${key}` : `CODEX_DUET_${key}`;
 const listedModels = models => models.filter(m => m.isListed && MODEL_RE.test(m.slug)).map(m => m.slug);
 
@@ -303,7 +320,7 @@ function localChoice(engine, requested, catalog) {
   const agy = engine === 'agy';
   const model = (agy ? requested.model?.trim() : requested.model) || null;
   const effort = requested.effort?.toLowerCase() || null;
-  const { models, defaults } = agy ? { defaults: agyDefaults() } : catalog ?? codexCatalog();
+  const { models, defaults, configured = defaults } = agy ? { defaults: agyDefaults() } : catalog ?? codexCatalog();
   const selected = { model: model ?? defaults.model, effort: effort ?? defaults.effort ?? null };
   const choice = { model, effort };
   const result = { choice, selected, listed: null };
@@ -328,7 +345,7 @@ function localChoice(engine, requested, catalog) {
       return problem('effort', `unknown effort: ${effort}; known: ${known.join(', ')}`, { efforts: target?.efforts.length ? target.efforts : known });
     }
     if (target?.efforts.length && level && !target.efforts.includes(level)) {
-      const from = effort ? '' : ` (the default in ${path.join(CODEX_HOME, 'config.toml')})`;
+      const from = effort ? '' : ` (the default in ${level === configured.effort ? path.join(CODEX_HOME, 'config.toml') : 'your Codex settings'})`;
       return problem('effort', `${target.slug} does not take effort "${level}"${from}; it takes: ${target.efforts.join(', ')}. Pass --effort <level>`,
         { efforts: target.efforts });
     }
@@ -340,11 +357,11 @@ function localChoice(engine, requested, catalog) {
 }
 
 // --model/--effort from the command line over `base` (the environment at start, the session's own later).
-function codexChoice(o, base, engine = 'codex', switching = false) {
+function codexChoice(o, base, engine = 'codex', switching = false, catalog) {
   const { choice, problem } = localChoice(engine, {
     model: o.model ?? base.model,
     effort: o.effort ?? (engine === 'agy' && switching && o.model != null ? null : base.effort),
-  });
+  }, catalog);
   if (problem) throw new UsageError(problem.message);
   if (engine === 'agy') {
     try { return checkAgyChoice(choice.model, choice.effort, { switchEffort: switching && o.model == null && o.effort != null }); }
@@ -359,11 +376,14 @@ function switchCodex(st, o) {
   guardEngine(st, o);
   if (o['timeout-min'] != null) st.codex.timeoutMin = toCount(o['timeout-min'], 'timeout-min');
   if (o.model == null && o.effort == null) return;
-  Object.assign(st.codex, codexChoice(o, st.codex, engineOf(st), true));
+  // With no effort in config.toml, the logged one may be Codex's default for the old model.
+  if (o.model != null && st.codex.usedDefaults?.effort?.configured == null) delete st.codex.usedDefaults?.effort;
+  Object.assign(st.codex, codexChoice(o, st.codex, engineOf(st), true, engineOf(st) === 'codex' ? sessionCatalog(st.codex) : undefined));
 }
 
-// What a Codex turn runs on: the session's choice, else config.toml's default at this moment. A turn
-// records it when it starts, so the pane and the round history show the truth after config.toml changes.
+// What a Codex turn runs on: the session's choice, else the default at this moment. A turn records it
+// when it starts, so the pane and the round history show the truth after config.toml changes.
+// fromConfig names only the values that config.toml itself supplies.
 function turnModel(st) {
   const codex = st.codex ?? {};
   if (engineOf(st) === 'agy') {
@@ -371,17 +391,21 @@ function turnModel(st) {
     const defaults = agyDefaults();
     return { model: codex.model ?? defaults.model, effort: codex.effort ?? null, fromConfig: codex.model ? [] : ['model'] };
   }
-  const { models, defaults } = codexCatalog();
+  const { models, defaults, configured } = sessionCatalog(codex);
   const model = codex.model ?? defaults.model ?? null;
   const m = {
     model,
     effort: codex.effort ?? defaults.effort ?? null,
-    fromConfig: [...(codex.model ? [] : ['model']), ...(codex.effort ? [] : ['effort'])],
+    fromConfig: ['model', 'effort'].filter(key => !codex[key] && defaults[key] === configured[key]),
   };
-  // A tier (Fast is "priority") comes from config.toml alone and counts only when the model's catalog entry
-  // offers it. While the turn runs, Codex's own log may confirm or correct it (watchTier in runCodex).
-  if (defaults.tier && models?.find((x) => x.slug === model)?.tiers.includes(defaults.tier)) {
-    m.tier = defaults.tier;
+  return configTier(m, models, defaults.tier);
+}
+
+// A tier (Fast is "priority") comes from config.toml alone and counts only when the model's catalog entry
+// offers it. While the turn runs, Codex's own log may confirm or correct it (lookForSettings in runCodex).
+function configTier(m, models, tier) {
+  if (tier && models?.find((x) => x.slug === m.model)?.tiers.includes(tier)) {
+    m.tier = tier;
     m.fromConfig.push('tier');
   }
   return m;
@@ -1571,7 +1595,11 @@ async function prepareCodex(st, conversation) {
   if (conversation.threadId && !repair && !(build && inherit && st.codex.requestWrite == null)) return;
   const setup = await codexSetup(CODEX_BIN, engineCwd(st));
   st.codex.setup = setup;
-  if (!conversation.threadId) delete st.codex.appliedMode;
+  if (!conversation.threadId) {
+    delete st.codex.appliedMode;
+    delete st.codex.usedDefaults;
+    for (const [key, { value }] of Object.entries(setup?.defaults ?? {})) keepDefault(st, key, value);
+  }
   if (setup?.source === 'profile' && st.untrusted) throw new UsageError(permissionConflict('default_permissions', true));
   if (build) {
     if (starting && setup?.source === 'none' && initial.source !== 'none') st.codex.worktreeTrustChanged = true;
@@ -1626,9 +1654,10 @@ function rolloutOf(st, threadId) {
   return null;
 }
 
-// The service tier Codex itself applied to a turn that began at `sinceMs` ("priority" is Fast, "default" the
-// standard one): the last thread_settings_applied record written since. Codex 0.160 writes one whenever a turn
-// resumes a thread; a thread's first turn may have none, and then config.toml's word stands.
+// What Codex itself applied to a turn that began at `sinceMs`, from its log. Every turn's turn_context names
+// the model, effort and sandbox. The service tier ("priority" is Fast, "default" the standard one) is in the
+// last thread_settings_applied record. Codex 0.160 writes one whenever a turn resumes a thread; a thread's
+// first turn may have none, and then config.toml's word stands.
 function appliedSettings(st, threadId, sinceMs) {
   const file = rolloutOf(st, threadId);
   let text = '';
@@ -1643,21 +1672,38 @@ function appliedSettings(st, threadId, sinceMs) {
       const value = record.payload?.thread_settings?.service_tier;
       if (!(Date.parse(record.timestamp) >= sinceMs)) continue;
       if (typeof value === 'string' && record.payload?.type === 'thread_settings_applied') settings.tier = value;
-      const mode = record.payload?.sandbox_policy?.type;
-      if (record.type === 'turn_context' && SANDBOXES.slice(1).includes(mode)) settings.mode = mode;
+      if (record.type !== 'turn_context') continue;
+      const mode = record.payload.sandbox_policy?.type;
+      if (SANDBOXES.slice(1).includes(mode)) settings.mode = mode;
+      for (const key of ['model', 'effort']) {
+        if (/^[^\x00-\x1f\x7f]+$/u.test(record.payload[key] ?? '')) settings[key] = record.payload[key];
+      }
     } catch {} // a line still being written
   }
   return settings;
 }
 
-// What Codex's log says beats what config.toml asked for: the running turn records it, so the pane shows ⚡
-// for Fast while it runs, and the round keeps it.
-function noteSettings(st, { mode, tier }) {
+// What Codex's log says beats what config.toml asked for: the running turn records it, so the pane shows the
+// real model, and ⚡ for Fast, while it runs, and the round keeps it.
+function noteSettings(st, { mode, tier, ...used }) {
   const m = st.pending?.codexModel;
   if (!m) return;
+  const changed = Object.keys(used).filter((key) => used[key] !== m[key]);
   const newTier = tier && (tier !== m.tier || m.fromConfig.includes('tier'));
   const newMode = mode && (mode !== st.codex.appliedMode || mode !== st.pending.mode);
-  if (!newTier && !newMode) return;
+  if (!newTier && !newMode && !changed.length) return;
+  for (const key of changed) {
+    m[key] = used[key];
+    m.fromConfig = m.fromConfig.filter((name) => name !== key);
+    if (!st.codex[key]) keepDefault(st, key, used[key]);
+  }
+  // A tier the log has not confirmed belongs to the model config.toml named.
+  if (changed.includes('model') && (!m.tier || m.fromConfig.includes('tier'))) {
+    delete m.tier;
+    m.fromConfig = m.fromConfig.filter((key) => key !== 'tier');
+    const { models, defaults } = codexCatalog();
+    configTier(m, models, defaults.tier);
+  }
   if (tier) {
     m.tier = tier;
     m.fromConfig = m.fromConfig.filter((key) => key !== 'tier');
@@ -1714,19 +1760,19 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
 
   return new Promise((resolve, reject) => {
     const result = { threadId, out, errPath, usage: null, turnFailed: null, lastError: null, timedOut: false, cancelled: false, ...(agy ? { engine: 'agy' } : {}) };
-    // The tier the turn got shows only in Codex's log, once the turn has begun: looked for as soon as Codex
+    // What the turn got shows only in Codex's log, once the turn has begun: looked for as soon as Codex
     // names the thread, then every few seconds for a minute, and once more when the turn is over.
     const sinceMs = Date.now();
-    let tierTimer = null;
-    let tierLooks = 0;
-    const lookForTier = () => {
-      clearTimeout(tierTimer);
+    let settingsTimer = null;
+    let settingsLooks = 0;
+    const lookForSettings = () => {
+      clearTimeout(settingsTimer);
       if (agy) return;
       if (!result.threadId) return;
       const settings = appliedSettings(st, result.threadId, sinceMs);
       noteSettings(st, settings);
-      if ((!settings.tier || !settings.mode) && ++tierLooks < TIER_LOOKS) {
-        tierTimer = setTimeout(lookForTier, TIER_POLL_MS);
+      if ((!settings.tier || !settings.mode) && ++settingsLooks < SETTINGS_LOOKS) {
+        settingsTimer = setTimeout(lookForSettings, SETTINGS_POLL_MS);
       }
     };
     // Timeout and cancel target the delegate's group. Commands can have groups of their own.
@@ -1819,8 +1865,8 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
       await reap();
       consumeStop(st); // Discard late requests without losing a completed answer.
       delete st.pending.delegate;
-      tierLooks = TIER_LOOKS; // the last look: a short turn ends before the next one is due
-      lookForTier();
+      settingsLooks = SETTINGS_LOOKS; // the last look: a short turn ends before the next one is due
+      lookForSettings();
       child.stdout?.destroy();
       child.stderr?.destroy();
       process.off('SIGINT', cancel);
@@ -1902,7 +1948,7 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
               saveState(st);
             }
           }
-          lookForTier();
+          lookForSettings();
         } else if (event.type === 'turn.completed') {
           result.completed = true;
           result.usage = event.usage ?? null;
@@ -4660,12 +4706,12 @@ async function cmdDoctor(o) {
   add('ps', { readable }, readable ? 'ok' : 'fail', readable ? null : 'ps');
 
   const configured = duetEnv('ENGINE');
-  const engine = configured || 'codex';
+  const engine = defaultEngine();
   const source = configured ? envSource('ENGINE') : 'default';
-  const settings = (id, catalog) => {
-    const { selected, choice, listed, problem } = localChoice(id, id === engine ? engineOverrides() : {}, catalog);
+  const settings = (id, catalog, defaults) => {
+    const { selected, choice, listed, problem } = localChoice(id, engineOverrides(id), catalog);
     const file = id === 'codex' ? 'config.toml' : 'settings.json';
-    const origin = key => choice[key] ? envSource(key.toUpperCase()) : selected[key] ? file : 'default';
+    const origin = key => choice[key] ? envSource(key.toUpperCase()) : selected[key] ? defaults?.[key]?.source ?? file : 'default';
     const values = { ...selected, modelSource: origin('model'), effortSource: origin('effort') };
     if (id === 'agy' && id === engine && (!problem || problem.key === 'effort')) {
       try { checkAgyChoice(choice.model, choice.effort, { offline: true }); }
@@ -4683,8 +4729,8 @@ async function cmdDoctor(o) {
   const setup = codex && await codexSetup(codex, process.cwd());
   const signedIn = setup && setup.signIn !== 'other' ? setup.signIn === 'ok' : null;
   const version = setup?.version ?? versionOf(codex);
-  const catalog = codexCatalog();
-  const { values, listed, problem } = settings('codex', catalog);
+  const catalog = withDefaults(codexCatalog(), setup?.defaults);
+  const { values, listed, problem } = settings('codex', catalog, setup?.defaults);
   const cached = !!catalog.models?.length;
   const key = listed === false ? 'uncachedModel' : !version ? 'version' : !cached ? 'cache' : null;
   addEngine('codex', codex, { bin: codex ?? CODEX_BIN, version, signedIn, ...values, listed, permissions: catalog.permissions, cached },
@@ -4798,7 +4844,7 @@ function doctorLine({ id, status, values: v, next }) {
 async function cmdStart(o) {
   guardStateHome(process.cwd());
   const { language } = startLanguage(o.language);
-  const engine = checkEngine(o.engine ?? (duetEnv('ENGINE') || 'codex'));
+  const engine = checkEngine(o.engine ?? defaultEngine());
   checkStartOptions(o, engine);
   const bin = engine === 'agy' ? AGY_BIN : CODEX_BIN;
   if (!executable(bin)) {
@@ -4831,8 +4877,20 @@ async function cmdStart(o) {
   // Every option is checked before the session's directory exists: a refusal leaves nothing behind.
   const maxRounds = o.kind === 'audit' ? 1 : o['max-rounds'] ? toInt(o['max-rounds'], 'max-rounds') : 10;
   const timeoutMin = startTimeout(o['timeout-min']);
-  const choice = codexChoice(o, engineOverrides(), engine);
   const here = fs.realpathSync(process.cwd());
+  let choice;
+  try { choice = codexChoice(o, engineOverrides(engine), engine); }
+  catch (err) {
+    // config.toml's default may not apply here: the project can set its own in .codex/config.toml.
+    const own = engine === 'codex' && !o.untrusted && (await codexSetup(CODEX_BIN, here))?.defaults;
+    if (!own) throw err;
+    choice = codexChoice(o, engineOverrides(engine), engine, false, withDefaults(codexCatalog(), own));
+  }
+  const ignored = engine === defaultEngine() ? [] : ['MODEL', 'EFFORT'].filter(key => duetEnv(key) && o[key.toLowerCase()] == null);
+  if (ignored.length) {
+    console.error(`Note: ${ignored.map(envSource).join(' and ')} set${ignored.length > 1 ? '' : 's'} the default for ${defaultEngine()}, not for ${engine}. `
+      + `This session uses ${engine}'s own settings. To choose, pass --model or --effort.`);
+  }
   if (containsPath(realPath(STATE_HOME), here)) {
     for (const prior of allSessions({ readOnly: true })) {
       if (prior.kind !== 'build' || !prior.subject.worktree || !containsPath(realPath(prior.subject.worktree), here)) continue;

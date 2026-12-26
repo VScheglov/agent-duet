@@ -58,7 +58,7 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 |---|---|
 | `AGENT_DUET_ENGINE` | Движок при старте: `codex` или `agy` (по умолчанию `codex`) |
 | `AGENT_DUET_LANGUAGE` | Язык движка в новых сессиях (`en`, `ru` или `zh`). Если значение пустое или состоит из пробельных символов, используется язык панели. Опция `start --language` имеет приоритет над переменной |
-| `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Модель и уровень по умолчанию |
+| `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Модель и уровень для движка по умолчанию. Второй движок берёт свои настройки. См. [Как выбрать модель](engines.ru.md#как-выбрать-модель) |
 | `AGENT_DUET_TIMEOUT_MIN` | Лимит на ход движка в минутах (по умолчанию 0, без лимита) |
 | `AGENT_DUET_TIMEOUT_MS` | Переопределяет лимит в миллисекундах (в основном для тестов) |
 | `AGENT_DUET_KILL_GRACE_MS` | Задержка между SIGTERM и SIGKILL или между выходом и закрытием потоков (по умолчанию 5000 мс) |

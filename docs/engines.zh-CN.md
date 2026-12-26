@@ -6,7 +6,7 @@
 
 | 能力 | Codex | agy |
 |---|---|---|
-| 模型与推理级别 | 默认值来自 `~/.codex/config.toml`；按 `~/.codex/models_cache.json` 校验 | 系列和级别来自 `agy models`，通常为 `--model gemini-4-carbon --effort high`；级别名为 `low`、`medium`、`high`、`xhigh`、`max`；默认值来自 agy 的 `settings.json` |
+| 模型与推理级别 | 默认值来自你的 Codex 设置；按 `~/.codex/models_cache.json` 校验 | 系列和级别来自 `agy models`，通常为 `--model gemini-4-carbon --effort high`；级别名为 `low`、`medium`、`high`、`xhigh`、`max`；默认值来自 agy 的 `settings.json` |
 | `inherit` | 审查沿用你的 Codex 权限。未设置模式或权限配置时，构建会请求写入权限 | 不添加权限参数，使用你的 agy 权限 |
 | `workspace-write` | Codex 工作区沙箱 | `--sandbox` 加 proceed-in-sandbox 设置 |
 | `danger-full-access` | Codex 完整访问权限 | `--dangerously-skip-permissions` |
@@ -20,6 +20,25 @@ Codex 接受目录中的显示名称，例如 `--model "GPT-6.1 Terra"`。若 `c
 开始新对话前，运行器会向 Codex 查询目录设置和登录状态，无需调用模型。如果无法查询，仍由 Codex 自行决定。未设置模式或权限配置时，构建在启动和恢复时都会请求 `workspace-write`。显式选择只读会阻止构建。审查会沿用你的 Codex 设置。如果其中没有指定模式，你也没有告诉过 Codex 是否信任该项目，审查方就只能读取文件。信任项目后，Codex 会运行每个检出分支的 MCP 命令并读取其 `AGENTS.md`。`doctor` 显示预计模式，`status`、摘要和报告显示对话日志中记录的模式。
 
 审查他人的代码时，请使用 Codex 和 `--untrusted`。Codex 会在项目外启动，只允许 shell 读取文件。构建和 agy 不支持此选项。参见[安全](security.zh-CN.md)。
+
+### 选择模型
+
+默认情况下，每个引擎使用自身设置中的模型和推理级别。更改方法如下：
+
+| 范围 | 做法 |
+|---|---|
+| 单次审查、构建或审计 | 告诉 Claude，例如“让 Codex 审查，用 GPT-6.1-Sol，high 级别”。轮次之间也可以更换 |
+| 所有会话 | 设置 `AGENT_DUET_MODEL` 和 `AGENT_DUET_EFFORT`。它们作用于默认引擎，即 `AGENT_DUET_ENGINE`，未设置时为 Codex。另一个引擎仍使用自身设置 |
+| 单个项目 | 在项目的 `.codex/config.toml` 中设置 `model` 和 `model_reasoning_effort`。Codex 只在你信任的项目中读取该文件 |
+| 审查和构建使用不同模型 | 没有单独的设置。可以每次告诉 Claude，也可以把规则写进你的 `CLAUDE.md`，例如“agent-duet：构建用 GPT-6.1-Sol，审查用 GPT-6.3-Astra” |
+
+如果只指定 Codex 模型，推理级别仍取自你的设置。若设置为 `max`，这一轮就以 `max` 运行。想缩短一轮的时间，请指定较低的级别。
+
+即使你修改了 `config.toml`，正在进行的 Codex 审查或构建仍会沿用原来的模型和推理级别。如需更换，请告诉 Claude。
+
+只要 Codex 本身已配置好本地模型或其他提供商（`config.toml` 中的 `model_provider`），就可以使用。插件目前只用模拟服务器测试过这种方式。
+
+Claude 使用你在 Claude Code 窗口中选择的模型。
 
 ### 选择 agy 模型
 
@@ -38,13 +57,13 @@ Codex 接受目录中的显示名称，例如 `--model "GPT-6.1 Terra"`。若 `c
 
 ### 选择 Codex 模型
 
-`--model` 和 `--effort` 默认取自 `~/.codex/config.toml`；也可以用自然语言指定，例如“交给 Codex，用 astra 模型，max 推理级别”。运行器会根据你的模型缓存（`~/.codex/models_cache.json`）检查选择，以下情况会在启动前报错并列出可用选项：
+运行器会根据你的模型缓存（`~/.codex/models_cache.json`）检查选择，以下情况会在启动前报错并列出可用选项：
 
 - 模型不存在（可以填写 ID，例如 `gpt-6-astra`，或名称，例如 `GPT-6-Astra`）；
 - 推理级别不存在；
-- 模型不支持该级别，包括 `config.toml` 中的默认级别。
+- 模型不支持该级别，包括你设置中的默认级别。
 
-没有缓存时跳过检查。轮次摘要中的 `Model:` 行显示会话实际使用的配置。
+没有缓存时跳过检查。轮次摘要中的 `Model:` 行和面板显示 Codex 为本轮记录的模型和推理级别。摘要中的“(config)”和面板中的“（来自配置）”表示该值是 `~/.codex/config.toml` 中的默认值。没有此标记时，该值是为会话选择的，或由 Codex 从别处读取，例如项目中的文件。`doctor` 会显示具体文件。
 
 ### Fast（仅 Codex）
 

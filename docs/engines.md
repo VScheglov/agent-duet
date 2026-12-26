@@ -6,7 +6,7 @@
 
 | Capability | Codex | agy |
 |---|---|---|
-| Models and effort | Default in `~/.codex/config.toml`; checked against `~/.codex/models_cache.json` | Families and levels from `agy models`, usually `--model gemini-4-carbon --effort high`; level names `low`, `medium`, `high`, `xhigh`, `max`; default in agy's `settings.json` |
+| Models and effort | Default from your Codex settings; checked against `~/.codex/models_cache.json` | Families and levels from `agy models`, usually `--model gemini-4-carbon --effort high`; level names `low`, `medium`, `high`, `xhigh`, `max`; default in agy's `settings.json` |
 | `inherit` | Your Codex permissions for reviews. Builds request writes unless a mode or profile decides | Adds no permission flags; uses your agy permissions |
 | `workspace-write` | Codex workspace sandbox | `--sandbox` with proceed-in-sandbox settings |
 | `danger-full-access` | Codex full access | `--dangerously-skip-permissions` |
@@ -20,6 +20,25 @@ Codex accepts catalog display names such as `--model "GPT-6.1 Terra"`. With top-
 Before a new conversation, the runner asks Codex about this folder and sign-in without calling a model. If the check is unavailable, Codex decides as usual. A build uses `workspace-write` on start and resume when no mode or profile is set. An explicit read-only choice stops a build. A review uses your Codex settings. If they set no mode and you have never told Codex whether you trust this project, the reviewer can only read files. Trust lets Codex run MCP commands and read `AGENTS.md` from every branch checked out there. Check `doctor` for the expected mode and `status`, the summary or the report for the mode recorded in the thread log.
 
 For external code, use `--untrusted` with Codex. It selects a read-only shell and starts outside the project. It cannot be combined with a build or agy. See [Security](security.md).
+
+### Choosing a model
+
+By default each engine uses the model and effort from its own settings. To change them:
+
+| For | Do this |
+|---|---|
+| One review, build or audit | Tell Claude, for example “have Codex review this with GPT-6.1-Sol at high effort”. You can switch between rounds |
+| Every session | Set `AGENT_DUET_MODEL` and `AGENT_DUET_EFFORT`. They apply to the default engine: `AGENT_DUET_ENGINE`, or Codex if it is not set. The other engine keeps its own settings |
+| One project | Set `model` and `model_reasoning_effort` in the project's `.codex/config.toml`. Codex reads this file only in projects you trust |
+| Different models for reviews and builds | There is no separate setting. Tell Claude each time or keep the rule in your `CLAUDE.md`, for example “agent-duet: build with GPT-6.1-Sol, review with GPT-6.3-Astra” |
+
+If you name only a Codex model, the effort still comes from your settings. When that is `max`, the round runs at `max`. Name a lower effort for a shorter round.
+
+A Codex review or build in progress keeps its model and effort even if you edit `config.toml`. Ask Claude to switch it.
+
+A local model or another provider works if Codex itself is set up for it (`model_provider` in `config.toml`). The plugin was tested this way only with a stand-in server.
+
+Claude keeps the model selected in your Claude Code window.
 
 ### Choosing an agy model
 
@@ -38,13 +57,13 @@ A network failure skips catalog validation with a note. For an effort-only choic
 
 ### Choosing a Codex model
 
-`--model` and `--effort` default to `~/.codex/config.toml`; plain language works too, such as “delegate to Codex, Astra model, max effort”. The runner checks the choice against your model cache (`~/.codex/models_cache.json`) and refuses to start, listing the available choices, if:
+The runner checks the choice against your model cache (`~/.codex/models_cache.json`) and refuses to start, listing the available choices, if:
 
 - the model does not exist (use an ID such as `gpt-6-astra` or a name such as `GPT-6-Astra`);
 - the effort level does not exist;
-- the model does not support that level, including the default from `config.toml`.
+- the model does not support that level, including the default from your settings.
 
-Without a cache, the check is skipped. The `Model:` line in the round summary shows what the session uses.
+Without a cache, the check is skipped. The `Model:` line in the round summary and the pane show the model and effort that Codex recorded for the turn. “(config)” in the summary and “(from config)” in the pane mean the value is the default in `~/.codex/config.toml`. A value without that mark was chosen for the session, or Codex took it from elsewhere, such as the project's file. `doctor` names the file.
 
 ### Fast (Codex only)
 

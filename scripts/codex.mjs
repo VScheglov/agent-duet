@@ -43,6 +43,18 @@ function sandbox(config, cwd, timeout) {
     ? { mode: 'workspace-write', source } : { mode: 'read-only', source: 'none' };
 }
 
+// Reading config.toml misses a project's .codex/config.toml, a profile and managed settings.
+// Name only the defaults that Codex takes from one of those.
+function otherDefaults(config, origins) {
+  const values = {};
+  for (const [key, field] of [['model', 'model'], ['effort', 'model_reasoning_effort']]) {
+    const layer = origins?.[field]?.name;
+    if (typeof config[field] !== 'string' || !layer?.type || (layer.type === 'user' && !layer.profile)) continue;
+    values[key] = { value: config[field], source: { user: 'config.toml', project: '.codex/config.toml' }[layer.type] ?? 'Codex' };
+  }
+  return Object.keys(values).length ? { defaults: values } : {};
+}
+
 function signIn(config, auth) {
   if (!auth.requiresOpenaiAuth || process.env.CODEX_API_KEY) return 'other';
   if ((!config.model_provider || config.model_provider === 'openai') &&
@@ -61,7 +73,7 @@ export async function codexSetup(bin, cwd) {
         cwd, detached: true, stdio: ['pipe', 'pipe', 'ignore'],
       });
     } catch { return resolve(null); }
-    let version, config, auth, answer, done, grace;
+    let version, config, origins, auth, answer, done, grace;
     const input = createInterface({ input: child.stdout });
     const send = obj => child.stdin.write(JSON.stringify(obj) + '\n');
     const timer = setTimeout(() => finish(answer ?? null), deadline - Date.now());
@@ -105,13 +117,13 @@ export async function codexSetup(bin, cwd) {
           send({ id: 3, method: 'account/read', params: { refreshToken: false } });
           return;
         }
-        if (id === 2 && result.config && typeof result.config === 'object' && !Array.isArray(result.config)) config = result.config;
+        if (id === 2 && result.config && typeof result.config === 'object' && !Array.isArray(result.config)) ({ config, origins } = result);
         else if (id === 3 && typeof result.requiresOpenaiAuth === 'boolean' &&
           (result.account === null || typeof result.account?.type === 'string')) auth = result;
         else return finish(null);
         if (!config || !auth) return;
-        answer = { version, ...sandbox(config, cwd, deadline - Date.now()), signIn: signIn(config, auth) };
-        config = auth = undefined;
+        answer = { version, ...sandbox(config, cwd, deadline - Date.now()), signIn: signIn(config, auth), ...otherDefaults(config, origins) };
+        config = origins = auth = undefined;
         grace = setTimeout(closed, 100);
         child.stdin.end();
       } catch { finish(null); }

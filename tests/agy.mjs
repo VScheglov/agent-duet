@@ -318,6 +318,28 @@ export async function agyTests(test, parent) {
     }
   });
 
+  await test('AGENT_DUET_MODEL and AGENT_DUET_EFFORT apply to the default engine only', () => {
+    const codexModel = { AGENT_DUET_MODEL: 'gpt-6-luna', AGENT_DUET_EFFORT: 'ultra' };
+    const x = setup([{ reply: review() }]);
+    const r = x.run(start('plan'), '', codexModel);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /AGENT_DUET_MODEL and AGENT_DUET_EFFORT set the default for codex, not for agy/);
+    assert.match(r.out, /^Model: gemini-3\.8-flash-high \(config\)/m);
+    // The same variables still choose the model once agy is the default engine.
+    const y = setup([{ reply: review() }]);
+    const chosen = y.run(start('plan'), '', { AGENT_DUET_ENGINE: 'agy', AGENT_DUET_MODEL: 'gemini-4-carbon-high' });
+    assert.equal(chosen.code, 0, chosen.err);
+    assert.doesNotMatch(chosen.err, /set the default|sets the default/);
+    assert.match(chosen.out, /^Model: gemini-4-carbon-high · high/m);
+    // And the other way round: an agy model does not stop Codex.
+    const z = setup([{ reply: review() }]);
+    const codex = z.run(['start', '--engine', 'codex', '--kind', 'plan', '--subject', 'plan.md'], '',
+      { AGENT_DUET_ENGINE: 'agy', CODEX_DUET_MODEL: 'gemini-4-carbon-high', AGENT_DUET_MODEL: undefined });
+    assert.equal(codex.code, 0, codex.err);
+    assert.match(codex.err, /CODEX_DUET_MODEL sets the default for agy, not for codex/);
+    assert.ok(!z.calls()[0].args.includes('gemini-4-carbon-high'));
+  });
+
   await test('agy: finish preserves a conventional subject and credits the implementing engine', () => {
     const x = setup([{ reply: build, write: { 'implemented.txt': 'agy wrote this\n' } }]);
     const r = x.run(start('build'), "# feat: implement with agy\n## Owner's request\n> Implement a file.\n");

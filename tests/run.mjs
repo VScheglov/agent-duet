@@ -4038,6 +4038,79 @@ await test('fast: a model whose catalog entry lacks the tier is not marked', () 
   assert.equal(state(sessionId(r.out)).rounds[0].codexModel.tier, undefined);
 });
 
+// ---- The model a turn really ran on: config.toml is only one of the places Codex reads
+const modelHome = path.join(tmp, 'codex-home-model');
+fs.mkdirSync(modelHome);
+fs.copyFileSync(path.join(fastHome, 'models_cache.json'), path.join(modelHome, 'models_cache.json'));
+const withModel = { CODEX_HOME: modelHome };
+const modelConfig = (text) => fs.writeFileSync(path.join(modelHome, 'config.toml'), text);
+const edited = () => responses('x', [{ id: 'C1', action: 'fixed', note: 'done' }]);
+
+await test("model: Codex's log corrects config.toml while the turn runs, and later rounds start from it", async () => {
+  modelConfig('model = "gpt-6.1-sol"\nmodel_reasoning_effort = "max"\nservice_tier = "priority"\n');
+  scriptCodex([
+    { delayMs: 1500, context: { model: 'gpt-6-luna', effort: 'low' }, ...turn('revise', [issue('C1', 'open')]) },
+    turn('revise', [issue('C1', 'open', 'high', { reply: 'not yet' })]),
+    turn('revise', [issue('C1', 'open', 'high', { reply: 'not yet' })]),
+    { context: { model: 'gpt-6-luna', effort: 'high' }, ...turn('approve', [issue('C1', 'resolved')]) },
+  ]);
+  const before = new Set(fs.existsSync(home) ? fs.readdirSync(home) : []);
+  const running = duetAsync(['start', '--kind', 'file', '--subject', 'a.js'], { env: withModel });
+  let sid;
+  await waitFor(() => {
+    sid ??= fs.readdirSync(home).find((name) => !before.has(name) && fs.existsSync(path.join(home, name, 'state.json')));
+    return sid && state(sid).pending?.codexModel?.model === 'gpt-6-luna';
+  });
+  const luna = { model: 'gpt-6-luna', effort: 'low', fromConfig: [] };
+  assert.deepEqual(state(sid).pending.codexModel, luna, 'Fast from config.toml went with its model');
+  assert.ok(!fs.existsSync(path.join(home, sid, 'round-1.codex.json')), 'seen while Codex still works');
+  const first = await running;
+  assert.equal(first.code, 0, first.err);
+  assert.match(first.out, /^Model: gpt-6-luna · low · Codex \(sandbox: inherit\)$/m);
+  // A round without a record keeps the last answer until config.toml changes.
+  const reply = (...more) => duet(['reply', '--session', sid, '--responses', '-', ...more], { env: withModel, input: edited() });
+  assert.equal(reply().code, 0);
+  modelConfig('model = "gpt-6.1-sol"\nmodel_reasoning_effort = "high"\n');
+  assert.equal(reply().code, 0);
+  assert.equal(reply('--model', 'gpt-6-luna').code, 0);
+  assert.deepEqual(state(sid).rounds.map((x) => x.codexModel), [luna, luna,
+    { model: 'gpt-6-luna', effort: 'high', fromConfig: ['effort'] },
+    { model: 'gpt-6-luna', effort: 'high', fromConfig: ['effort'] }]);
+});
+
+await test("model: with none configured, the summary names the one Codex chose", () => {
+  modelConfig('');
+  scriptCodex([{ context: { model: 'gpt-6.1-sol' }, ...turn('revise', [issue('C1', 'open')]) },
+    { context: { model: 'gpt-6-luna', effort: 'low' }, ...turn('approve', [issue('C1', 'resolved')]) }]);
+  const r = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: withModel });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^Model: gpt-6\.1-sol · default effort · Codex/m);
+  const next = duet(['reply', '--session', sessionId(r.out), '--responses', '-', '--model', 'gpt-6-luna'], { env: withModel, input: edited() });
+  assert.match(next.out, /^Model: gpt-6-luna · low · Codex/m);
+});
+
+await test("model: a project's own Codex settings reach doctor, start and the first turn", () => {
+  const levelsOf = (slug, ...efforts) => ({ slug, visibility: 'list', supported_reasoning_levels: levels(...efforts) });
+  const dir = fs.mkdtempSync(path.join(tmp, 'project-config-'));
+  fs.writeFileSync(path.join(dir, 'models_cache.json'), JSON.stringify({ models: [levelsOf('big', 'low', 'ultra'), levelsOf('small', 'low')] }));
+  fs.writeFileSync(path.join(dir, 'config.toml'), 'model = "big"\nmodel_reasoning_effort = "ultra"\n');
+  const layer = (type, more) => ({ name: { type, ...more } });
+  const env = { CODEX_HOME: dir, FAKE_CODEX_SETUP: JSON.stringify({ config: { model: 'big', model_reasoning_effort: 'low' },
+    origins: { model: layer('user', { profile: null }), model_reasoning_effort: layer('project', { dotCodexFolder: '/private/x/.codex' }) } }) };
+  const doctor = (more) => JSON.parse(duet(['doctor', '--json'], { env: { ...env, ...more } }).out).checks.find((c) => c.id === 'codex');
+  assert.deepEqual(['model', 'modelSource', 'effort', 'effortSource'].map((key) => doctor().values[key]), ['big', 'config.toml', 'low', '.codex/config.toml']);
+  assert.equal(doctor({ AGENT_DUET_MODEL: 'small' }).status, 'ok');
+  scriptCodex([turn('approve', []), turn('approve', [])]);
+  const start = (...more) => duet(['start', '--kind', 'file', '--subject', 'a.js', ...more], { env });
+  assert.match(start().out, /^Model: big \(config\) · low · Codex/m);
+  assert.match(start('--model', 'small').out, /^Model: small · low · Codex/m, "config.toml's ultra does not apply here");
+  const untrusted = start('--model', 'small', '--untrusted');
+  assert.equal(untrusted.code, 2, 'an untrusted project has no say');
+  assert.match(untrusted.err, /small does not take effort "ultra"/);
+  env.FAKE_CODEX_SETUP = env.FAKE_CODEX_SETUP.replace('"model_reasoning_effort":"low"', '"model_reasoning_effort":"max"');
+  assert.match(start('--model', 'small').err, /small does not take effort "max" \(the default in your Codex settings\)/);
+});
+
 await test("events: every line of Codex's stream is kept as it came, stamped with the time it came", () => {
   scriptCodex([turn('approve', [])]);
   const before = Date.now();

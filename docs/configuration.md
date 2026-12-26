@@ -58,7 +58,7 @@ Use the `AGENT_DUET_*` names below. The old `CODEX_DUET_*` names still work; whe
 |---|---|
 | `AGENT_DUET_ENGINE` | Default engine at start: `codex` or `agy` (default `codex`) |
 | `AGENT_DUET_LANGUAGE` | Delegate language for new sessions (`en`, `ru` or `zh`). An empty or whitespace-only value falls back to the pane language. `start --language` takes precedence |
-| `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Default model and effort |
+| `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Model and effort for the default engine. The other engine uses its own settings. See [Choosing a model](engines.md#choosing-a-model) |
 | `AGENT_DUET_TIMEOUT_MIN` | Limit per delegate turn in minutes (default 0, unlimited) |
 | `AGENT_DUET_TIMEOUT_MS` | Overrides the per-turn limit in milliseconds (mainly for tests) |
 | `AGENT_DUET_KILL_GRACE_MS` | Grace between SIGTERM and SIGKILL, or between exit and pipe closure (default 5000 ms) |
