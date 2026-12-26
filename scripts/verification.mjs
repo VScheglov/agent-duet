@@ -12,7 +12,9 @@ export function verificationClaims(raw, issues) {
       if (check && typeof check.command === 'string' && check.command.trim()
         && ['passed', 'failed', 'skipped'].includes(check.outcome) && typeof check.note === 'string') {
         const claimed = { command: check.command, outcome: check.outcome, note: check.note.trim() };
-        if (check.outcome === 'failed' && claimed.note && issues?.has(check.issue)) claimed.issue = check.issue;
+        if (issues?.has(check.issue) && (check.outcome === 'passed' || (check.outcome === 'failed' && claimed.note))) {
+          claimed.issue = check.issue;
+        }
         checks.push(claimed);
       }
     }
@@ -360,6 +362,114 @@ export async function confirmVerification(reply, file) {
 }
 
 const showCommand = (command) => /[\r\n]/.test(command) ? JSON.stringify(command) : command;
+
+// Snapshot copies can still be used for control runs in later rounds. Normalize only fresh names,
+// in both the command and its working directory. Keep the original text to display and rerun.
+const SNAPSHOT_COPY = /(?<=^|\/)duet-review\.[A-Za-z0-9]{8}(?=[/\s'";&|]|$)/g;
+const DOCUMENT_COPY = /(\/\d{8}-\d{6}-[0-9a-f]{4}\/snapshots\/)r(\d+)(?:-retry-\w+)?(?=[/\s'";&|]|$)/g;
+
+function snapshotKey(event, { n, snapshot }, earlier, copies) {
+  const saved = snapshot?.docs?.[0]?.snap;
+  let old = false, oldCopy = false, current = false;
+  function normalize(text) {
+    if (!text) return text;
+    // NUL cannot occur in a shell argument or path, so these keys cannot collide with literal names.
+    let key = text.replace(SNAPSHOT_COPY, copy => {
+      if (copy === 'duet-review.XXXXXXXX') return copy; // the mktemp template
+      if (earlier.copies.has(copy)) {
+        old = oldCopy = true;
+        return copy;
+      }
+      copies.add(copy);
+      return 'duet-review.\0';
+    }).replace(DOCUMENT_COPY, (copy, dir, round) => {
+      if (saved && !saved.includes(dir)) return copy;
+      if (round === String(n) && (!saved || saved.includes(copy + '/'))) return dir + 'r\0';
+      old = true;
+      return copy;
+    });
+    if (snapshot?.tree) key = key.replaceAll(snapshot.tree, '\0tree');
+    current ||= key !== text;
+    old ||= earlier.trees.some(tree => text.includes(tree));
+    return key;
+  }
+  const command = normalize(event.command);
+  const cwd = normalize(event.cwd);
+  // A command run in an old snapshot copy cannot demonstrate or clear an issue. An older document or tree can also
+  // be the baseline for the working files, which no name shows, so the caller decides about those.
+  const parts = commandParts(event.command);
+  const oldPath = text => (text?.match(SNAPSHOT_COPY) ?? []).some(copy => earlier.copies.has(copy));
+  const inside = oldCopy && (oldPath(event.cwd) || parts.segments.some(part =>
+    oldPath(/^cd\s+(?:--\s+)?(?:'[^']*'|"[^"]*"|\S+)/.exec(part.command)?.[0])));
+  if (inside || !Number.isInteger(event.exit_code) || [126, 127].includes(event.exit_code)) return null;
+  return { key: JSON.stringify([commandParts(command).key, cwd]), raw: JSON.stringify([parts.key, event.cwd]), old: old && !current };
+}
+
+function roundRuns(round, earlier) {
+  const copies = new Set();
+  const runs = new Map();
+  for (const check of round.verification?.checks ?? []) {
+    const { event } = check;
+    if (!event?.command) continue;
+    const { key, raw, old } = snapshotKey(event, round, earlier, copies) ?? {};
+    if (!key) continue;
+    // The last run supplies the exit, but several issues can share the command with different notes.
+    // Older receipts without log indices fall back to the order of the claims.
+    const last = runs.get(raw) ?? { key, links: new Map(), old };
+    if (check.issue && !(event.index < last.links.get(check.issue)?.event.index)) last.links.set(check.issue, check);
+    if (!(event.index < last.event?.index)) last.event = event;
+    runs.set(raw, last);
+  }
+  for (const copy of copies) earlier.copies.add(copy);
+  if (round.snapshot?.tree) earlier.trees.push(round.snapshot.tree);
+  return runs;
+}
+
+// An open issue supplies the commands for the next prompt. Only the closing round
+// can show what happened after the final fix, even if an earlier run passed.
+export function issueRecheck(rounds, { id, closedRound }) {
+  const earlier = { copies: new Set(), trees: [] };
+  let round, evidence, other, weak;
+  for (const r of rounds) {
+    if (closedRound != null && r.n > closedRound) break;
+    const runs = roundRuns(r, earlier);
+    if (r.n !== closedRound) {
+      const failures = [...runs].filter(([, { event, links }]) => event.exit_code && links.get(id)?.event.exit_code
+        && ['confirmed', 'contradicted'].includes(links.get(id).confirmation));
+      const current = failures.filter(([, { old }]) => !old);
+      // A failure that names only an older version shows the issue as long as nothing else does. It may compare that
+      // version with the working files, or be a stray run on the old one: it never replaces better evidence.
+      const shown = current.length ? current : evidence && !weak ? [] : failures;
+      if (shown.length) {
+        round = r.n;
+        weak = !current.length;
+        evidence = new Map(shown.map(([, { key, event, links }]) =>
+          [key, { command: event.command, exit: event.exit_code, note: links.get(id).note, again: null }]));
+      }
+      continue;
+    }
+    if (!evidence) return null;
+    // The same whole command has a logged exit even when a sequence's final
+    // success cannot confirm that all its individual steps passed.
+    for (const { key, event, links, old } of [...runs.values()].sort((a, b) => (a.event.index ?? 0) - (b.event.index ?? 0))) {
+      const check = evidence.get(key);
+      const link = links.get(id);
+      if (check) check.again = { round: r.n, exit: event.exit_code };
+      else if (!old && link?.confirmation === 'confirmed' && link.event.exit_code === 0 && event.exit_code === 0) {
+        other = { round: r.n, command: event.command, note: link.note };
+      }
+    }
+  }
+  if (!evidence) return null;
+  const checks = [...evidence.values()];
+  const repeated = checks.filter(c => c.again);
+  let state;
+  if (repeated.some(c => c.again.exit !== 0)) state = 'failed';
+  else if (repeated.length === checks.length) state = 'passed';
+  else if (repeated.length) state = 'partial';
+  else state = other ? 'other' : 'none';
+  return { state, round, checks, ...(state === 'other' ? { other } : {}) };
+}
 
 // Whole and segment claims can be allocated out of order. As in paneVerification,
 // use the log index, or the order of identical claims for older receipts.

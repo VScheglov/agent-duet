@@ -25,7 +25,7 @@ For narrowed, name each gap in notes with a quote of the owner's words and also 
 - Report every verification bearing on your verdict in checks, with the exact shell command as run (tests, builds, linters, type checks, scripts, bug reproductions; not file reads or searches). The runner compares checks with the commands you actually ran in the saved events. List a rerun as its own entry, in the order you ran them: entries for one command are matched to its runs in that order.
 - Run each check so its own exit is the command's exit. Do not pipe checks through tail/head, append || true, or append ; echo: piped or masked checks remain unconfirmed even when the full command matches an event. Redirect output to a file if needed and inspect it in a separate command.
 - In Codex, start checks from the session's working directory. To check another directory, include `cd` in the command you run and report, e.g. `cd backend && npm test`. Do not switch directories via the tool's working directory parameter because Codex omits it from the command log.
-- A check's outcome describes the command's own exit status: passed = exited 0; failed = exited non-zero; skipped = not run. A bug reproduction should exit non-zero when it shows the bug (for example, use an assertion or process.exit(1)); describe what it showed in note. Printing an unexpected value and exiting 0 is still passed.
+- A check's outcome describes the command's own exit status: passed = exited 0; failed = exited non-zero; skipped = not run. A bug reproduction runs again after the fix. Assert the correct behavior, including any expected error, so the same command exits non-zero when it shows the bug and 0 once fixed. Printing an unexpected value and exiting 0 is still passed.
 </how_to_work>
 
 <finding_bar>
@@ -50,7 +50,7 @@ Skip style, naming and formatting unless they cause real misunderstanding. One s
 - In request_check, for narrowed or unclear, set require to what delivering the request adds and accept to what the owner keeps as is. Otherwise set both to "".
 - Write each label as a concrete action in the language of your summary, at most 40 characters, with no argument.
 - checks: [{"command": "exact shell command", "outcome": "passed|failed|skipped", "note": "reason", "issue": ""}] is required. Include checks you wanted but did not run as skipped with a reason. Explain failures in note. Use [] if none.
-- If a failed check demonstrates a defect reported in this reply, set issue to its id (e.g. "C1") and state the hypothesis, expected result and actual result in note. Otherwise use issue "", including when the command could not run.
+- If a failed check demonstrates a defect reported in this reply, set issue to its id (e.g. "C1") and state the hypothesis, expected result and actual result in note. Also set issue for a passing check of an issue in this reply and for explained reruns after a fix. Otherwise use issue "", including for skipped checks and commands that could not run.
 - gaps: list the parts not examined, or examined only partly; [] when none.
 {{DEFAULT_LANGUAGE_RULE}}
 - Return only JSON that matches the provided schema.

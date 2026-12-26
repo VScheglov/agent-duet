@@ -76,7 +76,7 @@ Before starting, tell the user in one line what goes to the delegate and that tu
 
 The `Decision:` line of the summary drives the loop.
 
-At DONE in a review or build, tell the owner which failed checks the delegate reported as passed. Also name any open issues the summary flags as lowered from Critical or High and give any recorded reason for the change.
+At DONE in a review or build, tell the owner which failed checks the delegate reported as passed. Also name any open issues the summary flags as lowered from Critical or High and give any recorded reason for the change. In a review, tell the owner which fixes passed the previously failing check, which failed it again and which the reviewer accepted without repeating it.
 
 In a running review, a confirmed failed check counts as a reproduction only when the reviewer links it via `issue` to an open issue in the same reply and supplies a non-empty `note` describing the hypothesis and the expected and actual results. Other failures need attention, including commands that could not run (exit 126 or 127).
 

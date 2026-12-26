@@ -15,9 +15,9 @@ export const ru: Locale = {
     choose: 'Выбери вариант мышью или нажми 1 или 2. Если цифры попадают в строку ввода, сначала щёлкни по панели.',
     exit: 'Введи /duet, чтобы выйти из демо и следить за настоящим ревью.',
     empty: 'Пустой CSV вызывает сбой parse_rows()',
-    repro: 'test_empty_csv упал с IndexError (код 1).',
+    repro: 'test_empty_csv упал с IndexError.',
     fix: 'Если заголовка нет, возвращаю пустой список.',
-    rerun: 'Повторил test_empty_csv. Тест прошёл (код 0).',
+    resolved: 'Для пустого CSV теперь возвращается пустой список.',
     bom: 'Нет теста на UTF-8 BOM в заголовке',
     quote: "В test_bom_header уже есть проверка «assert rows[0]['email'] == 'anna@example.com'».",
     deadlock: 'C3 · Claude и Codex дважды остались при своём. Решать тебе.',
@@ -27,7 +27,7 @@ export const ru: Locale = {
     author: (phone: string) => `Оставим ${phone}. Иначе импорт незаметно затрёт ручную правку.`,
     codex: 'Взять новый из CSV',
     claude: 'Сохранить старый телефон',
-    fixed: 'C1 · Claude исправил сбой, Codex перепроверил исправление.',
+    fixed: 'C1 · Claude исправил сбой. Codex повторил упавший тест, и тот прошёл.',
     withdrawn: 'C2 · Codex увидел существующий тест и снял замечание.',
     decided: 'C3 · Твоё решение',
     change: 'В реальном ревью Claude изменил бы логику импорта, а Codex проверил бы правку в раунде 4.',
@@ -180,6 +180,8 @@ export const ru: Locale = {
   continueQuestion: (build: boolean) => build ? 'Продолжить сборку?' : 'Продолжить ревью?',
   agreeing: (reviewer: string, author: string) => `Спора нет: ${author} каждый раз соглашается и исправляет, но ${reviewer} снова находит, что не так.`,
   stalled: 'Два раунда подряд открытых замечаний не становится меньше.',
+  stuck: 'Исправления не помогают, и открытых замечаний не становится меньше.',
+  failedFixes: (n: number) => `${n} ${plural(n, 'исправление не помогло', 'исправления не помогли', 'исправлений не помогли')}`,
   outOfRounds: (round: number, max: number) => `Раунды закончились: ${round} из ${max}.`,
   allFixed: (author: string, reviewer: string) => `Спора нет: ${author} исправил всё, что нашёл ${reviewer}.`,
   noChangesNamed: (reviewer: string) => `${reviewer} не одобрил результат, но не назвал, что исправить.`,
@@ -377,6 +379,26 @@ export const ru: Locale = {
   closedLabel: 'Закрыто',
   closedFraction: (closed: number, total: number) => `${closed} из ${total}`,
   closedIssues: (shown: boolean, n: number) => `${shown ? '▾' : '▸'} закрытые · ${n}`,
+  checkNote: (round: number, note: string) => `Раунд ${round}: ${note}`,
+  checksLeft: (n: number) => `И ещё ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
+  recheckRow: {
+    passed: (n: number) => n === 1 ? 'проверка упала → прошла' : 'проверки упали → прошли',
+    failed: (n: number, _repeated: number, again: number) => n === 1 ? 'проверка упала → снова упала'
+      : `проверки упали → снова ${plural(again, 'упала', 'упали', 'упало')} ${again} из ${n}`,
+    partial: (n: number, repeated: number) => `проверки упали → повторили ${repeated} из ${n}`,
+    other: (n: number) => `${n === 1 ? 'проверка упала' : 'проверки упали'} → прошла другая`,
+    none: (n: number) => `${n === 1 ? 'проверка упала' : 'проверки упали'} → не повторяли`,
+  },
+  recheckLine: {
+    passed: (n: number, _repeated: number, round: number) => `Раунд ${round}: ${n === 1 ? 'та же команда прошла' : 'те же команды прошли'} (exit 0).`,
+    failed: (n: number, repeated: number, round: number, exit: number, again: number) => n === 1
+      ? `Раунд ${round}: та же команда снова упала (exit ${exit}).`
+      : `Раунд ${round}: повторили ${repeated} из ${n} проверок, снова ${plural(again, 'упала', 'упали', 'упало')} ${again}.`,
+    partial: (n: number, repeated: number) => `Повторено проверок: ${repeated} из ${n}, без ошибок.`,
+    other: (n: number, _repeated: number, round: number) =>
+      `${n === 1 ? 'Проверку' : 'Проверки'} не повторяли. В раунде ${round} прошла другая проверка этого замечания.`,
+    none: (n: number) => `После исправления ${n === 1 ? 'проверку' : 'проверки'} не повторяли.`,
+  },
   details: (shown: boolean, rounds: number, elapsed: string) =>
     `${shown ? '▾' : '▸'} Подробности${rounds ? ` · ${rounds} ${plural(rounds, 'раунд', 'раунда', 'раундов')} · ${elapsed}` : ''}`,
   sessionId: (id: string) => `Сессия ${id}`,

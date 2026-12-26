@@ -187,6 +187,14 @@ function mountPane($: Engine, surface: typeof SURFACES[number], bodyColumns: num
 
 const LANGUAGES = ['ru', 'en', 'zh'] as const
 
+test('the startup folder filters other windows even when the host cannot report a live cwd', { options: { language: 'en' } }, async ($, on) => {
+  const state = { ...JSON.parse(STATE), cwd: '/work/csv-import-other' }
+  const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
+  expect(await ui.find({ type: 'Text', text: /Follow a review, build or audit here/ })).toBeDefined()
+  expect(await ui.find({ key: 'issue-C1' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('the host delivers usage for the turn that starts while Claude is the author', { options: { language: 'en' } }, async ($, on) => {
   const state = { ...JSON.parse(STATE), owner: 'claude-me' }
   const files: Record<string, string> = { [`${ID}/state.json`]: JSON.stringify(state) }
@@ -997,16 +1005,18 @@ for (const language of LANGUAGES) {
         const submissions: string[] = []
         on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
         const plain = 'People lose their saved addresses.'
-        const state = { ...ESCALATED, round: 3, kind: build ? 'build' : 'file',
+        const state = { ...ESCALATED, round: 4, kind: build ? 'build' : 'file',
           subject: build ? { repo: '/work/csv-import', branch: 'export', worktree: '/work/export' } : ESCALATED.subject,
-          decision: { action: 'escalate', cause: 'stall', question: 'continue', issues: ['C1', 'C3'], reason: 'stall' },
-          issues: { C1: { ...ESCALATED.issues.C1, plain, author: { action: 'fixed', round: 3, note: 'src/address.js:12' } },
-            C3: { ...ESCALATED.issues.C3, title: 'Request: Missing dates', author: { action: 'fixed', round: 3, note: 'Added.' } } },
-          rounds: [1, 5, 9].map((n, i) => ({ n: i + 1, verdict: 'revise', open: 2,
+          decision: { action: 'escalate', cause: 'stall', question: 'continue', issues: ['C1', 'C3'], stuck: ['C1'], reason: 'stall' },
+          issues: { C1: { ...ESCALATED.issues.C1, plain, failedFixes: 3, author: { action: 'fixed', round: 4, note: 'src/address.js:12' } },
+            C3: { ...ESCALATED.issues.C3, title: 'Request: Missing dates', author: { action: 'fixed', round: 4, note: 'Added.' } } },
+          rounds: [1, 5, 5, 9].map((n, i) => ({ n: i + 1, verdict: 'revise', open: 2,
             startedAt: '2026-10-18T17:00:00Z', finishedAt: `2026-10-18T17:0${n}:00Z` })) }
         const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { bodyColumns: 44 })
         const card = await ui.find({ key: 'continuation' })
         expect(card?.text).toContain(plain)
+        expect(card?.text).toMatch(/Some fixes keep failing|Исправления не помогают|修复一直没有奏效/)
+        expect(card?.text).toContain({ en: '3 fixes did not help', ru: '3 исправления не помогли', zh: '修复 3 次仍未解决' }[language])
         expect(card?.text).toContain('Missing dates')
         expect(card?.text).toMatch(/5 (minutes|мин|分钟)/)
         expect(card?.text).not.toMatch(/Request:|src\/address|—/)
@@ -1015,7 +1025,7 @@ for (const language of LANGUAGES) {
         expect(await ui.find({ key: 'as-is' })).toMatchObject({ props: { hotkey: '2' } })
         await ui.press({ key: build ? 'as-is' : 'more' })
         expect(submissions).toHaveLength(1)
-        expect(submissions[0]).toContain(build ? `review --session ${ID} --as-is` : `reply --session ${ID} --max-rounds 6`)
+        expect(submissions[0]).toContain(build ? `review --session ${ID} --as-is` : `reply --session ${ID} --max-rounds 7`)
         expect((await ui.find({ key: 'continuation' }))?.text).toContain(sides.sent)
         expect(await ui.find({ key: 'more' })).toBeUndefined()
         expect(await ui.find({ key: 'as-is' })).toBeUndefined()
@@ -1352,6 +1362,12 @@ for (const language of LANGUAGES) {
         const receipt = await ui.find({ type: 'Text', text: phone })
         expect(receipt).toBeDefined()
         expect(await ui.find({ type: 'Text', text: /\/duet doctor/ })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /failed → passed|упала → прошла|失败 → 通过/ }))
+          .toMatchObject({ props: { dimColor: true, wrap: 'wrap' } })
+        await ui.press({ key: 'fold-:demo::C1' })
+        const checks = (await ui.find({ key: 'issue-C1' }))?.text
+        expect(checks).toMatch(/IndexError[\s\S]*test_empty_csv \(exit 1\)[\s\S]*Claude[\s\S]*exit 0[\s\S]*Codex/)
+        expect(checks?.match(/exit \d+/g)).toEqual(['exit 1', 'exit 0'])
         await ui.press({ key: 'fold-:demo::C3' })
         const history = (await ui.find({ key: 'issue-C3' }))?.text
         expect(history).toContain(receipt?.text)

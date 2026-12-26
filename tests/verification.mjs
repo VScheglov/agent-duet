@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { confirmVerification, verificationClaims, verificationLines, verificationSummary } from '../scripts/verification.mjs';
+import * as verification from '../scripts/verification.mjs';
+
+const { confirmVerification, issueRecheck, verificationClaims, verificationLines, verificationSummary } = verification;
 
 // The runner and pane both get these receipts. The claims alone cannot distinguish the runs.
 const run = (index, command, exit_code, context = {}) => ({
@@ -87,6 +89,7 @@ export async function reviewReceipt(dir) {
 
 export async function matchingTests(test, dir) {
   const file = path.join(dir, 'matching.events.jsonl');
+  await recheckTests(test, file);
   for (const { name, label, checks, failures } of failureCases) {
     await test(`verification summary: ${name}`, () => {
       const receipt = { label, checks, gaps: [] };
@@ -417,7 +420,227 @@ export async function matchingTests(test, dir) {
   });
 }
 
+async function recheckTests(test, file) {
+  const rounds = (...turns) => turns.map((checks, i) => ({ n: i + 1, verification: { checks } }));
+  const closed = (...turns) => issueRecheck(rounds(...turns), { id: 'C1', closedRound: turns.length });
+  const probe = { ...failed, issue: 'C1', note: 'Unexpected success.' };
+  const second = { ...codexRun(1, 'make lint', 2), issue: 'C1', note: 'Warnings.' };
+  const alternate = { ...codexRun(2, 'make check', 0), issue: 'C1', note: 'Updated tests.' };
+  const lint = codexRun(3, 'make lint', 0);
+  const contradicted = { ...codexRun(0, 'make build', 0), outcome: 'failed', confirmation: 'contradicted', issue: 'C1' };
+  const success = { round: 2, exit: 0 };
+  for (const [state, checks, testAgain, lintAgain] of [
+    ['passed', [passed, lint], success, success],
+    ['failed', [falsePass, lint], { round: 2, exit: 1 }, success],
+    ['partial', [passed, alternate], success, null],
+    ['other', [alternate], null, null],
+    ['none', [{ ...alternate, issue: 'C2' }, contradicted], null, null],
+  ]) {
+    await test(`recheck: two failed commands → ${state}`, () => {
+      assert.deepEqual(closed([probe, second], checks), {
+        state, round: 1, checks: [
+          { command: 'npm test', exit: 1, note: probe.note, again: testAgain },
+          { command: 'make lint', exit: 2, note: second.note, again: lintAgain },
+        ],
+        ...(state === 'other' ? { other: { round: 2, command: 'make check', note: alternate.note } } : {}),
+      });
+    });
+  }
+  await test('recheck: compare the full logged command and cwd across snapshot copies', () => {
+    const first = '/tmp/duet-review.aB3dE6g8/tree';
+    const next = '/tmp/duet-review.q2R4s6T8/tree';
+    const command = `cd '${first}/app' && npm test`;
+    const evidence = { ...run(0, command, 2, { cwd: first }), issue: 'C1' };
+    const rerun = run(0, `cd '${next}/app' && npm   test`, 0, { cwd: next });
+    assert.deepEqual(closed([evidence], [rerun]), {
+      state: 'passed', round: 1, checks: [{ command, note: '', exit: 2, again: { round: 2, exit: 0 } }],
+    });
+    const fromRoot = (path, exit) => ({ ...codexRun(0, `cd '${path}' && node tree/check.js`, exit), issue: 'C1' });
+    assert.equal(closed([fromRoot('/tmp/duet-review.aB3dE6g8', 1)], [fromRoot('/tmp/duet-review.q2R4s6T8', 0)]).state, 'passed');
+    for (const different of [
+      run(0, command, 0), run(0, command, 0, { cwd: next + '/app' }),
+      run(0, command + ' test_other', 0, { cwd: next }),
+      ...['/var/tmp/duet-review.q2R4s6T8/tree', '/tmp/duet-review.q2R4s6T89/tree',
+        '/tmp/my-duet-review.q2R4s6T8/tree', '/tmp/duet-review.q2R4s6T8/other'].map(path =>
+        run(0, command.replace(first, path), 0, { cwd: first })),
+    ]) assert.equal(closed([evidence], [different]).state, 'none');
+    for (const pattern of ['check duet-review.ID', 'cd /tmp/my-duet-review.ID/tree', 'cd /tmp/duet-review.IDx/tree']) {
+      const before = { ...codexRun(0, pattern.replace('ID', 'aB3dE6g8'), 1), issue: 'C1' };
+      const after = codexRun(0, pattern.replace('ID', 'q2R4s6T8'), 0);
+      assert.equal(closed([before], [after]).state, 'none');
+    }
+  });
+  await test('recheck: only the closing round can confirm the result after the last edit', () => {
+    for (const intermediate of [passed, failed, alternate]) {
+      const result = closed([probe], [intermediate], []);
+      assert.equal(result.state, 'none');
+      assert.equal(result.checks[0].again, null);
+    }
+    assert.equal(closed([probe, second], [passed], [lint]).state, 'partial');
+  });
+  await test('recheck: a document must come from the current round, including a retry snapshot', () => {
+    const doc = (round, exit, file = '0.md') =>
+      codexRun(0, `node check /tmp/20261226-124032-dcf5/snapshots/r${round}/${file}`, exit);
+    const evidence = { ...doc(2, 1), issue: 'C1' };
+    for (const dir of ['3', '3-retry-Ab42cd']) assert.equal(closed([], [evidence], [doc(dir, 0)]).state, 'passed');
+    assert.equal(closed([], [evidence], [doc(2, 0)]).state, 'none');
+    assert.equal(closed([], [evidence], [doc(3, 0, '1.md')]).state, 'none');
+    const cwd = n => `/tmp/20261226-124032-dcf5/snapshots/r${n}`;
+    const from = (n, exit) => ({ ...run(0, 'node check 0.md', exit, { cwd: cwd(n) }), issue: 'C1' });
+    const history = rounds([from(1, 1)], [from('2-retry-Ab42cd', 0)]);
+    for (const r of history) r.snapshot = { docs: [{ snap: r.verification.checks[0].event.cwd + '/0.md' }] };
+    assert.equal(issueRecheck(history, { id: 'C1', closedRound: 2 }).state, 'passed');
+    history[1].verification.checks = [from(2, 0)];
+    assert.equal(issueRecheck(history, { id: 'C1', closedRound: 2 }).state, 'none');
+  });
+  await test('recheck: the literal mktemp template does not name a previous copy', () => {
+    const command = 'dir=$(mktemp -d /tmp/duet-review.XXXXXXXX) && node check "$dir"';
+    const before = { ...codexRun(0, command, 1), issue: 'C1' };
+    assert.equal(closed([before], [codexRun(0, command, 0)]).state, 'passed');
+  });
+  await test('recheck: use the tree submitted in each round, keeping the base unchanged', () => {
+    const first = 'a'.repeat(40), next = 'b'.repeat(40);
+    const diff = (tree, exit, base = 'HEAD') => codexRun(0, `git diff --check ${base} ${tree}`, exit);
+    const history = rounds([{ ...diff(first, 1), issue: 'C1' }], []);
+    history[0].snapshot = { tree: first };
+    history[1].snapshot = { tree: next };
+    for (const [run, state] of [[diff(next, 0), 'passed'], [diff(first, 0), 'none'], [diff(next, 0, 'main'), 'none']]) {
+      history[1].verification.checks = [run];
+      assert.equal(issueRecheck(history, { id: 'C1', closedRound: 2 }).state, state);
+    }
+  });
+  await test('recheck: linked controls on an old version cannot replace the evidence or confirm a fix', () => {
+    const trees = ['a', 'b', 'c'].map(c => c.repeat(40));
+    for (const target of [i => trees[i], i => `/tmp/duet-review.${'abc'[i].repeat(8)}/tree`,
+      i => `/tmp/20261226-124032-dcf5/snapshots/r${i + 1}/0.md`]) {
+      const check = (i, exit) => ({ ...codexRun(0, 'node check ' + target(i), exit), issue: 'C1' });
+      const history = rounds([check(0, 1)], [check(0, 1)], [check(0, 0)]);
+      history.forEach((r, i) => { r.snapshot = { tree: trees[i] }; });
+      const result = () => issueRecheck(history, { id: 'C1', closedRound: 3 });
+      assert.equal(result().state, 'none');
+      assert.equal(result().round, 1);
+      history[2].verification.checks.push(check(2, 0));
+      assert.equal(result().state, 'passed');
+    }
+    // A comparison with a stable earlier base still tests the current snapshot.
+    const diff = (i, exit) => ({ ...codexRun(0, `git diff --check ${trees[0]} ${trees[i]}`, exit), issue: 'C1' });
+    const history = rounds([], [diff(1, 1)], [diff(2, 0)]);
+    history.forEach((r, i) => { r.snapshot = { tree: trees[i] }; });
+    assert.equal(issueRecheck(history, { id: 'C1', closedRound: 3 }).state, 'passed');
+  });
+  for (const where of ['command', 'cwd']) {
+    await test(`recheck: ignore controls in earlier copies named in the ${where}, even before the failure`, () => {
+      const copy = (i, name, exit) => {
+        const dir = '/tmp/duet-review.' + name.repeat(8) + '/tree';
+        return where === 'cwd' ? run(i, 'npm test', exit, { cwd: dir }) : codexRun(i, `cd ${dir} && npm test`, exit);
+      };
+      const before = copy(0, 'a', 0);
+      const evidence = { ...copy(0, 'b', 1), issue: 'C1' };
+      const regression = [evidence, copy(1, 'a', 0)];
+      assert.equal(closed([before], regression, [copy(0, 'c', 0)]).state, 'passed');
+      assert.equal(closed([before], [evidence], [before]).state, 'none');
+      for (const i of [0, 1]) {
+        const controls = [copy(i, 'b', 1), copy(1 - i, 'c', 0)].sort((a, b) => a.event.index - b.event.index);
+        assert.equal(closed([evidence], controls).state, 'passed');
+      }
+    });
+  }
+  await test('recheck: a pass in a different copy first seen in the same round does not erase a regression', () => {
+    const copy = (index, name, exit) => codexRun(index, `cd /tmp/duet-review.${name}/tree && npm test`, exit);
+    const regression = { ...copy(0, 'aaaaaaaa', 1), issue: 'C1' };
+    const control = copy(1, 'bbbbbbbb', 0);
+    const next = copy(0, 'cccccccc', 0);
+    const result = closed([], [regression, control], [next]);
+    assert.equal(result?.state, 'passed');
+    assert.equal(result.checks[0].command, regression.command);
+    assert.equal(closed([regression], [copy(2, 'dddddddd', 1), next]).state, 'failed');
+  });
+  await test('recheck: a comparison against an older copy or tree keeps its original baseline', () => {
+    const trees = ['a', 'b', 'c'].map(c => c.repeat(40));
+    const dir = '/tmp/duet-review.aaaaaaaa/tree';
+    const before = codexRun(0, `cd ${dir} && npm test`, 0);
+    for (const command of [`diff ${dir}/a.js a.js`, `git diff --exit-code ${trees[0]}`]) {
+      const evidence = { ...codexRun(0, command, 1), issue: 'C1' };
+      const history = rounds([before], [evidence], [codexRun(0, command, 0)]);
+      history.forEach((r, i) => { r.snapshot = { tree: trees[i] }; });
+      const result = () => issueRecheck(history, { id: 'C1', closedRound: 3 });
+      assert.deepEqual(result(), { state: 'passed', round: 2,
+        checks: [{ command, note: '', exit: 1, again: { round: 3, exit: 0 } }] });
+      history[2].verification.checks = [codexRun(0, command.replaceAll('aaaaaaaa', 'bbbbbbbb'), 0)];
+      assert.equal(result().state, 'none');
+      history[1].verification.checks.push(second);
+      assert.deepEqual(result().checks.map(c => c.command), ['make lint']);
+    }
+  });
+  await test('recheck: running inside an older copy is not a comparison with the working files', () => {
+    const cwd = '/tmp/duet-review.aaaaaaaa/tree';
+    const before = run(0, 'npm test', 0, { cwd });
+    for (const check of [codexRun(0, `cd '${cwd}' && npm test`, 1), run(0, 'npm test', 1, { cwd }),
+      codexRun(0, `set -e; cd "${cwd}" && npm test`, 1),
+      codexRun(0, `cd -- "${cwd}" && node test /tmp/duet-review.bbbbbbbb/tree/a.js`, 1),
+      run(0, 'node test /tmp/duet-review.bbbbbbbb/tree/a.js', 1, { cwd })]) {
+      assert.equal(closed([before], [{ ...check, issue: 'C1' }], []), null);
+    }
+  });
+  await test('recheck: one command can demonstrate two issues with different notes', () => {
+    const another = { ...codexRun(1, 'npm test', 1), issue: 'C2', note: 'Wrong output.' };
+    const history = rounds([probe, another], [passed]);
+    for (const { issue: id, note } of [probe, another]) {
+      const result = issueRecheck(history, { id, closedRound: 2 });
+      assert.equal(result.checks[0].note, note);
+      assert.equal(result.state, 'passed');
+    }
+  });
+  await test('recheck: the logged exit of an identical sequence counts without confirming the whole sequence', async () => {
+    for (const command of ['cd pkg; node t.mjs', 'cd pkg\nnode t.mjs']) {
+      const history = [];
+      for (const exit_code of [1, 0]) {
+        fs.writeFileSync(file, JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command, exit_code } }));
+        const check = { command, outcome: exit_code ? 'failed' : 'passed', note: 'Sequence.', issue: 'C1' };
+        history.push(await confirmVerification({ checks: [check] }, file));
+      }
+      assert.equal(history[0].checks[0].confirmation, 'confirmed');
+      assert.equal(history[1].checks[0].confirmation, 'unconfirmed');
+      assert.equal(closed(...history.map(h => h.checks)).state, 'passed');
+      assert.equal(history[1].label, 'static-analysis-only');
+    }
+    assert.equal(closed([{ ...probe, confirmation: 'unconfirmed' }], [passed]), null);
+  });
+  await test('recheck: unavailable and unknown exits neither prove nor repeat a failure', () => {
+    for (const check of [
+      ...[126, 127, null, '1'].map(exit => run(0, 'npm test', exit)),
+      { ...failed, event: undefined },
+    ]) {
+      assert.equal(closed([{ ...check, issue: 'C1' }], [passed]), null);
+      assert.equal(closed([probe], [check]).state, 'none');
+    }
+    assert.equal(closed([{ ...passed, issue: 'C1' }], []), null);
+  });
+  await test('recheck: last known run by event index wins even if listed first', () => {
+    assert.equal(closed([passed, probe], []), null);
+    assert.equal(closed([probe], [passed, failed]).state, 'passed');
+    assert.equal(closed([probe], [failed, codexRun(2, 'npm test', 3), passed]).checks[0].again.exit, 3);
+    assert.equal(closed([{ ...falsePass, issue: 'C1' }], [falseFailure]).state, 'passed');
+  });
+  await test('recheck: only the latest evidence and the last known repeat at closure count', () => {
+    const history = rounds([probe], [second], [lint], [failed, { ...second, issue: 'C1' }], [lint]);
+    const result = issueRecheck(history, { id: 'C1', closedRound: 4 });
+    assert.deepEqual(result, {
+      state: 'failed', round: 2, checks: [{ command: 'make lint', exit: 2, note: second.note, again: { round: 4, exit: 2 } }],
+    });
+    assert.equal(issueRecheck(history, { id: 'C1', closedRound: null }).round, 4);
+    assert.equal(issueRecheck([{ n: 1 }], { id: 'C1' }), null);
+    assert.equal(closed([], [probe]), null);
+  });
+}
+
 export async function normalizationTests(test, dir) {
+  await test('verification normalization: a pass needs an issue in this reply but no explanation', () => {
+    const linked = { command: 'npm test', outcome: 'passed', issue: 'C1', note: '' };
+    const checks = [linked, { ...linked, issue: 'C2' }, { ...linked, outcome: 'failed' }, { ...linked, outcome: 'skipped' }];
+    const receipt = verificationClaims({ checks }, new Set(['C1']));
+    assert.deepEqual(receipt.checks.map(c => c.issue), ['C1', undefined, undefined, undefined]);
+  });
   await test('verification normalization: malformed receipts keep valid checks and expose the missing coverage', async () => {
     const file = path.join(dir, 'normalization.events.jsonl');
     fs.writeFileSync(file, JSON.stringify({ type: 'item.completed', item: {

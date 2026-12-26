@@ -10,7 +10,7 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetContinuation, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetContinuation, DuetDiag, DuetEscalation, DuetIssue, DuetModel, DuetPlanStep, DuetPrefs, DuetRecheck, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -677,9 +677,12 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
       status: String(i.status),
       parked: Boolean(i.parked),
       disputes: i.disputes ?? 0,
+      failedFixes: i.failedFixes,
+      recheck: i.status === 'resolved' && Array.isArray(i.recheck?.checks) && i.recheck.checks.length
+        && i.recheck.checks.every((c: any) => typeof c?.command === 'string') ? i.recheck : undefined,
       lastAction: i.author?.action ?? null,
       answerRound: i.author?.round,
-      codexReply: oneLine(i.codexReply || i.body),
+      codexReply: oneLine(i.codexReply || (i.recheck?.checks?.length ? '' : i.body)),
       authorNote: oneLine(i.author?.note),
       plain: oneLine(i.plain),
       authorPlain: oneLine(i.author?.plain),
@@ -704,8 +707,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     kind: st.kind,
     label: labelOf(st),
     cwd: st.cwd,
-    // A build's Codex works in a worktree outside the project; Claude's session sits in the repository.
-    project: st.kind === 'build' ? st.subject?.repo ?? st.cwd : st.cwd,
+    project: projectOf(st),
     owner: st.owner ?? null,
     isMine: isMine(st),
     updatedAt: st.updatedAt,
@@ -743,7 +745,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
     turnChangesTotal: allSubmitted ? undefined : attempt?.turnChangesTotal,
     decision: st.decision
       ? { action: st.decision.action, cause: st.decision.cause, reason: oneLine(st.decision.reason), issues: st.decision.issues ?? [],
-          question: st.decision.question, unrechecked: st.decision.unrechecked }
+          question: st.decision.question, unrechecked: st.decision.unrechecked, stuck: st.decision.stuck }
       : null,
     roundMinutes: medianMinutes(st.rounds ?? []),
     requestChecks: requestChecksFor(st, lastTurn),
@@ -772,7 +774,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
   }
 }
 
-// Ownerless reviews predate the window distinction and still show everywhere.
+// Ownerless reviews count as ours in windows of their project.
 const isMine = (st: any) => !st.owner || owns(sessions, st)
 const isRunning = (st: any, now: number) => ACTIVE_PHASES.includes(st.phase) && now - Date.parse(st.updatedAt) < ACTIVE_MS
 // The pane keeps this session's unanswered decisions after the activity window expires.
@@ -895,8 +897,51 @@ function refreshLedgers($: EngineInterface, forTurn = false) {
   return { ledgers, snapshot }
 }
 
-// Which review this Claude session shows: its own while it runs; else one that runs elsewhere (the pane
-// shows it, nothing announces it); else its own last one; else whatever ran last. A discarded task can
+// A build runs in a separate worktree. Its project is the repository Claude started it from.
+const projectOf = (st: any): string => (st.kind === 'build' && st.subject?.repo) || st.cwd || ''
+
+// The project a folder belongs to: its Git repository, shared by all its worktrees, or outside Git the folder itself.
+// A plain folder that only holds repositories is not their project.
+type Project = { folder: string; repository: string }
+async function projectAt($: EngineInterface, path: string): Promise<Project> {
+  const folder = await canonical($, path) // older ledgers may spell it through a symlink
+  for (let dir = folder; dir; dir = dir.slice(0, dir.lastIndexOf('/'))) {
+    const git = await $.fs.stat(`${dir}/.git`).catch(() => null)
+    if (!git) continue
+    // A linked worktree has a file here: "gitdir: /repo/.git/worktrees/name".
+    const link = git.kind === 'file' ? String(await $.fs.read(`${dir}/.git`).catch(() => '')) : ''
+    // Compare the shared Git directory: a submodule's own worktrees point under .git/modules/<name>.
+    const main = /^gitdir:\s*(.+?)(?:\/worktrees\/[^/\n]+)?\s*$/m.exec(link)?.[1]
+    return { folder, repository: main ? await canonical($, main.startsWith('/') ? main : `${dir}/${main}`) : `${dir}/.git` }
+  }
+  return { folder, repository: '' }
+}
+const sameProject = (a: Project, b: Project) =>
+  a.repository || b.repository ? a.repository === b.repository : sameTree(a.folder, b.folder)
+
+// Resolve each project once, but read the window's current folder on every poll because the user can change it.
+const projects = new Map<string, Project>()
+let windowFolder = ''
+async function localSessions($: EngineInterface, seen: SessionFile[]) {
+  // Some hosts give us a folder only at session.start. Never fall back to showing every project.
+  try { windowFolder = await $.session.cwd() || windowFolder } catch {}
+  const here = windowFolder && await projectAt($, windowFolder)
+  const local: SessionFile[] = []
+  for (const s of seen) {
+    if (s.st.owner && isMine(s.st)) {
+      local.push(s)
+      continue
+    }
+    const project = projectOf(s.st)
+    if (!here || !project || typeof project !== 'string') continue
+    if (!projects.has(project)) projects.set(project, await projectAt($, project))
+    if (sameProject(projects.get(project)!, here)) local.push(s)
+  }
+  return local
+}
+
+// Which of them this Claude session shows: its own while it runs; else one that runs in another window (the
+// pane shows it, nothing announces it); else its own last one; else whatever ran last. A discarded task can
 // still be picked from the list, but never becomes the default.
 function pickSession(seen: SessionFile[], now: number) {
   return seen.find((s) => isMine(s.st) && (isRunning(s.st, now) || awaitsMyDecision(s.st)))
@@ -973,9 +1018,10 @@ async function readSession($: EngineInterface) {
         .filter(([id, at]) => hiddenIds.has(id) || at !== hidden[id])))
     }
     for (const { id, st } of seen) if (!isMine(st)) announced.delete(id)
-    const owned = seen.filter((s) => isMine(s.st))
+    const local = await localSessions($, seen)
+    const owned = local.filter((s) => isMine(s.st))
     const replaced = replacedFailures(owned)
-    const visible = seen.filter((s) => !hiddenIds.has(s.id) && !replaced.has(s.id))
+    const visible = local.filter((s) => !hiddenIds.has(s.id) && !replaced.has(s.id))
     let recent = 0
     const mine = owned.filter((s) => isRunning(s.st, now) || awaitsMyDecision(s.st)
       || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30))
@@ -1007,7 +1053,7 @@ async function readSession($: EngineInterface) {
       if (detailed.has(s.id) && view.id === s.id && view.round && view.kind !== 'audit') {
         view.claudeTokens = await paneUsage($, root, s)
       }
-      if (!view.owner) view.project = await canonical($, view.project)
+      if (!view.owner) view.project = projects.get(view.project)?.folder ?? await canonical($, view.project)
       return view
     }
     const list: DuetView[] = []
@@ -1721,7 +1767,7 @@ async function refusal($: EngineInterface, hit: GuardHit, unknown: boolean) {
 }
 
 // Never infer a destructive command's target from the selected task. The
-// pane can show a demo or a task in another window and another project.
+// pane can show a demo, another window's task or our own task in a previous folder.
 const reviewKind = (st: any) => ['code', 'file', 'plan', 'audit'].includes(st.kind)
 const closable = (st: any) => st.phase === 'starting' || ACTIVE_PHASES.includes(st.phase)
 const reviewId = (id: string) => validSessionId(id) && !id.startsWith('-')
@@ -2146,6 +2192,8 @@ function requestLabels(options: Record<DuetRequestChoice, string> | undefined, w
   }
 }
 
+const failedFixes = ({ failedFixes: n = 0 }: DuetIssue) => n >= 2 ? locale.failedFixes(n) : ''
+
 function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalation: DuetEscalation | undefined, plain: boolean) {
   const { Box, Text, Button } = kit
   const build = view.kind === 'build'
@@ -2155,7 +2203,8 @@ function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, esc
   const cause = view.decision?.cause
   let why = locale.policyStop
   if (!open.length) why = locale.noChangesNamed(reviewer)
-  else if (cause === 'stall') why = open.some(dispute) ? locale.stalled : locale.agreeing(reviewer, author)
+  else if (cause === 'stall') why = open.some(i => i.failedFixes && view.decision?.stuck?.includes(i.id)) ? locale.stuck
+    : open.some(dispute) ? locale.stalled : locale.agreeing(reviewer, author)
   else if (cause === 'round-limit') {
     why = locale.outOfRounds(Math.min(view.round, view.maxRounds), view.maxRounds)
     if (!build && open.every(i => i.lastAction === 'fixed' && i.answerRound === view.round)) why += ' ' + locale.allFixed(author, reviewer)
@@ -2164,7 +2213,7 @@ function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, esc
   const waiting = open.filter(i => i.parked || i.lastAction === 'needs-user')
   const disputed = open.filter(i => dispute(i) && !waiting.includes(i))
   const line = (i: DuetIssue) => <Text key={i.id} wrap="wrap">{[`${severityLabel(i.severity)} · ${i.plain || i.title.replace(/^Request: /, '')}`,
-    dispute(i) && i.authorPlain ? `${author}: ${i.authorPlain}` : ''].filter(Boolean).join(' · ')}</Text>
+    dispute(i) && i.authorPlain ? `${author}: ${i.authorPlain}` : '', failedFixes(i)].filter(Boolean).join(' · ')}</Text>
   const sent = sentContinuation(escalation)
   const button = (choice: DuetContinuation, shown: DuetEscalation) => {
     const onPress = () => sendDecisions($, view, shown, { continuation: choice })
@@ -2313,6 +2362,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
           return !side && detail ? <Text wrap="wrap">{detail}</Text> : null
         }
         const heading = `${issue.id} · ${severityLabel(issue.severity)}`
+        const title = [issue.title, failedFixes(issue)].filter(Boolean).join(' · ')
         const author = issue.authorPlain || issue.authorNote
         const reviewer = issue.plain || issue.codexReply
         const delegate = view.kind === 'build' ? author : reviewer
@@ -2329,7 +2379,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
         if (plain) return (
           <Box key={key} flexDirection="column">
             <Text>{issue.disputes ? `${heading} · ${locale.disputedTimes(issue.disputes)}` : heading}</Text>
-            <Text wrap="wrap">{issue.title}</Text>
+            <Text wrap="wrap">{title}</Text>
             {decision}
             {delegate ? <Text>{`${engine}: ${delegate}`}</Text> : null}
             {fullChoice('codex')}
@@ -2342,7 +2392,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
             {chip(kit, heading, severityColor(issue.severity))}
             {issue.disputes ? <Text size="caption" color="subtle">{locale.disputedTimes(issue.disputes)}</Text> : null}
           </Box>,
-          <Text weight="semibold" wrap="wrap">{issue.title}</Text>,
+          <Text weight="semibold" wrap="wrap">{title}</Text>,
           ...decision,
           <Box flexDirection="column">
             <Text weight="semibold" color="suggestion">{engine}</Text>
@@ -2410,6 +2460,68 @@ function nowBlock(kit: PaneKit, view: DuetView) {
   ])
 }
 
+function issueResult(issue: DuetIssue) {
+  if (issue.status === 'open') return failedFixes(issue)
+  return issue.recheck ? recheckResult(issue.recheck) : ''
+}
+
+function recheckResult({ state, checks, other }: DuetRecheck, expanded = false) {
+  // A newer runner can add a result this pane cannot name. Still show its original checks.
+  if (typeof state !== 'string' || !Object.hasOwn(locale.recheckRow, state)) return ''
+  const runs = checks.flatMap(c => c.again ?? [])
+  const failed = runs.filter(run => run.exit !== 0)
+  if (!expanded) return locale.recheckRow[state](checks.length, runs.length, failed.length)
+  if (state === 'none') return locale.recheckLine.none(checks.length)
+  if (state === 'other') return other ? locale.recheckLine.other(checks.length, runs.length, other.round) : ''
+  const run = failed[0] ?? runs[0]
+  return run ? locale.recheckLine[state](checks.length, runs.length, run.round, run.exit, failed.length) : ''
+}
+
+function issueHistory({ Box, Text }: PaneKit, view: DuetView, issue: DuetIssue, ruling = '', plain = false) {
+  const { recheck } = issue
+  const result = recheck ? recheckResult(recheck, true) : ''
+  const repeated = recheck && ['passed', 'failed'].includes(recheck.state) ? result : ''
+  const answer = issue.lastAction ? ` (${actionLabel(issue.lastAction)})` : ''
+  const author = issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote}` : ''
+  const reviewer = issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : ''
+  const said = [
+    issue.plain,
+    issue.authorPlain ? `${view.roles.author}: ${issue.authorPlain}` : '',
+    ...(recheck ? [author, result, reviewer] : [reviewer, author]),
+    ruling,
+    [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
+      .filter(Boolean).join(' · '),
+  ].filter(Boolean)
+  if (!said.length) return null
+  return (
+    <Box flexDirection="column" {...(plain ? {} : { paddingLeft: 'md' as const, gap: 'xs' as const })}>
+      {recheck?.checks.slice(0, CHECK_PREVIEW).map((check, n) => (
+        <Box key={`failure-${issue.id}-${n}`} flexDirection="column">
+          <Text wrap="wrap">{locale.checkNote(recheck.round, oneLine(check.note) || locale.verificationChecks.failed)}</Text>
+          <Text dimColor wrap="wrap">{`${checkCommand(check.command)} (exit ${check.exit})`}</Text>
+        </Box>
+      ))}
+      {recheck && recheck.checks.length > CHECK_PREVIEW
+        ? <Text dimColor wrap="wrap">{locale.checksLeft(recheck.checks.length - CHECK_PREVIEW)}</Text> : null}
+      {said.map((text, n) => (
+        <Box key={`said-${issue.id}-${n}`}>
+          <Text {...(text === repeated ? {} : { color: 'subtle' as const })} wrap="wrap">{text}</Text>
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
+function plainRechecks(kit: PaneKit, view: DuetView) {
+  const { Box, Text } = kit
+  return view.issues.filter(i => i.recheck).map(issue => (
+    <Box key={`issue-${issue.id}`} flexDirection="column">
+      <Text dimColor wrap="wrap">{[issue.id, issue.title, issueResult(issue)].filter(Boolean).join(' · ')}</Text>
+      {issueHistory(kit, view, issue, '', true)}
+    </Box>
+  ))
+}
+
 function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold) {
   const { Box, Button, Progress, Text } = kit
   const badge = (id: string, severity: string, mark: string, color: ThemeKey) => (
@@ -2458,17 +2570,7 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
     const quote = isClosed ? '' : issue.quoteCheck?.mark === 'MISSING' ? locale.quoteMissing
       : issue.quoteCheck?.mark.startsWith('other_file:') ? locale.quoteOtherFile
       : issue.quoteCheck?.mark.startsWith('partial:') ? locale.quotePartial : ''
-    const answer = issue.lastAction ? ` (${actionLabel(issue.lastAction)})` : ''
-    const said = [
-      issue.plain,
-      issue.authorPlain ? `${view.roles.author}: ${issue.authorPlain}` : '',
-      issue.codexReply ? `${view.roles.reviewer}: ${issue.codexReply}` : '',
-      issue.authorNote ? `${view.roles.author}${answer}: ${issue.authorNote}` : '',
-      view.id === DEMO && issue.id === 'C1' ? `Codex: ${locale.demo.rerun}` : '',
-      issue.id === 'C3' ? ruling : '',
-      [statusLabel(issue.status), issue.parked ? locale.parkedForOwner : '', issue.disputes ? locale.disputes(issue.disputes) : '']
-        .filter(Boolean).join(' · '),
-    ].filter(Boolean)
+    const result = issueResult(issue)
     return (
       <Box key={`issue-${issue.id}`} flexDirection="column">
         <Box gap="sm" alignItems="flex-start">
@@ -2476,19 +2578,11 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
           {badge(issue.id, issue.severity, statusMark(issue), color)}
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
             <Text dimColor={isClosed} wrap="wrap">
-              {`${issue.title}${quote ? ` · ${quote}` : ''}${issue.disputes ? ` ⚔×${issue.disputes}` : ''}`}
+              {`${issue.title}${quote ? ` · ${quote}` : ''}${issue.disputes ? ` ⚔×${issue.disputes}` : ''}${result ? ` · ${result}` : ''}`}
             </Text>
           </Box>
         </Box>
-        {shown && said.length > 0 ? (
-          <Box flexDirection="column" paddingLeft="md" gap="xs">
-            {said.map((text, n) => (
-              <Box key={`said-${issue.id}-${n}`}>
-                <Text color="subtle" wrap="wrap">{text}</Text>
-              </Box>
-            ))}
-          </Box>
-        ) : null}
+        {shown ? issueHistory(kit, view, issue, issue.id === 'C3' ? ruling : '') : null}
       </Box>
     )
   }
@@ -2707,7 +2801,10 @@ function demoView(shown: DuetEscalation) {
     ],
     issues: {
       C1: { id: 'C1', severity: 'high', title: d.empty, status: 'resolved', author: fixed,
-        codexReply: d.repro, history: [{ by: 'codex', body: d.repro }, fixed, { by: 'codex', body: d.rerun }] },
+        recheck: { state: 'passed', round: 1, checks: [
+          { command: 'pytest -q -k test_empty_csv', exit: 1, note: d.repro, again: { round: 2, exit: 0 } },
+        ] },
+        codexReply: d.resolved, history: [{ by: 'codex', body: d.repro }, fixed, { by: 'codex', reply: d.resolved }] },
       C2: { id: 'C2', severity: 'medium', title: d.bom, status: 'withdrawn', author: disputed, history: [disputed] },
       C3: { id: 'C3', severity: 'medium', title: side ? d.contact : d.phone, disputes: 2, status: 'open', author,
         codexReply: d.reviewer(demoPhones.codex), choices: { codex: { text: d.codex }, claude: { text: d.claude } },
@@ -2764,7 +2861,7 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
       </Box>
       {plain ? <Box flexDirection="column">
         {side ? <Text>{`${locale.closedLabel} · ${locale.closedFraction(closed, view.issues.length)}`}</Text> : null}
-        <Text>{`C1 · ${d.empty} · ${d.repro} ${d.fix} ${d.rerun}`}</Text>
+        {plainRechecks(kit, view)}
         <Text>{`C2 · ${d.bom} · ${d.quote}`}</Text>
       </Box> : issuesBlock(kit, view, expanded, toggle)}
       {plain && !side ? null : await detailsBlock($, kit, view, expanded, toggle, '', plain)}
@@ -2879,6 +2976,7 @@ async function preferredLanguage($: EngineInterface) {
 export const register: Register = (on, options) => {
   locale = options.language === 'ru' ? ru : options.language === 'zh' ? zh : en
   on('session.start', async ($, e, next) => {
+    windowFolder = e.cwd
     let language = await languageOption($, options.language)
     if (language !== 'en' && language !== 'ru' && language !== 'zh') {
       const code = (await preferredLanguage($)).toLowerCase()
@@ -3219,8 +3317,9 @@ export const register: Register = (on, options) => {
         {evidence}
         {requestIssues.length ? <Box flexDirection="column">
           <Text>{locale.issuesHeading}</Text>
-          {requestIssues.map((issue) => <Text key={`issue-${issue.id}`}>{`${issue.id} · ${issue.title}`}</Text>)}
+          {requestIssues.map((issue) => <Text key={`issue-${issue.id}`} wrap="wrap">{[issue.id, issue.title, failedFixes(issue)].filter(Boolean).join(' · ')}</Text>)}
         </Box> : null}
+        {plainRechecks(kit, view)}
       </Box>
     )
   })

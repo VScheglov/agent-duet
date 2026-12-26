@@ -909,7 +909,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   const r1 = duet(['start', '--kind', 'file', '--subject', 'spec.md'], { cwd: tmp, env });
   assert.equal(r1.code, 0, r1.err);
   assertCheckDirectoryRule(calls()[0].prompt);
-  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '2009baba151fe3aa97165b2097607fabe92eaca67561cbb54456480ce7852ac3',
+  assert.equal(promptHash(calls()[0].prompt.replaceAll(tmp, '<tmp>')), '97f6a5b150018be4ea3ec3901f888026b2e0592ec7233b39d323458bad3b7e13',
     'a review without a language keeps the default prompt');
   assert.match(calls()[0].prompt, /<subject_file path="spec.md">\n# Spec/);
   assert.match(calls()[0].prompt, /working directory[^\n]*HEAD[^\n]*uncommitted/i);
@@ -921,7 +921,7 @@ await test('file review: the second round carries a unified diff of the edits', 
   assert.equal(r2.code, 0, r2.err);
   const second = calls()[1];
   assert.equal(second.args[1], 'resume');
-  assert.equal(promptHash(second.prompt.replaceAll(tmp, '<tmp>')), 'ad22922ab191a3e13aa68be52f11b9beb6ef044a3614daf5920db4b1164a2282',
+  assert.equal(promptHash(second.prompt.replaceAll(tmp, '<tmp>')), 'c8089ae1eace3b9a39343f6c0eadfb9bce1a77fae0467ea4728e5aa1df08f36a',
     'a resumed file review keeps the default round-2 prompt');
   assert.equal(second.prompt.match(/<subject_file\b/g)?.length, 1);
   assert.doesNotMatch(second.prompt, /Simplified Chinese/, 'a session without a saved language keeps its original behavior');
@@ -1410,6 +1410,7 @@ await test('C6: owner decisions at the limit end the review even when the histor
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Decision: DONE/);
   assert.equal(state(sid).phase, 'done');
+  assert.equal(state(sid).issues.C1.failedFixes, 0);
 });
 
 // ---- build mode: Codex implements in a worktree on its own branch, Claude reviews
@@ -1693,11 +1694,66 @@ function approveBuild(sid, issues = []) {
   return r;
 }
 
+await test('continuation: each fix works and a new issue appears every round until the limit', () => {
+  const steps = [1, 2, 3, 4].map(n => turn('revise', [
+    ...(n > 1 ? [issue(`C${n - 1}`, 'resolved')] : []), issue(`C${n}`, 'open'),
+  ]));
+  scriptCodex(steps);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js', '--max-rounds', '4'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  for (const id of ['C1', 'C2', 'C3']) {
+    const r = duet(['reply', '--session', sid, '--responses', '-'], {
+      env: realPolicy, input: responses('Edited.', [{ id, action: 'fixed', note: 'Fixed.' }]),
+    });
+    assert.equal(r.code, 0, r.err);
+    assert.doesNotMatch(r.out, /stall:/);
+    assert.equal(state(sid).issues[id].status, 'resolved');
+  }
+  assert.equal(state(sid).decision.cause, 'round-limit');
+  assert.deepEqual(state(sid).rounds.map(r => r.open), [1, 1, 1, 1]);
+});
+
+await test('failed fixes: a 0.22.0 review counts only rejected fixes across omissions, disputes, retry and reopening', () => {
+  const open = turn('revise', [issue('C1', 'open')]);
+  scriptCodex([open, open, turn('revise', []), open, { interrupt: true }, open,
+    turn('revise', [issue('C1', 'resolved')]), open, open, turn('approve', [issue('C1', 'withdrawn')])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const old = state(sid);
+  delete old.issues.C1.failedFixes;
+  fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(old));
+  const status = duet(['status', '--session', sid], { env: realPolicy });
+  assert.equal(status.code, 0, status.err);
+  assert.doesNotMatch(status.out, /failed fixes:/);
+  const reply = (action = 'fixed', expected = 0) => {
+    const input = responses('Checked.', [{ id: 'C1', action, note: 'See the spec.', choice: 'Keep CSV', plain: 'Everyone can open CSV.' }]);
+    const result = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+    assert.equal(result.code, expected, result.err);
+    return state(sid).issues.C1;
+  };
+  assert.equal(reply().failedFixes, 1);
+  assert.equal(reply().failedFixes, 1, 'the reviewer omitted C1');
+  const disputed = reply('disputed');
+  assert.deepEqual([disputed.failedFixes, disputed.disputes], [1, 1]);
+  assert.equal(reply('fixed', 1).failedFixes, 1, 'no reply yet');
+  const retry = duet(['retry', '--session', sid], { env: realPolicy });
+  assert.equal(retry.code, 0, retry.err);
+  assert.equal(state(sid).issues.C1.failedFixes, 2);
+  const reopened = reply();
+  assert.equal(state(sid).rounds.at(-1).kind, 'clarification');
+  assert.deepEqual([reopened.reopened, reopened.failedFixes], [1, 0]);
+  assert.equal(reply().failedFixes, 1);
+  const closed = reply();
+  assert.deepEqual([closed.status, closed.failedFixes], ['withdrawn', 0]);
+});
+
 function stalledFile() {
   const first = [issue('C1', 'open'), issue('C2', 'open')];
   const next = [issue('C1', 'open', 'high', { plain: '  People lose\ntheir names. ' }),
     issue('C3', 'open', 'medium', { title: 'Request: Missing dates' })];
-  scriptCodex([turn('revise', first), turn('revise', first), turn('revise', [...next, issue('C2', 'resolved')]),
+  scriptCodex([...Array(3).fill(turn('revise', first)), turn('revise', [...next, issue('C2', 'resolved')]),
     ...Array(3).fill(turn('revise', next))]);
   const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
   assert.equal(start.code, 0, start.err);
@@ -1710,8 +1766,12 @@ function stalledFile() {
     return result.out;
   };
   answer(first, 'First pass.');
-  const stop = answer(first, 'Second pass.');
-  assert.deepEqual(state(sid).rounds.map(r => r.open), [2, 2, 2]);
+  const second = answer(first, 'Second pass.');
+  assert.doesNotMatch(second, /stall:/);
+  assert.match(second, /failed fixes: 2/);
+  const stop = answer(first, 'Third pass.');
+  assert.deepEqual(state(sid).rounds.map(r => r.open), [2, 2, 2, 2]);
+  assert.deepEqual(Object.values(state(sid).issues).map(i => i.failedFixes), [3, 0, 0]);
   assert.equal(state(sid).phase, 'awaiting-author');
   assert.equal(state(sid).issues.C3.author, null);
   assert.match(stop, /stall:.*\n[\s\S]*answer every open issue first.*reply starts no round/i);
@@ -1724,20 +1784,21 @@ await test('continuation: answer before asking, resume once and count only later
   assert.match(send('--as-is').err, /escalated.*status/);
   const question = fix();
   assert.equal(state(sid).phase, 'escalated');
-  assert.equal(calls().length, 3);
-  assert.match(question, /Continue the review.*\nNo dispute/);
+  assert.equal(calls().length, 4);
+  assert.match(question, /Continue the review.*\nC1 is still open after 3 fixes, and the number of open issues has not fallen for two rounds\./);
   assert.match(question, /\[high\] People lose their names\.\n- C3 \[medium\] Missing dates/);
   assert.doesNotMatch(question, /no answer yet|Restored names|Choice:/);
-  for (const option of ['--max-rounds 6', '--as-is']) assert.ok(question.includes(`reply --session ${sid} ${option}`));
+  for (const option of ['--max-rounds 7', '--as-is']) assert.ok(question.includes(`reply --session ${sid} ${option}`));
   assert.match(duet(['report', '--session', sid]).out, /### C1 .*\nPeople lose their names\./);
-  const go = send('--max-rounds', '6');
+  const go = send('--max-rounds', '7');
   assert.equal(go.code, 0, go.err);
-  assert.equal(calls().length, 4);
-  assert.match(calls()[3].prompt, /Revised the document\.[\s\S]*C1 .*Restored names and dates\.[\s\S]*C3 /s);
+  assert.equal(calls().length, 5);
+  assert.equal(state(sid).issues.C1.failedFixes, 4);
+  assert.match(calls()[4].prompt, /Revised the document\.[\s\S]*C1 .*Restored names and dates\.[\s\S]*C3 /s);
   assert.doesNotMatch(go.out, /stall:/);
   assert.doesNotMatch(fix(), /stall:/);
   assert.match(fix(), /stall:/);
-  assert.equal(state(sid).round, 6);
+  assert.equal(state(sid).round, 7);
   fix();
   assert.equal(send('--as-is').code, 0);
   for (const cmd of ['status', 'report']) {
@@ -1746,7 +1807,7 @@ await test('continuation: answer before asking, resume once and count only later
     assert.doesNotMatch(out, /Still open/);
   }
   assert.equal(state(sid).requestRuling, undefined, 'without a brief there is no request to settle');
-  assert.equal(calls().length, 6);
+  assert.equal(calls().length, 7);
 });
 
 for (const more of [false, true]) {
@@ -1757,22 +1818,24 @@ for (const more of [false, true]) {
     old.decision = { action: 'escalate', cause: 'policy', reason: 'stall: open issue count has not fallen for 2 consecutive rounds', issues: ['C1', 'C3'] };
     for (const i of Object.values(old.issues)) {
       delete i.plain;
+      delete i.failedFixes;
+      delete i.lastFailedFixRound;
       for (const h of i.history) delete h.plain;
     }
     fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(old));
     assert.match(duet(['status', '--session', sid]).out, /Continue the review/);
     if (more) {
-      const early = send('--max-rounds', '6');
+      const early = send('--max-rounds', '7');
       assert.equal(early.code, 2);
       assert.match(early.err, /answer C1, C3 first.*--responses - together with --max-rounds.*No round was started/);
-      assert.equal(calls().length, 3);
-      assert.match(duet(['status', '--session', sid]).out, /No dispute[\s\S]*Open now:[\s\S]*has not answered C1, C3[\s\S]*--responses - --max-rounds 6/);
+      assert.equal(calls().length, 4);
+      assert.match(duet(['status', '--session', sid]).out, /No dispute[\s\S]*Open now:[\s\S]*has not answered C1, C3[\s\S]*--responses - --max-rounds 7/);
     }
     assert.match(fix(), /Continue the review/);
-    const result = more ? send('--max-rounds', '6') : send('--as-is');
+    const result = more ? send('--max-rounds', '7') : send('--as-is');
     assert.equal(result.code, 0, result.err);
-    assert.equal(calls().length, more ? 4 : 3);
-    if (more) assert.match(calls()[3].prompt, /C3 .*Missing dates/);
+    assert.equal(calls().length, more ? 5 : 4);
+    if (more) assert.match(calls()[4].prompt, /C3 .*Missing dates/);
     else assert.equal(state(sid).phase, 'done');
   });
 }
@@ -1892,22 +1955,27 @@ await test('continuation: an owner ruling after DONE does not wave through an ed
 
 await test('continuation: updating a build review and hook drift after acceptance both need permission for a turn', () => {
   const step = author('Changed.', ['C1', 'C2'].map(id => ({ id, action: 'fixed', note: 'Edited.' })));
-  const { dir, sid } = approvalBuild({ steps: [step, step, author('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Restored.' }])] });
+  const { dir, sid } = approvalBuild({ steps: [step, step, step, author('Fixed.', [{ id: 'C1', action: 'fixed', note: 'Restored.' }])] });
   const review = (...issues) => duet(['review', '--session', sid, '--issues', '-'], { env: realPolicy, input: reviewJSON('revise', issues) });
-  for (let n = 0; n < 3; n++) assert.equal(review(reviewIssue('C1', 'open'), reviewIssue('C2', 'open')).code, 0);
+  for (let n = 0; n < 4; n++) assert.equal(review(reviewIssue('C1', 'open'), reviewIssue('C2', 'open')).code, 0);
   assert.equal(state(sid).decision.question, 'continue');
+  assert.deepEqual(Object.values(state(sid).issues).map(i => i.failedFixes), [3, 3]);
   const dropped = review(reviewIssue('C1', 'open'), reviewIssue('C2', 'withdrawn', { owner: true, reply: 'Owner decision: leave it.' }));
   assert.equal(dropped.code, 0, dropped.err);
   assert.deepEqual([state(sid).phase, state(sid).decision.question, state(sid).decision.issues], ['escalated', 'continue', ['C1']]);
-  assert.equal(calls().length, 3);
+  assert.deepEqual(Object.values(state(sid).issues).map(i => i.failedFixes), [3, 0], 'another review does not count the same fix twice');
+  const ruled = review(reviewIssue('C1', 'open', { owner: true, reply: 'Owner decision: restore names.' }));
+  assert.equal(ruled.code, 0, ruled.err);
+  assert.equal(state(sid).issues.C1.failedFixes, 0, 'a ruling resets the counter even when the issue stays open');
+  assert.equal(calls().length, 4);
   assert.equal(duet(['review', '--session', sid, '--as-is'], { env: realPolicy }).code, 0);
   fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nprintf "hook edit\\n" >> reviewed.txt\ngit add reviewed.txt\n', { mode: 0o755 });
   assert.match(duet(['finish', '--session', sid], { env: gitIdentity }).out, /commit hooks/);
   assert.equal(state(sid).phase, 'awaiting-review');
   assert.match(review(reviewIssue('C1', 'open')).out, /Continue the build/);
-  assert.equal(calls().length, 3);
-  assert.equal(duet(['review', '--session', sid, '--max-rounds', '7'], { env: realPolicy }).code, 0);
   assert.equal(calls().length, 4);
+  assert.equal(duet(['review', '--session', sid, '--max-rounds', '8'], { env: realPolicy }).code, 0);
+  assert.equal(calls().length, 5);
 });
 
 await test('continuation: a review the owner ended needs --max-rounds for another turn', () => {
@@ -1915,11 +1983,11 @@ await test('continuation: a review the owner ended needs --max-rounds for anothe
   const file = path.join(cwd, 'reviewed.txt');
   fs.writeFileSync(file, 'draft\n');
   const one = turn('revise', [issue('C1', 'open')]);
-  scriptCodex([one, one, { ...one, write: { 'reviewed.txt': 'draft\nformatted by a check\n' } }, turn('approve', [issue('C1', 'resolved')])]);
+  scriptCodex([one, one, one, { ...one, write: { 'reviewed.txt': 'draft\nformatted by a check\n' } }, turn('approve', [issue('C1', 'resolved')])]);
   const sid = sessionId(duet(['start', '--kind', 'code', '--max-rounds', '5'], { cwd, env: realPolicy }).out);
   const command = (cmd, input, ...args) => duet([cmd, '--session', sid, ...args], { cwd, env: realPolicy, input });
   const input = responses('Edited.', [{ id: 'C1', action: 'fixed', note: 'Edited.' }]);
-  for (let n = 0; n < 3; n++) assert.equal(command('reply', input, '--responses', '-').code, 0);
+  for (let n = 0; n < 4; n++) assert.equal(command('reply', input, '--responses', '-').code, 0);
   const end = command('reply', '', '--as-is');
   assert.equal(end.code, 0, end.err);
   assert.doesNotMatch(end.out, /Undo|apply .*-R|Approval does not cover/, 'the owner accepted these files');
@@ -1927,14 +1995,14 @@ await test('continuation: a review the owner ended needs --max-rounds for anothe
   assert.equal(command('verify').code, 0);
   fs.appendFileSync(file, 'later\n');
   const verify = command('verify');
-  assert.match(verify.out, /The owner ended this review, so another round requires --max-rounds 4\. Get the owner's explicit permission/);
+  assert.match(verify.out, /The owner ended this review, so another round requires --max-rounds 5\. Get the owner's explicit permission/);
   assert.match(verify.out, /^note: <evidence>\nchoice:\nplain:$/m);
   const refused = command('reply', input, '--responses', '-');
   assert.equal(refused.code, 2);
   assert.match(refused.err, /the owner ended this review\. Another round needs the owner's explicit permission/);
-  assert.equal(calls().length, 3);
-  assert.equal(command('reply', input, '--responses', '-', '--max-rounds', '4').code, 0);
   assert.equal(calls().length, 4);
+  assert.equal(command('reply', input, '--responses', '-', '--max-rounds', '5').code, 0);
+  assert.equal(calls().length, 5);
 });
 
 await test('continuation: a settled deadlock and an allowed round start the counts afresh', () => {
@@ -2011,22 +2079,48 @@ await test('continuation: a long plain sentence stays whole and a runaway one en
   assert.ok(C2.plain.length <= 300 && C2.plain.endsWith('word…'), C2.plain.slice(-12));
 });
 
+await test('failed fixes: a ruling on a parked issue restarts the count when the author acts on it', () => {
+  scriptCodex(Array(8).fill(turn('revise', [issue('C1', 'open')])));
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const answer = (action, count) => {
+    const input = responses('Checked.', [{ id: 'C1', action, note: 'Adjusted the format.', choice: 'Keep CSV', plain: 'Everyone can open CSV.' }]);
+    const result = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+    assert.equal(result.code, 0, result.err);
+    const { issues, decision } = state(sid);
+    assert.equal(issues.C1.failedFixes, count);
+    return decision.cause;
+  };
+  answer('fixed', 1);
+  answer('fixed', 2);
+  assert.equal(answer('needs-user', 2), 'parked');
+  assert.equal(answer('needs-user', 2), 'parked');
+  assert.notEqual(answer('fixed', 1), 'stall');
+  assert.notEqual(answer('fixed', 2), 'stall');
+  assert.equal(answer('fixed', 3), 'stall');
+});
+
 await test('continuation: a final owner ruling settles a parked issue before the limit without another turn', () => {
   const open = [issue('C1', 'open')];
-  scriptCodex([turn('revise', open), turn('revise', open)]);
+  scriptCodex(Array(3).fill(turn('revise', open)));
   const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
   const sid = sessionId(start.out);
   const answer = r => duet(['reply', '--session', sid, '--responses', '-'], {
     env: realPolicy, input: responses('Checked the format.', [{ id: 'C1', ...r }]),
   });
+  assert.equal(answer({ action: 'fixed', note: 'Changed the name.' }).code, 0);
+  assert.equal(state(sid).issues.C1.failedFixes, 1);
   const park = answer({ action: 'needs-user', choice: 'Keep both names',
     plain: 'People will recognize their old reports.', note: 'Two formats were requested.' });
   assert.match(park.out, /Needs the owner's decision/);
+  assert.equal(state(sid).issues.C1.failedFixes, 1);
   const settled = answer({ action: 'owner-decided', note: 'Keep both names.' });
   assert.equal(settled.code, 0, settled.err);
   assert.equal(state(sid).issues.C1.status, 'withdrawn');
+  assert.equal(state(sid).issues.C1.failedFixes, 0);
   assert.match(duet(['status', '--session', sid]).out, /Decision: DONE/);
-  assert.equal(calls().length, 2);
+  assert.equal(calls().length, 3);
 });
 
 await test('continuation: a build with no changes records acceptance without claiming approval', () => {
@@ -2050,7 +2144,7 @@ await test('continuation: a build with no changes records acceptance without cla
 for (const limit of [1, 10]) {
   await test(`continuation: a build at limit ${limit} resumes the saved review and finish records open issues`, () => {
     const step = author('Changed.', [{ id: 'C1', action: 'fixed', note: 'Edited the file.' }]);
-    const stop = limit === 1 ? 1 : 3;
+    const stop = limit === 1 ? 1 : 4;
     const { dir, sid, branch } = approvalBuild({ maxRounds: limit, steps: Array(stop + 2).fill(step) });
     const input = reviewJSON('revise', [reviewIssue('C1', 'open', { plain: 'Reports lose dates.' })]);
     const review = (...args) => duet(['review', '--session', sid, ...args], { env: realPolicy, input });
@@ -3505,7 +3599,7 @@ await test('request ruling: a review narrowing without issues can be settled and
   assert.match(report, /Owner decision \(final\).*The owner accepts CSV only/);
   const next = duet(['reply', '--session', sid, '--responses', '-'], { input: responses('Check CSV again.', []), env: realPolicy });
   assert.equal(next.code, 0, next.err);
-  assert.match(next.out, /Decision: CONTINUE — stall:/, 'a ruling does not waive the ordinary stall policy for new issues');
+  assert.match(next.out, /Decision: CONTINUE — open: 1/, 'a new issue after a scope ruling is not a failed fix');
   assert.equal(state(sid).issues.C1.status, 'open');
   assert.ok(calls()[2].prompt.includes(decision));
 });
@@ -3713,7 +3807,7 @@ await test('request rulings may be recorded before escalation and cannot be forg
 for (const cause of ['stall', 'request-check']) {
   await test(`review ${cause}: raising the limit lets the reviewer respond before the policy runs`, () => {
     const scope = cause === 'request-check';
-    const rounds = scope ? 1 : 3;
+    const rounds = scope ? 1 : 4;
     const pending = scope ? turn('approve', [], { status: 'narrowed', notes: 'JSON is missing.' })
       : turn('revise', [issue('C1', 'open')]);
     scriptCodex([...Array(rounds).fill(pending), turn('approve', scope ? [] : [issue('C1', 'resolved')], matchingRequest)]);
@@ -5649,31 +5743,269 @@ function receiptReview(checks, gaps = [], commands = []) {
     report: fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8') };
 }
 
-await test('verification: a review links only explained failures to issues in that reply', () => {
+await test('verification: a review links passes and explained failures only to issues in that reply', () => {
   const checks = [
     { ...check('pytest -q', 'failed', 'pytest is not installed.'), issue: '' },
     { ...check('npm test', 'failed', 'Unit test failed.'), issue: '' },
     { ...check('node repro.mjs', 'failed', 'Expected rejection of invalid input, got success.'), issue: 'C1' },
     { ...check('make lint', 'failed', 'Expected clean output, got warnings.'), issue: 'C99' },
-    { ...check('make build', 'passed', 'Build succeeded.'), issue: 'C1' },
+    { ...check('make build'), issue: 'C1' },
     check('make legacy', 'failed'),
     { ...check('make empty', 'failed'), issue: 'C1' },
     { ...check('make blank', 'failed', ' \t '), issue: 'C1' },
+    { ...check('make unknown'), issue: 'C99' },
+    { ...check('make skip', 'skipped', 'No database.'), issue: 'C1' },
   ];
-  const commands = checks.map(({ command }, i) => ({ command, exit_code: [127, 1, 1, 1, 0, 1, 1, 1][i] }));
+  const commands = checks.slice(0, -1).map(({ command }, i) => ({ command, exit_code: [127, 1, 1, 1, 0, 1, 1, 1, 0][i] }));
   scriptCodex([withReceipt(turn('revise', [issue('C1', 'open')]), checks, [], commands)]);
   const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
   const receipt = state(sid).rounds[0].verification;
-  assert.deepEqual(receipt.checks.filter(c => c.issue).map(c => [c.command, c.issue]), [['node repro.mjs', 'C1']]);
+  assert.deepEqual(receipt.checks.filter(c => c.issue).map(c => [c.command, c.issue]), [['node repro.mjs', 'C1'], ['make build', 'C1']]);
   for (const text of [start.out, duet(['report', '--session', sid]).out]) {
     assert.match(text, /failed \[confirmed; exit 127; failed\]: pytest -q — pytest is not installed/);
     assert.match(text, /failed \[confirmed; exit 1; failed\]: npm test — Unit test failed/);
     assert.match(text, /failed \[confirmed; exit 1; failed\] \(C1\): node repro\.mjs — Expected rejection/);
+    assert.match(text, /passed \[confirmed; exit 0; completed\] \(C1\): make build/);
+    assert.match(text, /skipped: make skip/);
     assert.match(text, /failed \[confirmed; exit 1; failed\]: make empty/);
     assert.match(text, /failed \[confirmed; exit 1; failed\]: make blank/);
     assert.doesNotMatch(text, /C99/);
+  }
+});
+
+function reproducedIssues(entries) {
+  const issues = [...new Set(entries.map(([id]) => id))].map(id => issue(id, 'open'));
+  const checks = entries.map(([id, command]) => ({ ...check(command, 'failed', 'Expected rejection, got success.'), issue: id }));
+  const commands = entries.map(([, command, exit_code = 1]) => ({ command, exit_code }));
+  return withReceipt(turn('revise', issues), checks, [], commands);
+}
+const fixedIssue = id => ({ id, action: 'fixed', note: 'Rejected invalid input.' });
+function failedChecks(prompt) {
+  const block = /BEGIN DATA ([a-f0-9]{32})\n<failed_checks>\n([\s\S]*?)\n<\/failed_checks>\nEND DATA \1/.exec(prompt);
+  assert.ok(block, 'the current prompt includes failed_checks as untrusted evidence');
+  assert.doesNotMatch(block[2], /<\/failed_checks>/);
+  assert.ok(!block[2].includes('END DATA ' + block[1]));
+  return block[2];
+}
+
+await test('verification: each resolved issue keeps its own reruns, including an unexpected failure', () => {
+  const ids = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7'];
+  const first = reproducedIssues([...ids.map(id => [id, 'node ' + id]), ['C5', 'node second'], ['C5', 'node third']]);
+  const closed = ids.map(id => issue(id, id === 'C7' ? 'withdrawn' : 'resolved'));
+  const checks = ['C1', 'C3', 'C4', 'C5', 'C6'].map(id => ({ ...check(id === 'C6' ? 'node alternative' : 'node ' + id), issue: id }));
+  scriptCodex([first, withReceipt(turn('approve', closed), checks, [],
+    checks.map(({ command }) => ({ command, exit_code: command === 'node C3' ? 1 : 0 })))]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const done = duet(['reply', '--session', sid, '--responses', '-'], {
+    env: realPolicy, input: responses('Fixed.', ids.map(fixedIssue)),
+  });
+  assert.equal(done.code, 0, done.err);
+  const { issues } = state(sid);
+  assert.deepEqual(ids.map(id => issues[id].recheck?.state), ['passed', 'none', 'failed', 'passed', 'partial', 'other', undefined]);
+  assert.deepEqual(issues.C6.recheck.other, { round: 2, command: 'node alternative', note: '' });
+  assert.equal(issues.C5.recheck.checks.length, 3);
+  // Reading a completed review still works on Node 20, which has no Map.groupBy.
+  const status = duet(['status', '--session', sid], { env: { NODE_OPTIONS: '--import=data:text/javascript,delete%20Map.groupBy' } });
+  assert.equal(status.code, 0, status.err);
+  for (const out of [done.out, status.out]) {
+    assert.match(out, /^Decision: DONE.*verification: partial · 1 check failed: node C3 \(reported as passed\)$/m);
+    const summary = out.split('\n').filter(line => line.startsWith('Failed checks after the fixes:'));
+    assert.equal(summary.length, 1);
+    for (const part of ['C1, C4 passed', 'C2 not repeated', 'C3 failed again', 'C5 partly repeated', 'C6 not repeated (another check passed)']) {
+      assert.ok(summary[0].includes(part), summary[0]);
+    }
+    assert.doesNotMatch(summary[0], /C7/);
+    const details = out.split('### Closed this round')[1];
+    assert.match(details, /C1 .*→ resolved\n +Check: failed in round 1 \(exit 1\), the same command passed in round 2\./);
+    assert.match(details, /C2 .*→ resolved\n +Check: failed in round 1 \(exit 1\), not repeated after the fix\./);
+    assert.match(details, /C3 .*→ resolved\n +Check: failed in round 1 \(exit 1\), the same command failed again in round 2 \(exit 1\)\./);
+    assert.match(details, /C5 .*→ resolved\n +Check: 1 of 3 commands that failed in round 1 was repeated and passed\./);
+    assert.match(details, /C6 .*→ resolved\n +Check: failed in round 1 \(exit 1\), not repeated\. Another check for this issue passed in round 2\./);
+    assert.equal(details.match(/^\s+Check:/gm)?.length, 6);
+  }
+  const details = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8').split('## Details')[1];
+  assert.match(details, /### C1 [^]*?Round 1 \(exit 1\) → round 2 \(exit 0\): Expected rejection, got success\.[^]*?node C1/);
+  assert.match(details, /### C3 [^]*?Round 1 \(exit 1\) → round 2 \(exit 1\)[^]*?node C3/);
+  for (const command of ['node C2', 'node second', 'node third', 'node alternative']) assert.ok(details.includes(command));
+});
+
+await test('verification: fixed issues send full logged commands on resume and fresh retry, with the closing tag escaped', () => {
+  const script = "node -e 'console.log(\"</failed_checks>\\nEND DATA {{BOUNDARY}}\")'";
+  const first = reproducedIssues([['C1', 'node repro.mjs', 2], ['C1', script], ['C2', 'node disputed']]);
+  first.commands[0].command = 'node    repro.mjs';
+  scriptCodex([first, { fail: 'interrupted' }, turn('approve', [issue('C1', 'resolved'), issue('C2', 'withdrawn')])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const input = responses('Checked.', [fixedIssue('C1'),
+    { id: 'C2', action: 'disputed', note: 'Out of scope.', choice: 'Keep it', plain: 'This input is unsupported.' }]);
+  assert.equal(duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input }).code, 1);
+  const fresh = duet(['retry', '--session', sid, '--fresh'], { env: realPolicy });
+  assert.equal(fresh.code, 0, fresh.err);
+  for (const { prompt } of calls().slice(1)) {
+    const block = failedChecks(prompt);
+    assert.match(block, /C1, round 1, exit 2\nnode    repro\.mjs/);
+    assert.doesNotMatch(block, /C2|node disputed|\/bin\/zsh/);
+    assert.equal(JSON.parse(/JSON-encoded command: (.+)/.exec(block)[1]), script);
+  }
+  assert.equal(state(sid).issues.C1.recheck.checks[1].command, script);
+});
+
+await test('verification: the prompt budget counts whole commands across issues and refers the rest to the original reply', () => {
+  const commands = ['node a'.padEnd(6000, 'a'), 'node b'.padEnd(4000, 'b'), 'node overflow'];
+  scriptCodex([reproducedIssues([['C1', commands[0]], ['C2', commands[1]], ['C2', commands[2]]]),
+    turn('approve', [issue('C1', 'resolved'), issue('C2', 'resolved')])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const input = responses('Fixed.', ['C1', 'C2'].map(fixedIssue));
+  const done = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+  assert.equal(done.code, 0, done.err);
+  const block = failedChecks(calls()[1].prompt);
+  for (const command of commands.slice(0, 2)) assert.ok(block.includes(command));
+  assert.match(block, /C2, round 1, exit 1: see your earlier reply in round 1/);
+  assert.doesNotMatch(block, /node o/);
+  assert.deepEqual(state(sid).issues.C2.recheck.checks.map(c => c.command), commands.slice(1));
+});
+
+await test('verification: a fresh conversation needs every failed command even past the resume budget', () => {
+  const commands = Array.from({ length: 5 }, (_, i) => `node probe${i}`.padEnd(3000, 'x'));
+  scriptCodex([reproducedIssues(commands.map(command => ['C1', command])),
+    { fail: 'interrupted' }, turn('revise', [issue('C1', 'open')]), turn('approve', [issue('C1', 'resolved')])]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const input = responses('Fixed.', [fixedIssue('C1')]);
+  const attempt = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+  assert.equal(attempt.code, 1, attempt.err);
+  const resumed = failedChecks(calls()[1].prompt);
+  assert.equal(resumed.match(/see your earlier reply/g)?.length, 2);
+  const fresh = duet(['retry', '--session', sid, '--fresh'], { env: realPolicy });
+  assert.equal(fresh.code, 0, fresh.err);
+  const next = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+  assert.equal(next.code, 0, next.err);
+  assert.equal(calls()[2].threadId, calls()[3].threadId);
+  for (const { prompt } of calls().slice(2)) {
+    const restored = failedChecks(prompt);
+    assert.doesNotMatch(restored, /see your earlier reply/);
+    for (const command of commands) assert.ok(restored.includes(command));
+  }
+});
+
+await test('verification: an older document compared with the working file stays in failed_checks and the rerun', () => {
+  const first = turn('revise', [issue('C1', 'open')]);
+  scriptCodex([first]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const command = `node compare.js "${state(sid).rounds[0].snapshot.docs[0].snap}" a.js`;
+  const second = reproducedIssues([['C2', command]]);
+  second.reply.issues.unshift(issue('C1', 'resolved'));
+  const third = withReceipt(turn('approve', [issue('C2', 'resolved')]),
+    [{ ...check(command), issue: 'C2' }], [], [{ command, exit_code: 0 }]);
+  fs.writeFileSync(scriptFile, JSON.stringify([first, second, third]));
+  for (const id of ['C1', 'C2']) {
+    const input = responses('Fixed.', [fixedIssue(id)]);
+    const result = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+    assert.equal(result.code, 0, result.err);
+  }
+  assert.equal(failedChecks(calls()[2].prompt), `C2, round 2, exit 1\n${command}`);
+  assert.equal(state(sid).issues.C2.recheck.state, 'passed');
+});
+
+await test('verification: reopening invalidates a pass from the earlier closure', () => {
+  scriptCodex([
+    reproducedIssues([['C1', 'node first']]),
+    withReceipt(turn('revise', [issue('C1', 'resolved'), issue('C2', 'open')]),
+      [check('node first')], [], [{ command: 'node first', exit_code: 0 }]),
+    turn('revise', [issue('C1', 'open'), issue('C2', 'resolved')]),
+    turn('approve', [issue('C1', 'resolved')]),
+  ]);
+  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const answer = id => {
+    const input = responses('Fixed.', [fixedIssue(id)]);
+    const result = duet(['reply', '--session', sid, '--responses', '-'], { env: realPolicy, input });
+    assert.equal(result.code, 0, result.err);
+    return result.out;
+  };
+  assert.match(answer('C1'), /the same command passed in round 2/);
+  answer('C2');
+  assert.equal(state(sid).issues.C1.recheck, undefined);
+  assert.match(answer('C1'), /^Failed checks after the fixes: C1 not repeated$/m);
+  assert.equal(failedChecks(calls()[3].prompt), 'C1, round 1, exit 1\nnode first');
+  assert.equal(state(sid).issues.C1.recheck.checks[0].again, null);
+});
+
+await test('verification: ending a plan as is keeps earlier results, omitting reopened and legacy closures', () => {
+  scriptCodex([
+    reproducedIssues([['C1', 'node first'], ['C2', 'node second'], ['C3', 'node third']]),
+    turn('revise', [issue('C1', 'resolved'), issue('C2', 'open'), issue('C3', 'resolved')]),
+    withReceipt(turn('revise', [issue('C1', 'open'), issue('C2', 'resolved'), issue('C3', 'resolved')]),
+      [check('node second')], [], [{ command: 'node second', exit_code: 0 }]),
+    turn('revise', [issue('C1', 'open')]),
+  ]);
+  const start = duet(['start', '--kind', 'plan', '--subject', 'a.js', '--max-rounds', '4'], { env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  function answer(...ids) {
+    const result = duet(['reply', '--session', sid, '--responses', '-'], {
+      env: realPolicy, input: responses('Updated.', ids.map(fixedIssue)),
+    });
+    assert.equal(result.code, 0, result.err);
+    return result.out;
+  }
+  assert.doesNotMatch(answer('C1', 'C2', 'C3'), /Failed checks after the fixes:/);
+  const saved = state(sid);
+  assert.equal(saved.issues.C1.recheck?.state, 'none');
+  delete saved.issues.C3.recheck; // Closed before this version, even though its failing check was saved.
+  fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(saved));
+  assert.match(answer('C2'), /failed in round 1 \(exit 1\), the same command passed in round 3/);
+  assert.equal(failedChecks(calls()[2].prompt), 'C2, round 1, exit 1\nnode second');
+  assert.equal(state(sid).issues.C1.recheck, undefined);
+  assert.equal(state(sid).issues.C3.recheck, undefined);
+  answer('C1');
+  answer('C1');
+  const done = duet(['reply', '--session', sid, '--as-is'], { env: realPolicy });
+  assert.equal(done.code, 0, done.err);
+  for (const out of [done.out, duet(['status', '--session', sid]).out]) {
+    assert.match(out, /^Decision: DONE.*\nFailed checks after the fixes: C2 passed$/m);
+    assert.doesNotMatch(out, /Closed this round/);
+  }
+});
+
+await test('verification: a failed rerun does not change the code decision, label or approval', () => {
+  const cwd = approvalRepo();
+  fs.writeFileSync(path.join(cwd, 'reviewed.txt'), 'edited\n');
+  let baseline;
+  for (const linked of [false, true]) {
+    const first = reproducedIssues([['C1', 'node repro']]);
+    if (!linked) delete first.reply.checks[0].issue;
+    scriptCodex([first, withReceipt(turn('approve', [issue('C1', 'resolved')]),
+      [{ ...check('node repro', 'failed', 'Now rejects the invalid input with the expected error.'), issue: 'C1' }], [],
+      [{ command: 'node repro', exit_code: 1 }])]);
+    const start = duet(['start', '--kind', 'code'], { cwd, env: realPolicy });
+    assert.equal(start.code, 0, start.err);
+    const sid = sessionId(start.out);
+    const input = responses('Fixed.', [fixedIssue('C1')]);
+    const done = duet(['reply', '--session', sid, '--responses', '-'], { cwd, env: realPolicy, input });
+    assert.equal(done.code, 0, done.err);
+    const { issues, rounds, decision, approval } = state(sid);
+    assert.equal(issues.C1.recheck?.state, linked ? 'failed' : undefined);
+    if (!linked) {
+      assert.equal(failedChecks(calls()[1].prompt), '(none)');
+      assert.doesNotMatch(done.out, /Failed checks after the fixes:|Check: failed in round/);
+    }
+    const result = { decision, label: rounds[1].verification.label, tree: approval.tree, round: approval.round, by: approval.by };
+    baseline ??= result;
+    assert.deepEqual(result, baseline);
+    assert.equal(decision.action, 'done');
+    assert.equal(approval.tree, rounds[1].snapshot.tree);
   }
 });
 
@@ -6463,11 +6795,20 @@ await test('policy 2 before 3: a deadlocked medium does not stop an approved rev
   assert.equal(decision({ verdict: 'approve', open: [iss('C2', 'medium', 2)] }).action, 'done');
 });
 
-await test('policy 4: open count not falling for two rounds is a stall', () => {
+await test('policy 4: a flat count without three failed fixes on one open issue is not a stall', () => {
+  const history = [2, 2, 2].map((open, i) => ({ round: i + 1, open }));
+  const open = [{ ...iss('C1', 'high'), failedFixes: 2 }, iss('C2', 'high')];
+  const parked = [{ ...iss('C3', 'medium'), failedFixes: 3 }];
+  assert.equal(decision({ open, parked, history }).action, 'continue');
+});
+
+await test('policy 4: three failed fixes and no fall for two rounds name only stuck issues but return all open ids', () => {
   const history = [3, 3, 4].map((open, i) => ({ round: i + 1, open }));
-  const d = decision({ open: [iss('C1', 'high')], history });
-  assert.equal(d.action, 'escalate');
-  assert.equal(d.reason, 'stall: open issue count has not fallen for 2 consecutive rounds');
+  const open = [3, 1, 0, 5].map((failedFixes, i) => ({ ...iss(`C${i + 1}`, 'high'), failedFixes }));
+  const d = decision({ open, history });
+  assert.deepEqual([d.action, d.cause, d.issues], ['escalate', 'stall', ['C1', 'C2', 'C3', 'C4']]);
+  assert.deepEqual(d.stuck, ['C1', 'C4']);
+  assert.equal(d.reason, 'stall: C1, C4 still open after 3 or more fixes, and the open issue count has not fallen for 2 consecutive rounds');
 });
 
 await test('policy 4: no open issues is never a stall, whatever the history', () => {
@@ -6475,12 +6816,13 @@ await test('policy 4: no open issues is never a stall, whatever the history', ()
   assert.equal(decision({ open: [], history: flat }).action, 'continue');
 });
 
-await test('policy 4: progress or too little history is not a stall', () => {
+await test('policy 4: progress or too little history is not a stall even after three failed fixes', () => {
+  const open = [{ ...iss('C1', 'high'), failedFixes: 3 }];
   const falling = [3, 3, 2].map((open, i) => ({ round: i + 1, open }));
-  const d = decision({ open: [iss('C1', 'high')], history: falling });
+  const d = decision({ open, history: falling });
   assert.equal(d.action, 'continue');
   assert.equal(d.reason, 'open: 1, including critical/high: 1');
-  assert.equal(decision({ round: 2, open: [iss('C1', 'high')], history: [{ round: 1, open: 1 }, { round: 2, open: 1 }] }).action, 'continue');
+  assert.equal(decision({ round: 2, open, history: [{ round: 1, open: 1 }, { round: 2, open: 1 }] }).action, 'continue');
 });
 
 await agyTests(test, tmp);

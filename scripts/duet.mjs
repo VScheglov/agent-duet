@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { confirmVerification, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
+import { confirmVerification, issueRecheck, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
 import { checkQuotes, quoteCheckLine, recitesQuote } from './quotes.mjs';
 import { claimSessionDir, duetEnv, stateRoot } from './config.mjs';
 import { AGY_BIN, AGY_READ_ONLY, EFFORTS as AGY_EFFORTS, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
@@ -1543,7 +1543,32 @@ function toolingNote(st, largeDocs) {
     + `caches and build output are fine. For anything heavier (installing dependencies, generating code), ${copy} ${keychain}`;
 }
 
-function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false) {
+function failedChecks(st, responses, threadId) {
+  let remaining = 10_000;
+  const lines = [];
+  for (const { id, action } of responses) {
+    if (action !== 'fixed') continue;
+    const evidence = issueRecheck(st.rounds, st.issues[id]);
+    if (!evidence) continue;
+    // Even after resuming a fresh thread, the original reply may belong to a different conversation.
+    const canRefer = threadId && st.rounds.find(r => r.n === evidence.round)?.threadId === threadId;
+    for (const { command, exit } of evidence.checks) {
+      const label = `${id}, round ${evidence.round}, exit ${exit}`;
+      // Preserve the exact script even when it contains the block's own closing tag.
+      const script = /<\/failed_checks\b/i.test(command)
+        ? 'JSON-encoded command: ' + JSON.stringify(command).replaceAll('<', '\\u003c') : command;
+      if (canRefer && script.length > remaining) {
+        lines.push(`${label}: see your earlier reply in round ${evidence.round}.`);
+      } else {
+        lines.push(`${label}\n${script}`);
+        remaining -= script.length;
+      }
+    }
+  }
+  return lines.join('\n\n') || '(none)';
+}
+
+function buildPrompt(st, round, snap, prev, payload, copies, { contextOnly = false, threadId } = {}) {
   const subject = st.kind === 'code' ? codeSubject(st, snap, prev) : docSubject(st, snap, prev, copies, contextOnly);
   if (round === 1) {
     if (subject.empty && !contextOnly) {
@@ -1580,6 +1605,7 @@ function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false
     SUBJECT_HEADER: subject.header,
     CHANGES: String(payload.changes || '').trim() || '(no summary given)',
     RESPONSES: responses.join('\n') || '(no issues were open: re-review the current state)',
+    FAILED_CHECKS: failedChecks(st, payload.responses, threadId),
     DELTA: subject.delta,
     NEXT_ID: nextId(st),
     SUBJECT_BODY: subject.body,
@@ -2197,6 +2223,8 @@ function refreshChoices(issue) {
 }
 
 function recordAnswer(issue, { action, note, choice, plain }, round, by) {
+  // An answer to a parked issue relays the owner's ruling.
+  if (issue.parked && action !== 'needs-user') issue.failedFixes = 0;
   issue.author = { action, note, round, ...(plain ? { plain } : {}) };
   issue.parked = action === 'needs-user';
   if (!contestedAnswer(action)) issue.disputes = 0;
@@ -2243,7 +2271,7 @@ function applyResponses(st, payload) {
   }
 }
 
-function mergeReply(st, reply, round) {
+function mergeReply(st, reply, round, clarification = false) {
   const added = [];
   const closed = [];
   const seen = new Set();
@@ -2266,6 +2294,7 @@ function mergeReply(st, reply, round) {
         status: 'open',
         parked: false,
         disputes: 0,
+        failedFixes: 0,
         reopened: 0,
         openedRound: round,
         closedRound: null,
@@ -2288,7 +2317,7 @@ function mergeReply(st, reply, round) {
     const action = issue.author?.action;
     if (owner) {
       // The reviewer relays the owner's ruling: final, it unparks the issue and ends the dispute.
-      Object.assign(issue, { parked: false, disputes: 0, ownerRuled: true, ownerRuling: ruling });
+      Object.assign(issue, { parked: false, disputes: 0, failedFixes: 0, ownerRuled: true, ownerRuling: ruling });
       issue.history.push({ round, by: 'duet', note: `owner decision relayed by the reviewer → ${status}` });
     } else {
       if (action === 'owner-decided' && status === 'open') status = 'withdrawn'; // the owner's word is final
@@ -2298,12 +2327,21 @@ function mergeReply(st, reply, round) {
         status = 'open';
       }
       const answerRound = st.kind === 'build' ? round : round - 1;
-      if (status === 'open' && issue.status === 'open' && action === 'disputed'
-        && issue.author.round === answerRound && issue.lastDisputeRound !== answerRound) {
-        issue.disputes += 1;
-        issue.lastDisputeRound = answerRound;
+      if (status === 'open' && issue.status === 'open' && issue.author?.round === answerRound) {
+        if (action === 'disputed' && issue.lastDisputeRound !== answerRound) {
+          issue.disputes += 1;
+          issue.lastDisputeRound = answerRound;
+        }
+        // Several build reviews can address the same answer, even after an owner ruling.
+        if (action === 'fixed' && !clarification && !issue.parked
+          && issue.lastFailedFixRound !== answerRound && issue.ownerRuling?.round !== answerRound) {
+          issue.failedFixes = (issue.failedFixes ?? 0) + 1;
+          issue.lastFailedFixRound = answerRound;
+        }
       }
     }
+    if (status !== 'open' || issue.status !== 'open') issue.failedFixes = 0;
+    if (status !== 'resolved') delete issue.recheck;
     if (status === 'open' && issue.status !== 'open') {
       issue.reopened += 1;
       issue.closedRound = null;
@@ -2341,7 +2379,7 @@ function mergeReply(st, reply, round) {
   for (const issue of Object.values(st.issues)) {
     if (seen.has(issue.id) || issue.status !== 'open' || issue.openedRound >= round) continue;
     if (issue.author?.action === 'owner-decided') {
-      Object.assign(issue, { status: 'withdrawn', closedRound: round, parked: false, plain: '' });
+      Object.assign(issue, { status: 'withdrawn', closedRound: round, parked: false, failedFixes: 0, plain: '' });
       closed.push(issue.id);
       recordPosition(issue, { round, by: 'duet', status: 'withdrawn', note: 'owner decision is final' });
     } else if (!issue.parked) {
@@ -2390,6 +2428,7 @@ function buildView(st, reply) {
     severity: i.severity,
     title: i.title,
     disputes: i.disputes,
+    failedFixes: i.failedFixes ?? 0,
     lastAction: i.author?.action ?? null,
     openedRound: i.openedRound,
   });
@@ -2422,6 +2461,7 @@ async function decide(st, reply, ownerOverride = false) {
     cause: d.action === 'escalate' ? policyCause(d) : 'policy',
     reason: String(d.reason || '').trim() || '(no reason given)',
     issues: Array.isArray(d.issues) ? d.issues : [],
+    ...(d.cause === 'stall' && Array.isArray(d.stuck) ? { stuck: d.stuck } : {}),
   };
   if (st.kind === 'build' && reply.issues.some((issue) => issue.owner && issue.status === 'open')) {
     const reason = `the owner ruled; ${engineName(st)} acts on it`;
@@ -2651,7 +2691,7 @@ function restoreContext(st, round, initial, current) {
   const next = firstBlock(current);
   return `This is a new conversation for round ${round}. The initial instructions below restore the task context; the current-round instructions that follow them govern this reply.\n\n`
     + initial.slice(0, first) + current.slice(current.indexOf('\n\n'), next)
-    + initial.slice(first) + '\n' + tag('existing_issue_ledger', '', JSON.stringify(st.issues, null, 2))
+    + initial.slice(first) + '\n' + tag('existing_issue_ledger', '', JSON.stringify(st.issues, (k, v) => k === 'recheck' ? undefined : v, 2))
     + '\n' + current.slice(next);
 }
 
@@ -2721,12 +2761,13 @@ async function runRound(st, round, payload, allowSecrets = false) {
     if (staged.length) snap.stagedDifferences = staged;
   }
   const copies = snap.docs ? largeDocInstructions(snap) : '';
-  let prompt = conversation.promptDelivered ? resumePrompt(st) : buildPrompt(st, round, snap, prev, payload, copies);
+  let prompt = conversation.promptDelivered ? resumePrompt(st)
+    : buildPrompt(st, round, snap, prev, payload, copies, conversation);
   if (conversation.promptDelivered && snap.tree) {
     prompt += `\nYour verdict covers the submitted Git tree ${snap.tree}. Read its files with ${gitCommand(st)} show ${snap.tree}:<path>.\n`;
   }
   if (round > 1 && !conversation.threadId) {
-    prompt = restoreContext(st, round, buildPrompt(st, 1, snap, null, null, copies, true), prompt);
+    prompt = restoreContext(st, round, buildPrompt(st, 1, snap, null, null, copies, { contextOnly: true }), prompt);
   }
   // The pending round keeps the decision that started it, even on a fresh or carry-on retry.
   const clarification = st.decision?.askForSpecifics === true;
@@ -2811,7 +2852,7 @@ async function recordReview(st, round, snap, startedAt, clarification, res) {
 
   st.codex.threadId = res.threadId;
   const quoteChecks = checkQuotes(st, reply, snap, round);
-  const delta = mergeReply(st, reply, round);
+  const delta = mergeReply(st, reply, round, clarification);
   st.round = round;
   st.rounds.push({
     n: round,
@@ -2832,6 +2873,12 @@ async function recordReview(st, round, snap, startedAt, clarification, res) {
     parked: parkedIssues(st).length,
     quoteChecks,
   });
+  for (const id of delta.closed) {
+    const issue = st.issues[id];
+    if (issue.status !== 'resolved') continue;
+    const recheck = issueRecheck(st.rounds, issue);
+    if (recheck) issue.recheck = recheck;
+  }
   delete st.pending;
   await settle(st, reply);
 }
@@ -2868,7 +2915,7 @@ function closeOwnerDecisions(st, payload) {
   for (const r of payload.responses) {
     if (r.action !== 'owner-decided') continue;
     const issue = st.issues[r.id];
-    Object.assign(issue, { status: 'withdrawn', closedRound: st.round, parked: false, plain: '' });
+    Object.assign(issue, { status: 'withdrawn', closedRound: st.round, parked: false, failedFixes: 0, plain: '' });
     const when = st.round >= st.maxRounds ? 'at the round limit, ' : '';
     recordPosition(issue, { round: st.round, by: 'duet', status: 'withdrawn', note: `owner decision recorded ${when}without another ${engineName(st)} round` });
   }
@@ -4164,6 +4211,7 @@ function renderIssue(issue, round, st) {
     issue.openedRound === round ? 'new' : '',
     issue.reopened ? 'reopened' : '',
     issue.disputes ? `disputes: ${issue.disputes}` : '',
+    issue.failedFixes ? `failed fixes: ${issue.failedFixes}` : '',
   ].filter(Boolean).join(', ');
   const lines = [`- **${issue.id}** [${issue.severity}] ${issue.title}${issue.location ? ` — ${issue.location}` : ''}${tags ? ` (${tags})` : ''}`];
   if (issue.body) lines.push(`  Problem: ${indent(issue.body)}`);
@@ -4253,9 +4301,43 @@ const isWorktreeRound = (r) => r.kind === 'post-approval' || r.kind === 'snapsho
 const lastCodexRound = (st) => st.rounds.findLast((r) => !isWorktreeRound(r));
 const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVerification();
 
+function recheckLine({ state, round, checks, other }) {
+  const [{ exit, again }] = checks;
+  const count = checks.length;
+  const repeated = checks.filter(c => c.again);
+  if (state === 'partial') {
+    return `${repeated.length} of ${count} commands that failed in round ${round} ${repeated.length === 1 ? 'was' : 'were'} repeated and passed.`;
+  }
+  const before = count === 1 ? `failed in round ${round} (exit ${exit})` : `${count} commands failed in round ${round}`;
+  if (state === 'other') return `${before}, not repeated. Another check for this issue passed in round ${other.round}.`;
+  if (state === 'none') return `${before}, not repeated after the fix.`;
+  if (count === 1) {
+    const result = state === 'passed' ? `passed in round ${again.round}` : `failed again in round ${again.round} (exit ${again.exit})`;
+    return `${before}, the same command ${result}.`;
+  }
+  if (state === 'passed') return `${before}. All passed after the fix.`;
+  const failed = repeated.filter(c => c.again.exit !== 0).length;
+  return `${before}. Of ${repeated.length} repeated, ${failed} failed again.`;
+}
+
+function recheckSummary(st) {
+  const labels = {
+    passed: 'passed', none: 'not repeated', failed: 'failed again',
+    partial: 'partly repeated (all reruns passed)', other: 'not repeated (another check passed)',
+  };
+  const issues = Object.values(st.issues).filter(i => i.recheck);
+  const parts = [];
+  for (const [state, label] of Object.entries(labels)) {
+    const ids = issues.filter(i => i.recheck.state === state).map(i => i.id);
+    if (ids.length) parts.push(`${ids.join(', ')} ${label}`);
+  }
+  return parts.length ? `\nFailed checks after the fixes: ${parts.join(' · ')}` : '';
+}
+
 function decisionLine(st) {
   const { action, reason, enforced } = st.decision;
-  const line = `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`;
+  const line = `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`
+    + (action === 'done' ? recheckSummary(st) : '');
   if (action !== 'done') return line;
   const lowered = [];
   for (const issue of outstanding(st)) {
@@ -4290,7 +4372,10 @@ function continuationLines(st) {
       lines.push(`No dispute. ${author} fixed everything ${reviewer} found.`);
     }
   } else if (st.decision.cause === 'stall') {
-    lines.push(open.some(contested) ? 'The number of open issues has not fallen for two rounds.'
+    const stuck = open.filter(i => i.failedFixes && st.decision.stuck?.includes(i.id))
+      .map(i => `${i.id} is still open after ${i.failedFixes} fixes`);
+    if (stuck.length) lines.push(`${stuck.join(', ')}, and the number of open issues has not fallen for two rounds.`);
+    else lines.push(open.some(contested) ? 'The number of open issues has not fallen for two rounds.'
       : `No dispute. ${author} keeps agreeing and fixing, but ${reviewer} still finds problems.`);
   } else lines.push('The stop policy calls for your decision.');
   const waiting = unansweredIssues(st).map(i => i.id);
@@ -4523,6 +4608,7 @@ function renderSummary(st, { newRound = false, check, hidden = hiddenLines(st) }
     L.push('', `### Closed this round (${closedNow.length})`);
     for (const i of closedNow) {
       L.push(`- ${i.id} [${i.severity}] ${i.title} → ${i.status}${i.codexReply ? ` — ${engineName(st)}: ${indent(i.codexReply)}` : ''}`);
+      if (i.recheck) L.push(`  Check: ${recheckLine(i.recheck)}`);
       const quote = quoteCheckLine(i);
       if (quote) L.push(`  ${quote}`);
     }
@@ -4622,6 +4708,14 @@ function renderReport(st, hidden = hiddenLines(st)) {
     // The history in state.json keeps every restated body and recommendation.
     const first = i.history[0];
     if (first?.body && first.body !== i.body) L.push(`Raised in round ${first.round} as: ${indent(first.body, '  ')}`, '');
+    if (i.recheck) {
+      const { round, checks, other } = i.recheck;
+      for (const { command, exit, note, again } of checks) {
+        const after = again ? `round ${again.round} (exit ${again.exit})` : 'not repeated';
+        L.push(`- Round ${round} (exit ${exit}) → ${after}${note ? `: ${oneLine(note)}` : ''}`, '', command.replace(/^/gm, '      '), '');
+      }
+      if (other) L.push(`- Another check in round ${other.round} (exit 0)`, '', other.command.replace(/^/gm, '      '), '');
+    }
     for (const h of i.history) {
       const text = h.severityChange
         ? `severity ${h.severityChange.from} → ${h.severityChange.to} — ${h.reply || '(no reason given)'}` : h.note || h.reply;

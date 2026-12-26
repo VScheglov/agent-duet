@@ -27,6 +27,13 @@ export type DuetSessions = {
 // What the pane says about its own reading: which folder, and the last error if a read failed.
 export type DuetDiag = { root: string; error: string }
 
+export type DuetRecheck = {
+  state: 'passed' | 'failed' | 'partial' | 'other' | 'none'
+  round: number
+  checks: { command: string; exit: number; note: string; again: { round: number; exit: number } | null }[]
+  other?: { round: number; command: string; note: string }
+}
+
 export type DuetIssue = {
   id: string
   severity: string
@@ -34,6 +41,8 @@ export type DuetIssue = {
   status: string
   parked: boolean
   disputes: number
+  failedFixes?: number
+  recheck?: DuetRecheck
   lastAction: string | null
   answerRound?: number
   codexReply: string
@@ -106,7 +115,7 @@ export type DuetView = {
   failureAction: 'hide' | 'dismiss' | null // a failed turn whose runner has exited, in this Claude session or without an owner
   failure: string
   errorKind?: 'signed-out' | 'usage-limit' | 'stopped'
-  decision: { action: string; cause?: string; reason: string; issues: string[]; question?: 'continue' | 'parked'; unrechecked?: string[] } | null
+  decision: { action: string; cause?: string; reason: string; issues: string[]; question?: 'continue' | 'parked'; unrechecked?: string[]; stuck?: string[] } | null
   roundMinutes?: number
   requestChecks: { who: string; status: string; notes: string; round?: number; options?: Record<DuetRequestChoice, string> }[]
   verification: DuetVerification | null // the latest real Codex turn; null for audits

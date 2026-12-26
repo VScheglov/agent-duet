@@ -1105,7 +1105,7 @@ await test('a reply from this session takes the review over: band, footer and cu
   assert.ok(!lines(await E.render('Pane')).some((l) => l.includes('другая сессия')));
 });
 
-await test('a second Claude session sees none of it; a review from before owners shows everywhere, but an old change is not news', async () => {
+await test('a review from before owners shows in other windows of its project, but an old change is not news', async () => {
   const other = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, sessionId: 'claude-third' });
   await other.tick();
   assert.equal(await other.render('AbovePrompt'), BELOW);
@@ -1954,6 +1954,33 @@ await test('only the demo scrolls to the start, on open and after a choice, even
   }
 });
 
+const recheckText = {
+  en: {
+    passed: ['check failed → passed', 'Round 2: the same command passed (exit 0).', 'checks failed → passed'],
+    failed: ['check failed → failed again', 'Round 2: the same command failed again (exit 1).',
+      'checks failed → 1 of 5 failed again', 'Round 2: repeated 3 of 5 checks, 1 failed again.'],
+    partial: ['checks failed → 1 of 3 repeated', 'Repeated 1 of 3 checks, no failures.'],
+    other: ['check failed → another one passed', 'The check was not repeated. Another check for this issue passed in round 2.', 'checks failed → another one passed'],
+    none: ['check failed → not repeated', 'The check was not repeated after the fix.', 'checks failed → not repeated'],
+  },
+  ru: {
+    passed: ['проверка упала → прошла', 'Раунд 2: та же команда прошла (exit 0).', 'проверки упали → прошли'],
+    failed: ['проверка упала → снова упала', 'Раунд 2: та же команда снова упала (exit 1).',
+      'проверки упали → снова упала 1 из 5', 'Раунд 2: повторили 3 из 5 проверок, снова упала 1.'],
+    partial: ['проверки упали → повторили 1 из 3', 'Повторено проверок: 1 из 3, без ошибок.'],
+    other: ['проверка упала → прошла другая', 'Проверку не повторяли. В раунде 2 прошла другая проверка этого замечания.', 'проверки упали → прошла другая'],
+    none: ['проверка упала → не повторяли', 'После исправления проверку не повторяли.', 'проверки упали → не повторяли'],
+  },
+  zh: {
+    passed: ['检查失败 → 通过', '第 2 轮：同一命令通过（exit 0）。'],
+    failed: ['检查失败 → 再次失败', '第 2 轮：同一命令再次失败（exit 1）。',
+      '检查失败 → 1/5 再次失败', '第 2 轮：重复了 5 项检查中的 3 项，其中 1 项再次失败。'],
+    partial: ['检查失败 → 重复了 1/3', '重复了 3 项检查中的 1 项，均通过。'],
+    other: ['检查失败 → 另一项通过', '未重复该检查。第 2 轮有另一项针对此问题的检查通过。'],
+    none: ['检查失败 → 未重复', '修复后未重复该检查。'],
+  },
+};
+
 for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], ['ru', 'Демо', 'Движок по умолчанию'], ['zh', '演示', '默认引擎']]) {
   await test(`${language}: demo choices are pane-only, including fallback and widget`, async () => {
     for (const rejectRich of [false, 'validation', true]) {
@@ -1975,6 +2002,11 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         for (const surface of ['desktop', 'mobile', 'terminal']) for (const bodyColumns of [32, 44, 100]) {
           const first = await engine.render('Pane', { surface, bodyColumns });
           const history = paneText(first);
+          assert.match(paneText(byKey(first, 'demo-history')), {
+            en: /Codex repeated the failed test, and it passed\./,
+            ru: /Codex повторил упавший тест, и тот прошёл\./,
+            zh: /Codex 重新运行了失败的测试，已通过。/,
+          }[language]);
           const choice = paneText(byKey(first, 'pick-codex-C3'));
           const other = paneText(byKey(first, 'pick-claude-C3'));
           const order = [chip, 'anna@example.com', choice, other, paneText(byKey(first, 'demo-choose')),
@@ -2025,10 +2057,13 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         assert.match(text, /2 of 3|2 из 3|2 \/ 3/);
         if (!rejectRich) {
           await engine.press(result, 'fold-:demo::C1');
-          assert.match(paneText(await draw()), /test_empty_csv.*1[\s\S]*test_empty_csv.*0/);
           await engine.press(result, 'fold-:demo::C3');
         }
         const expanded = await engine.render('Pane', { surface: 'terminal', bodyColumns: 44 });
+        const c1 = paneText(byKey(expanded, 'issue-C1'));
+        for (const text of recheckText[language].passed.slice(0, 2)) assert.ok(c1.includes(text), c1);
+        assert.match(c1, /IndexError[\s\S]*test_empty_csv \(exit 1\)[\s\S]*Claude[\s\S]*exit 0/);
+        assert.deepEqual(c1.match(/exit \d+/g), ['exit 1', 'exit 0']);
         const c3 = paneText(byKey(expanded, rejectRich ? 'esc-C3' : 'issue-C3'));
         assert.match(c3, /Codex: .*020 7946 0123/);
         assert.match(c3, /Claude(?: \([^)]+\))?: .*020 7946 0456/);
@@ -2593,7 +2628,51 @@ await test('fixes awaiting a check are introduced as what was wrong, not as prob
   }
 });
 
-await test('a mixed stall names the disputed outcome and an empty revise asks only for another look', async () => {
+for (const [language, why, two, three, five] of [
+  ['en', 'Some fixes keep failing, and the number of open issues is not going down.',
+    '2 fixes did not help', '3 fixes did not help', '5 fixes did not help'],
+  ['ru', 'Исправления не помогают, и открытых замечаний не становится меньше.',
+    '2 исправления не помогли', '3 исправления не помогли', '5 исправлений не помогли'],
+  ['zh', '修复一直没有奏效，未解决的问题也没有减少。',
+    '修复 2 次仍未解决', '修复 3 次仍未解决', '修复 5 次仍未解决'],
+]) {
+  await test(`${language}: a stall explains repeated failures and any continuation names unsuccessful fixes`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    for (const [cause, mixed] of [['stall', false], ['stall', true], ['round-limit', false]]) {
+      const issues = {
+        C1: issue('C1', 'open', 'high', { failedFixes: 3 }),
+        C2: issue('C2', 'open', 'high', { failedFixes: 2 }),
+        C3: mixed ? disputedIssue('C3', { failedFixes: 5 }) : issue('C3', 'open', 'high', { failedFixes: 5 }),
+        C4: issue('C4', 'open', 'high', { failedFixes: 1 }),
+      };
+      write({ round: 7, maxRounds: cause === 'stall' ? 10 : 7, phase: 'escalated', issues,
+        decision: { action: 'escalate', question: 'continue', cause, issues: Object.keys(issues),
+          stuck: cause === 'stall' ? ['C1', 'C3'] : undefined } });
+      await engine.tick();
+      const card = lines(byKey(await engine.render('Pane', { bodyColumns: 44 }), 'continuation'));
+      assert.equal(card.includes(why), cause === 'stall', card.join('\n'));
+      for (const [id, end] of [['C1', three], ['C2', two], ['C3', five], ['C4', 'Issue C4']]) {
+        assert.ok(card.find(line => line.includes('Issue ' + id))?.endsWith(end), card.join('\n'));
+      }
+    }
+  });
+}
+
+await test('a stall after an owner ruling or under a custom policy does not blame other fixes', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  for (const [stuck, failedFixes] of [[['C1'], 0], [['C1'], 2], [undefined, 3]]) {
+    const C1 = issue('C1', 'resolved', 'high', { failedFixes: 0 });
+    const C2 = issue('C2', 'open', 'high', { failedFixes });
+    write({ phase: 'escalated', round: 5, issues: { C1, C2 },
+      decision: { action: 'escalate', question: 'continue', cause: 'stall', issues: ['C2'], stuck } });
+    await engine.tick();
+    const card = paneText(byKey(await engine.render('Pane'), 'continuation'));
+    assert.match(card, /No dispute. Claude keeps agreeing and fixing/);
+    assert.doesNotMatch(card, /Some fixes keep failing/);
+  }
+});
+
+await test('a legacy mixed stall names the disputed outcome and an empty revise asks only for another look', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
   const C1 = disputedIssue('C1', { plain: 'Names can be lost.',
     author: { round: 2, action: 'disputed', plain: 'People get a warning first.', note: 'src/form.js' } });
@@ -2604,6 +2683,9 @@ await test('a mixed stall names the disputed outcome and an empty revise asks on
   const card = async () => paneText(byKey(await engine.render('Pane'), 'continuation'));
   assert.match(await card(), /two rounds in a row[\s\S]*An export can fail[\s\S]*Claude disagrees:\n[^\n]*Names can be lost. · Claude: People get a warning first/);
   assert.doesNotMatch(await card(), /No dispute|src\/form/);
+  write({ phase: 'escalated', round: 3, decision: { ...decision, issues: ['C2'] }, issues: { C2 } });
+  await engine.tick();
+  assert.match(await card(), /No dispute. Claude keeps agreeing and fixing/);
   write({ phase: 'escalated', issues: {}, decision: { ...decision, cause: 'revise', issues: [] } });
   await engine.tick();
   assert.match(await card(), /Codex did not approve[\s\S]*Codex will take another look/);
@@ -4046,6 +4128,134 @@ await test('an escalated review asks for a decision only in the driving window a
   assert.match(await deny(), /sent the decision\. Claude must finish the review first\. After approval, the finish command/);
 });
 
+await test('the pane keeps its own last review unless another window runs a task in this project', async () => {
+  const { engine, write, sid } = await languageEngine({ language: 'en' });
+  write({ cwd: elsewhere, phase: 'done' });
+  write({ ...buildOf('parallel'), owner: 'other', phase: 'awaiting-review' }, 'build');
+  for (const [cwd, expected] of [[elsewhere, sid], [repo, 'build'], [path.join(repo, 'sub'), 'build'], [repo + '-other', sid]]) {
+    engine.setCwd(cwd);
+    await engine.tick();
+    assert.equal(engine.atoms.get('agent-duet:view').id, expected, cwd);
+  }
+});
+
+await test('the pane separates a folder of projects from the repositories it contains in both directions', async () => {
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+  const work = path.join(stateHome, '.work');
+  const shop = path.join(work, 'shop');
+  const notes = path.join(work, 'notes');
+  fs.mkdirSync(path.join(shop, '.git'), { recursive: true });
+  fs.mkdirSync(notes);
+  write({ cwd: shop, phase: 'done' });
+  for (const [task, window, expected] of [
+    [work, shop, sid], [shop, work, sid], [work, notes, 'other'], [notes, work, 'other'],
+  ]) {
+    write({ owner: 'other', cwd: task }, 'other');
+    engine.setCwd(window);
+    await engine.tick();
+    assert.equal(engine.atoms.get('agent-duet:view').id, expected, `${task} in ${window}`);
+  }
+});
+
+await test('the pane groups sibling folders and linked worktrees, excluding submodules and nested repositories', async () => {
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+  const root = path.join(stateHome, '.shop');
+  const src = path.join(root, 'src');
+  const docs = path.join(root, 'docs');
+  const inside = path.join(root, '.claude/worktrees/inside');
+  const beside = path.join(stateHome, '.beside');
+  const nested = path.join(root, 'nested');
+  const sub = path.join(root, 'sub');
+  for (const dir of [src, docs, inside, beside, sub, path.join(nested, '.git'),
+    path.join(root, '.git/worktrees/inside'), path.join(root, '.git/worktrees/beside'), path.join(root, '.git/modules/sub')]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(inside, '.git'), `gitdir: ${root}/.git/worktrees/inside\n`);
+  fs.writeFileSync(path.join(beside, '.git'), 'gitdir: ../.shop/.git/worktrees/beside\n');
+  fs.writeFileSync(path.join(sub, '.git'), 'gitdir: ../.git/modules/sub\n');
+  const alias = path.join(stateHome, '.alias');
+  fs.symlinkSync(beside, alias);
+  write({ owner: 'other', cwd: src });
+  for (const cwd of [root, docs, inside, beside, alias]) {
+    engine.setCwd(cwd);
+    await engine.tick();
+    assert.equal(engine.atoms.get('agent-duet:view')?.id, sid, cwd);
+  }
+  write({ owner: 'other', cwd: root });
+  for (const cwd of [nested, sub]) {
+    engine.setCwd(cwd);
+    await engine.tick();
+    assert.match(paneText(await engine.render('Pane')), LANGUAGE_TEXT.en.empty);
+  }
+  // A submodule has its own Git directory and can have linked worktrees of its own.
+  const subWorktree = path.join(stateHome, '.sub-topic');
+  fs.mkdirSync(subWorktree);
+  fs.mkdirSync(path.join(root, '.git/modules/sub/worktrees/topic'), { recursive: true });
+  fs.writeFileSync(path.join(subWorktree, '.git'), `gitdir: ${root}/.git/modules/sub/worktrees/topic\n`);
+  write({ owner: 'other', cwd: sub });
+  engine.setCwd(subWorktree);
+  await engine.tick();
+  assert.equal(engine.atoms.get('agent-duet:view')?.id, sid);
+});
+
+await test('an ownerless review follows the worktrees of one bare repository as the window changes folders', async () => {
+  const { engine, write, stateHome, sid } = await languageEngine({ language: 'en' });
+  const bare = path.join(stateHome, '.store.git');
+  const main = path.join(stateHome, '.main');
+  const topic = path.join(stateHome, '.topic');
+  for (const dir of [main, topic, path.join(bare, 'worktrees/main'), path.join(bare, 'worktrees/topic')]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(main, '.git'), `gitdir: ${bare}/worktrees/main\n`);
+  fs.writeFileSync(path.join(topic, '.git'), 'gitdir: ../.store.git/worktrees/topic\n');
+  write({ owner: null, cwd: topic });
+  for (const cwd of [main, repo, topic]) {
+    engine.setCwd(cwd);
+    await engine.tick();
+    assert.equal(engine.atoms.get('agent-duet:view')?.id, cwd === repo ? undefined : sid, cwd);
+    assert.deepEqual(engine.atoms.get('agent-duet:list').map(v => v.id), cwd === repo ? [] : [sid]);
+  }
+});
+
+await test('a window without tasks falls back to the last review in this project only', async () => {
+  const { engine, write, sid } = await languageEngine({ language: 'en' });
+  write({ owner: 'other', phase: 'done' });
+  write({ owner: 'other', cwd: elsewhere }, 'foreign');
+  write({ owner: 'other', cwd: undefined }, 'unknown');
+  await engine.tick();
+  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  engine.setCwd(elsewhere);
+  await engine.tick();
+  assert.equal(engine.atoms.get('agent-duet:view').id, 'foreign');
+});
+
+await test('ownerless reviews follow the project through symlinks and leave the task list when the window moves', async () => {
+  const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
+  const alias = stateHome + '-alias';
+  fs.symlinkSync(path.join(repo, 'sub'), alias);
+  write({ owner: null, cwd: alias });
+  await engine.tick();
+  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  assert.equal(engine.atoms.get('agent-duet:list')[0].id, sid);
+  engine.setCwd(elsewhere);
+  await engine.tick();
+  assert.match(paneText(await engine.render('Pane')), LANGUAGE_TEXT.en.empty);
+  assert.deepEqual(engine.atoms.get('agent-duet:list'), []);
+  assert.equal(await engine.render('AbovePrompt'), BELOW);
+});
+
+await test('the Git guard and queue still count other projects hidden from the pane', async () => {
+  const { engine, write, sid } = await languageEngine({ language: 'en' });
+  write({ owner: 'other', cwd: elsewhere }, 'foreign');
+  write({ owner: 'other', cwd: elsewhere, phase: 'queued', pending: { round: 2, queuedAt: ago(20_000) } }, 'first');
+  write({ phase: 'queued', pending: { round: 2, queuedAt: ago(10_000) } });
+  await engine.tick();
+  const view = engine.atoms.get('agent-duet:view');
+  assert.equal(view.id, sid);
+  assert.equal(view.queuedAhead, 1);
+  assert.match((await engine.bash(`git -C "${elsewhere}" commit`)).deny, /foreign/);
+});
+
 await test('/duet close lists reviews by window and checkout, never by pane selection', async () => {
   const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
   const close = async () => (await engine.command('duet', 'close')).text;
@@ -4054,7 +4264,7 @@ await test('/duet close lists reviews by window and checkout, never by pane sele
   fs.writeFileSync(path.join(nested, '.git/HEAD'), 'ref: refs/heads/test');
   write({ cwd: elsewhere, owner: 'other' }, 'foreign');
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, 'foreign');
+  assert.match(paneText(await engine.render('Pane')), LANGUAGE_TEXT.en.empty);
   assert.match(await close(), /No open reviews/);
   write({ cwd: elsewhere });
   write({ owner: 'other', ...escalation('C1') }, 'here');
@@ -5749,8 +5959,8 @@ for (const [language, unavailable, failed, probe] of [
       const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich });
       const checks = [['pytest -q', 127, ''], ['npm test', 1, ''], ['node repro.mjs', 1, 'C1', 'Invalid input passed validation'],
         ['make empty', 1, 'C1'], ['make blank', 1, 'C1', ' \t '], ['make lint', 1, 'C2', 'Unexpected warnings'],
-        ['./check', 126, 'C1', 'Permission denied']].map(([command, exit_code, issue, note = '']) => ({
-        command, event: { command, exit_code }, outcome: 'failed', confirmation: 'confirmed', issue, note,
+        ['./check', 126, 'C1', 'Permission denied'], ['make valid', 0, 'C1', 'Valid input accepted']].map(([command, exit_code, issue, note = '']) => ({
+        command, event: { command, exit_code }, outcome: exit_code ? 'failed' : 'passed', confirmation: 'confirmed', issue, note,
       }));
       write({ ...verificationRound({ label: 'executed', checks, gaps: [] }),
         issues: { C1: issue('C1', 'open'), C2: issue('C2', 'resolved') } });
@@ -6371,7 +6581,116 @@ await test('locale tables have exactly the English keys and matching value types
   assert.deepEqual(contract(tables.zh), contract(tables.en));
 });
 
+await test('unknown recheck states still show the original evidence and malformed checks leave the pane usable', async () => {
+  for (const rejectRich of [false, 'validation']) {
+    const { engine, write, sid } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
+    const checks = [{ command: 'npm test', exit: 1, note: 'Wrong output.', again: null }];
+    const issues = {
+      C1: issue('C1', 'resolved', 'high', { recheck: { state: 'passed' } }),
+      C2: issue('C2', 'resolved', 'high', { recheck: { state: 'failed', checks: [null] } }),
+      C3: issue('C3', 'resolved', 'high', { recheck: { state: 'none', round: 1, checks } }),
+    };
+    const unknown = ['future', '__proto__', 'constructor', 'toString'].map((state, index) => {
+      const id = 'C' + (index + 4);
+      issues[id] = issue(id, 'resolved', 'high', { recheck: { state, round: 1, checks } });
+      return id;
+    });
+    write({ phase: 'done', round: 2, issues, decision: { action: 'done', issues: [] } });
+    await engine.tick();
+    const draw = () => engine.render('Pane', { bodyColumns: 44 });
+    const folded = await draw();
+    if (!rejectRich) for (const id of Object.keys(issues)) await engine.press(folded, `fold-${sid}:${id}`);
+    const pane = await draw();
+    assert.match(paneText(byKey(pane, 'issue-C3')), /check failed → not repeated/);
+    for (const id of unknown) {
+      const row = lines(byKey(pane, 'issue-' + id));
+      assert.ok(row.includes(rejectRich ? `${id} · Issue ${id}` : `Issue ${id}`), row.join('\n'));
+      assert.ok(row.includes('Round 1: Wrong output.'), row.join('\n'));
+      assert.doesNotMatch(row.join('\n'), /→|\[object|undefined/);
+    }
+    if (!rejectRich) assert.match(paneText(byKey(pane, 'issue-C1')), /Codex: Body of C1/);
+  }
+});
+
 for (const [language, locale] of Object.entries(localeTables)) {
+  await test(language + ': a review saved before rechecks keeps its closed row and exchange', async () => {
+    const { engine, write, sid } = await languageEngine({ language });
+    const C1 = issue('C1', 'resolved', 'high', { codexReply: 'Accepted.', author: { action: 'fixed', round: 1, note: 'Edited.' } });
+    write({ round: 2, issues: { C1, C2: issue('C2', 'open') } });
+    await engine.tick();
+    await engine.press(await engine.render('Pane'), 'fold-closed');
+    const pane = await engine.render('Pane');
+    assert.equal(lines(byKey(pane, 'issue-C1')).at(-1), C1.title);
+    await engine.press(pane, `fold-${sid}:C1`);
+    const row = lines(byKey(await engine.render('Pane'), 'issue-C1'));
+    assert.deepEqual(row.slice(row.indexOf(C1.title)), [C1.title, 'Codex: Accepted.', `Claude (${locale.action.fixed}): Edited.`, locale.status.resolved]);
+  });
+
+  for (const rejectRich of [false, 'validation']) {
+    await test(`${language}: closed rows and their checks at 44 columns (plain: ${!!rejectRich})`, async () => {
+      const { engine, write, sid } = await languageEngine({ language }, {}, undefined, { rejectRich });
+      const issues = {};
+      for (const state of Object.keys(recheckText[language])) {
+        for (const count of state === 'partial' ? [3] : [1, 5]) {
+          const id = 'C' + (Object.keys(issues).length + 1);
+          const checks = Array.from({ length: count }, (_, n) => ({
+            command: n === 2 ? "python -c 'import csv\nassert hidden_source()'" : 'make test' + n,
+            exit: n + 1, note: 'Bad input ' + n,
+            again: state === 'passed' || (state === 'partial' && n === 0) ? { round: 2, exit: 0 }
+              : state === 'failed' && n < 3 ? { round: 2, exit: n === 0 ? 1 : 0 } : null,
+          }));
+          const recheck = { state, round: 1, checks };
+          if (state === 'other') recheck.other = { round: 2, command: 'make all', note: 'Broader test.' };
+          issues[id] = issue(id, 'resolved', 'high', { recheck, closedRound: 2, codexReply: 'Accepted.',
+            author: { action: 'fixed', round: 1, note: 'Edited.' } });
+        }
+      }
+      write({ phase: 'done', round: 2, engine: 'agy', issues, decision: { action: 'done', issues: [] } });
+      await engine.tick();
+      const draw = () => engine.render('Pane', { surface: 'terminal', bodyColumns: 44 });
+      const folded = await draw();
+      for (const { id, title, recheck } of Object.values(issues)) {
+        const [one, , many = one] = recheckText[language][recheck.state];
+        const row = byKey(folded, `issue-${id}`);
+        const heading = nodes(row).find(n => n.type === 'Text' && paneText(n).includes(title));
+        assert.ok(heading?.props.dimColor && heading.props.wrap === 'wrap', paneText(row));
+        assert.ok(paneText(heading).endsWith(recheck.checks.length === 5 ? many : one), paneText(row));
+        if (!rejectRich) {
+          assert.doesNotMatch(paneText(row), /Bad input/);
+          await engine.press(folded, `fold-${sid}:${id}`);
+        }
+      }
+      const pane = await draw();
+      assert.equal(byKey(pane, 'needs-a-look'), undefined);
+      for (const { id, recheck: { state, checks } } of Object.values(issues)) {
+        const row = byKey(pane, `issue-${id}`);
+        const story = lines(row);
+        assert.ok(!nodes(row).some(n => n.props.color === 'warning'), story.join('\n'));
+        const evidence = checks.slice(0, 3).flatMap(({ note, command, exit }, n) => {
+          const text = nodes(row).find(node => node.type === 'Text' && paneText(node).endsWith(`(exit ${exit})`));
+          assert.ok(text?.props.dimColor, story.join('\n'));
+          if (n < 2) assert.equal(paneText(text), `${command} (exit ${exit})`);
+          else assert.doesNotMatch(paneText(text), /hidden_source/);
+          return [locale.checkNote(1, note), paneText(text)];
+        });
+        if (checks.length > 3) evidence.push(locale.checksLeft(2));
+        const result = story.at(-3);
+        const line = nodes(row).find(n => n.type === 'Text' && paneText(n) === result);
+        assert.ok(line && !line.props.dimColor, story.join('\n'));
+        assert.equal(line.props.color, ['passed', 'failed'].includes(state) ? undefined : 'subtle');
+        if (checks.length <= 3) assert.equal(result, recheckText[language][state][1]);
+        else if (state === 'failed') assert.equal(result, recheckText[language][state][3]);
+        else {
+          const repeated = checks.filter(c => c.again).length;
+          assert.equal(result, locale.recheckLine[state](5, repeated, 2));
+          assert.notEqual(result, recheckText[language][state][1]);
+        }
+        assert.deepEqual(story.slice(story.indexOf(evidence[0])), [...evidence, `Claude (${locale.action.fixed}): Edited.`,
+          result, 'agy: Accepted.', locale.status.resolved]);
+      }
+    });
+  }
+
   await test(language + ': continuation warns before the buttons and ignores a stale scope decision', async () => {
     const { engine, write } = await languageEngine({ language });
     const stop = { phase: 'escalated', round: 1, updatedAt: ago(100), brief: 'brief.md', issues: {},
@@ -6450,9 +6769,15 @@ await test('the demo matches a three-round code review under the shipped policy 
   const bom = issue('C2', 'open', 'medium', { title: d.bom });
   const phone = issue('C3', 'open', 'medium', { title: d.phone, body: d.reviewer('020 7946 0123'), choice: d.codex });
   const dispute = { id: 'C3', action: 'disputed', note: d.author('020 7946 0456'), choice: d.claude, plain: d.author('020 7946 0456') };
+  const command = 'pytest -q -k test_empty_csv';
+  const review = (issues, exit_code) => ({
+    commands: [{ command, exit_code }],
+    reply: { ...turn('revise', issues).reply, checks: [{ command, outcome: exit_code ? 'failed' : 'passed',
+      issue: 'C1', note: exit_code ? d.repro : '' }] },
+  });
   scriptCodex([
-    turn('revise', [crash, bom, phone]),
-    turn('revise', [{ ...crash, status: 'resolved', reply: d.rerun }, { ...bom, status: 'withdrawn' }, phone]),
+    review([crash, bom, phone], 1),
+    review([{ ...crash, status: 'resolved', reply: d.resolved }, { ...bom, status: 'withdrawn' }, phone], 0),
     turn('revise', [phone]),
   ]);
   const env = { AGENT_DUET_HOME: stateHome, AGENT_DUET_POLICY: path.join(HERE, '..', 'scripts', 'policy.mjs') };
@@ -6472,7 +6797,10 @@ await test('the demo matches a three-round code review under the shipped policy 
   const state = rounds.at(-1);
   assert.match(state.decision.reason, /deadlock/);
   assert.deepEqual(state.decision.issues, ['C3']);
+  assert.equal(state.issues.C1.recheck?.state, 'passed');
   await engine.tick();
+  await engine.press(await engine.render('Pane'), 'fold-closed');
+  await engine.press(await engine.render('Pane'), `fold-${sid}:C1`);
   const real = await engine.render('Pane');
   const pending = structuredClone(engine.atoms.get('agent-duet:escalations'));
   await engine.command('duet', 'demo');
@@ -6482,7 +6810,9 @@ await test('the demo matches a three-round code review under the shipped policy 
   assert.deepEqual(engine.atoms.get('agent-duet:escalations'), pending);
 
   await engine.press(await openDetails(engine), 'fold-closed');
+  await engine.press(await engine.render('Pane'), 'fold-:demo::C1');
   const demo = await engine.render('Pane');
+  assert.deepEqual(lines(byKey(demo, 'issue-C1')), lines(byKey(real, 'issue-C1')));
   assert.equal(engine.atoms.get('agent-duet:demo').round, state.round);
   assert.ok(paneText(demo).includes(en.roundOf(state.round, state.maxRounds)));
   assert.deepEqual(nodes(demo).filter(n => /^round-\d+$/.test(n.props.key)).map(paneText),

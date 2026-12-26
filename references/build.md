@@ -109,7 +109,9 @@ For a real dispute, explain the consequences of each option using both sides' `p
 
 Write the reply in the user's language: “Owner decision”, “Решение владельца”, or “所有者决定” are equivalent introductions. The structured `owner` flag is authoritative regardless of wording; the runner marks the ruling `Owner decision (final)` when passing it to the delegate.
 
-An owner ruling resets the issue's dispute count, and the runner gives the delegate a turn to act on it even when the stall rule would stop the loop.
+A stall requires both an unparked issue still open after at least three failed fixes and two consecutive rounds without a drop in the open issue count. Each time you explicitly leave an issue `open` in response to the delegate's `fixed` answer, it counts as one failed fix. Reviewing the same answer twice counts only once. **3 more rounds** restarts the comparison of open issue counts and preserves failed fixes.
+
+An owner ruling resets both the dispute and failed fix counts for that issue. The runner gives the delegate a turn to act on it even when the stall rule would stop the loop.
 
 A higher limit alone cannot break a deadlock or settle parked issues or a request check. Ask for the outstanding decision. If the limit increases but `review` still reports `ESCALATE`, no turn ran. Follow the listed decisions before continuing.
 

@@ -718,13 +718,24 @@ export async function agyTests(test, parent) {
     }
   });
 
-  await test('agy: linked and legacy review checks share the same receipt', () => {
+  await test('agy: linked and legacy checks share the receipt and a new snapshot copy counts as a rerun', () => {
     const checks = [{ command: 'node repro.mjs', outcome: 'failed', issue: 'C1', note: 'Invalid input passed validation.' },
       { command: 'npm test', outcome: 'failed', note: 'Suite failed.' }];
-    const x = setup([{ reply: review({ checks }), commands: checks.map(({ command }) => ({ command, exit_code: 1 })) }]);
+    const rerun = { command: 'node repro.mjs', outcome: 'passed', issue: 'C1', note: '' };
+    const issues = [{ ...review().issues[0], status: 'resolved' }];
+    const x = setup([
+      { reply: review({ checks }), commands: checks.map(({ command }) => ({ command, exit_code: 1, cwd: '/tmp/duet-review.abc12345/tree' })) },
+      { reply: review({ verdict: 'approve', issues, checks: [rerun] }),
+        commands: [{ command: rerun.command, exit_code: 0, cwd: '/tmp/duet-review.def67890/tree' }] },
+    ]);
     const result = x.run(start('code'));
     assert.equal(result.code, 0, result.err);
     assert.deepEqual(x.state().rounds[0].verification.checks.map(c => c.issue), ['C1', undefined]);
+    const done = x.run(['reply', '--session', x.state().id, '--responses', '-'], feedback);
+    assert.equal(done.code, 0, done.err);
+    assert.equal(x.state().rounds[1].verification.checks[0].issue, 'C1');
+    assert.equal(x.state().issues.C1.recheck.state, 'passed');
+    assert.match(done.out, /Failed checks after the fixes: C1 passed/);
   });
 
   await test('agy: JSON response fallback is schema checked; joined agent deltas and tool events normalize', () => {

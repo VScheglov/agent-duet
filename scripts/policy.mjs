@@ -13,7 +13,8 @@
 export const SEVERITY_RANK = { low: 0, medium: 1, high: 2, critical: 3 };
 
 const MAX_DISPUTES = 2; // This many rejected disputes on one issue mean a deadlock.
-const STALL_ROUNDS = 2; // This many rounds without fewer open issues mean a stall.
+const MAX_FAILED_FIXES = 3; // Rejected fixes of the same issue.
+const STALL_ROUNDS = 2; // Consecutive rounds without fewer open issues.
 
 const isBlocking = (issue) => SEVERITY_RANK[issue.severity] >= SEVERITY_RANK.high;
 const ids = (issues) => issues.map((issue) => issue.id);
@@ -24,6 +25,7 @@ const ids = (issues) => issues.map((issue) => issue.id);
  * @property {'critical'|'high'|'medium'|'low'} severity
  * @property {string} title
  * @property {number} disputes         How often Claude disputed an issue and Codex still left it open.
+ * @property {number} failedFixes      How often the reviewer rejected a fix since opening or the last owner ruling.
  * @property {null|'fixed'|'disputed'|'needs-user'|'owner-decided'} lastAction  Claude's last response.
  * @property {number} openedRound      The round in which Codex raised the issue.
  *
@@ -35,8 +37,9 @@ const ids = (issues) => issues.map((issue) => issue.id);
  * @param {Issue[]} view.parked        Issues parked for the owner (Claude answered needs-user).
  * @param {Issue[]} view.closedThisRound  Issues closed this round (resolved or withdrawn).
  * @param {{round: number, open: number}[]} view.history  Counts since the owner last chose to continue.
- * @returns {{action: 'continue'|'done'|'escalate', reason: string, cause?: 'parked'|'deadlock'|'stall', issues?: string[]}}
+ * @returns {{action: 'continue'|'done'|'escalate', reason: string, cause?: 'parked'|'deadlock'|'stall', issues?: string[], stuck?: string[]}}
  *          issues — Which issues to show the owner on escalation (all open and parked by default).
+ *          stuck — Which of those issues triggered a stall.
  */
 export function decideNextStep({ verdict, open, parked, history }) {
   // 1. Ask the owner for important decisions before Claude polishes the rest.
@@ -53,10 +56,13 @@ export function decideNextStep({ verdict, open, parked, history }) {
   const deadlocked = open.filter((i) => i.disputes >= MAX_DISPUTES);
   if (deadlocked.length) return { action: 'escalate', cause: 'deadlock', reason: `deadlock: reviewer rejected the author's disputes ${MAX_DISPUTES} times`, issues: ids(deadlocked) };
 
-  // 4. Stall: the open issue count has not fallen for STALL_ROUNDS consecutive rounds.
+  // 4. Stall: fixes keep failing on the same issue and the open list is not shrinking.
+  const stuck = ids(open.filter((i) => i.failedFixes >= MAX_FAILED_FIXES));
   const recent = history.slice(-(STALL_ROUNDS + 1)).map((h) => h.open);
-  const stalled = open.length > 0 && recent.length > STALL_ROUNDS && recent.every((n, k) => k === 0 || n >= recent[k - 1]);
-  if (stalled) return { action: 'escalate', cause: 'stall', reason: `stall: open issue count has not fallen for ${STALL_ROUNDS} consecutive rounds`, issues: ids(open) };
+  if (stuck.length && recent.length > STALL_ROUNDS && recent.every((n, k) => k === 0 || n >= recent[k - 1])) {
+    const reason = `stall: ${stuck.join(', ')} still open after ${MAX_FAILED_FIXES} or more fixes, and the open issue count has not fallen for ${STALL_ROUNDS} consecutive rounds`;
+    return { action: 'escalate', cause: 'stall', reason, issues: ids(open), stuck };
+  }
 
   return { action: 'continue', reason: `open: ${open.length}, including critical/high: ${open.filter(isBlocking).length}` };
 }

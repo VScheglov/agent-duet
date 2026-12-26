@@ -139,15 +139,17 @@ Rules are checked from top to bottom; the first match wins:
 1. Claude parked a critical/high issue (`needs-user`) → **escalate** immediately.
 2. The delegate says `approve` and no critical/high issues remain open → **done**. Medium/low issues go into the report; other parked decisions come to you.
 3. The delegate rejected disputes on the same issue twice → **escalate** (deadlock).
-4. The number of open issues did not decrease for two consecutive rounds → **escalate** (stall).
+4. An issue is still open after at least three failed fixes **and** the number of open issues has not fallen for two consecutive rounds → **escalate** (stall). This rule excludes parked issues.
 5. Otherwise → **continue**.
+
+A fix counts as failed when the author answers `fixed` and the reviewer explicitly keeps that issue `open`. Each answer counts once, even if Claude reviews it twice in a build. Omissions, disputes, parked issues, clarification rounds and `retry` leave the count unchanged. It resets when the issue closes, reopens or you rule on it. For a parked review issue, Claude relays your ruling in the answer that takes it off hold. Choosing **3 more rounds** restarts only the comparison of open issue counts.
 
 If all the listed issues are disputed or parked, you decide which outcome to keep. Otherwise Claude answers the open issues first, even at the limit. Saving those answers takes no round. If Claude needs your decision on a specific issue, settle it first. You can then decide whether to continue the whole review. In a build, Claude has already reviewed the work, so you get the question immediately.
 
 - **3 more rounds** sends the saved answers (`reply`) or build review (`review`) with `--max-rounds` set to the current round plus three. If the session has not ended by then, you are asked again. In a build, raising the limit alone cannot resolve a deadlock, parked issue or disagreement about the request.
 - **End as is** tells Claude to use `--as-is` on your explicit instruction. Before you choose, Claude explains any gap in your request and who reported it in which round. Ending accepts the gap, even if it has no separate issue. The report lists open issues and fixes awaiting a check, and credits you with accepting the result and its scope. The reviewer gets no further turn. For code, `verify` checks the files you accepted, including the latest fixes. In a build, ordinary `finish` records your acceptance and the open issues in the commit.
 
-The thresholds are the `MAX_DISPUTES` and `STALL_ROUNDS` constants. If you change the rules, update the `policy …` tests in `tests/run.mjs` too.
+The thresholds are the `MAX_DISPUTES`, `MAX_FAILED_FIXES` and `STALL_ROUNDS` constants. If you change the rules, update the `policy …` tests in `tests/run.mjs` too.
 
 ## Build mode: the delegate writes, Claude reviews
 

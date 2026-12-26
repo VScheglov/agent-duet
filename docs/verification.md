@@ -45,3 +45,21 @@ Each event can confirm one check. After removing a recognized shell wrapper such
 In `set -e; npm test`, a failure confirms that `npm test` failed. In `set -e; cd app; npm test`, the shell may have stopped at `cd`, so the test stays `unconfirmed`. The same caution applies to `setopt errexit` and unknown shell options. With `set -u`, expanding an unset variable can also stop the shell before the test runs. A successful last command still counts in these cases.
 
 If a top-level command uses `trap` or enables `noexec` (for example, `set -n`), the entire command and all its parts stay `unconfirmed` even on exit 0. Run the test as a separate command to verify it independently.
+
+**Failed checks after a fix.** In a plan, code or file review, the reviewer is asked to repeat the failed checks before resolving an issue. The runner takes the latest round before resolution with failures linked to the issue. The log must show a failure (`confirmed` or `contradicted` in the receipt). Separate runs of the same command can demonstrate different issues, each with its own explanation. Within a round, only the last known exit of each command counts. Missing exit codes and codes 126 and 127 are ignored.
+
+**Only reruns in the round that closes the issue count.** A pass or failure in an intermediate round or before the issue was reopened says nothing about the final fix. When the full command runs again, its logged exit code counts even if the receipt says `unconfirmed`. For example, exit 0 from `cd pkg; node t.mjs` gives the result of the last command but cannot confirm that `cd` succeeded.
+
+The runner compares the full command under the shell rules above and checks that the working directory matches. Within a round it distinguishes different snapshot copies. Between rounds, only names specific to each round may change — the random suffix of a new `duet-review.XXXXXXXX` copy, the saved document folder (`snapshots/rN/` or `snapshots/rN-retry-…/`) and the snapshot’s Git tree ID. Changing the test name or another argument makes it a different command.
+
+Runs inside an earlier snapshot copy do not count. A command that names only an older version may still compare it with the working files. Its failure counts as evidence only if the issue has no other evidence. A repeat must name the same older version. A pass of such a command never counts as a different check (`other`).
+
+| Result | What the log shows in the closing round |
+|---|---|
+| `passed` | All commands ran again and last exited 0. |
+| `failed` | At least one repeated command last exited with a nonzero code. |
+| `partial` | Only some commands ran again, and all of those passed. |
+| `other` | None ran again, but another check linked to the issue had a confirmed pass. |
+| `none` | None ran again and there was no other confirmed pass linked to the issue. |
+
+Exit 0 confirms that the same command passed. The test it runs may have changed. See the issue in `report.md` for the original explanation, commands, rounds and exit codes. This history is unavailable in builds and has no effect on the verification label, stop decision, approval or `verify`.

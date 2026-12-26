@@ -26,7 +26,7 @@
           "command": { "type": "string", "description": "The exact shell command as run, or the intended command when skipped." },
           "outcome": { "type": "string", "enum": ["passed", "failed", "skipped"] },
           "note": { "type": "string", "description": "Reason for a failure or skip. A reproduction requires a non-empty note describing the hypothesis, expected result and actual result. Empty when no explanation is needed." },
-          "issue": { "type": "string", "description": "If a failed check demonstrates a defect reported in this reply, its issue id (e.g. C1). Otherwise empty, including when the command could not run." }
+          "issue": { "type": "string", "description": "Issue id from this reply (e.g. C1) for a passing check of that issue or an explained failure demonstrating it. Keep the id on reruns after a fix. Otherwise empty, including for skips and commands that could not run." }
         }
       }
     },
