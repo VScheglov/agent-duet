@@ -134,14 +134,15 @@ function sample(file, buffer) {
   } finally { fs.closeSync(fd); }
 }
 
-export function inspectFiles(cwd, files, { git, tolerateErrors = false } = {}) {
+export function inspectFiles(cwd, files, { git, untracked, tolerateErrors = false } = {}) {
   const buffer = Buffer.allocUnsafe(100 * 1024);
   const hits = [];
-  let count = 0, sparse;
+  let count = 0, marked;
   function indexBlobs() {
     const blobs = new Map();
-    for (const row of git(['ls-files', '-t', '--stage', '-z'], { cwd }).stdout.split('\0')) {
-      const match = /^S 100(?:644|755) (\w+) 0\t([^]*)$/.exec(row);
+    // Use the index version only for paths Git still treats as marked in this checkout.
+    for (const row of git(['ls-files', '-v', '--stage', '-z'], { cwd }).stdout.split('\0')) {
+      const match = /^[hSs] 100(?:644|755) (\w+) 0\t([^]*)$/.exec(row);
       if (match) blobs.set(match[2], match[1]);
     }
     return blobs;
@@ -149,10 +150,8 @@ export function inspectFiles(cwd, files, { git, tolerateErrors = false } = {}) {
   for (const file of files) {
     const full = join(cwd, file);
     try {
-      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
-      if (stat && !stat.isFile()) continue;
-      const blob = !stat && git ? (sparse ??= indexBlobs()).get(file) : null;
-      if (!stat && !blob) continue;
+      const blob = git && !untracked?.has(file) ? (marked ??= indexBlobs()).get(file) : null;
+      if (!blob && !fs.lstatSync(full, { throwIfNoEntry: false })?.isFile()) continue;
       let text = '';
       if (++count <= 2000) {
         text = blob ? git(['cat-file', 'blob', blob], { cwd, maxBuffer: buffer.length, sample: true }).stdout
@@ -185,7 +184,7 @@ export function checkSecrets(st, git, previous, allow) {
   for (const tree of new Set(previous.filter(Boolean))) {
     for (const file of paths([...added, tree, '--'])) files.delete(file);
   }
-  const { hits, skipped } = inspectFiles(cwd, files, { git });
+  const { hits, skipped } = inspectFiles(cwd, files, { git, untracked: others });
   // Moving an existing fixture need not disclose its contents. Removing it from the diff could.
   const known = new Map(), copies = new Map();
   if (hits.length) {

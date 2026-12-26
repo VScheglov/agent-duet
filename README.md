@@ -54,7 +54,7 @@ Review your uncommitted changes.
 
 It runs on your default Codex or agy model. To use another, [tell Claude](docs/engines.md#choosing-a-model).
 
-While a code review is open, the plugin stops Claude from committing, pushing or stashing in that folder. You still can.
+During a code review, for up to 12 hours after its last update, Claude can't commit, push or stash in that folder. You still can.
 
 ## Three ways to use it
 

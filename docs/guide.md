@@ -65,7 +65,7 @@ Every command and option is in [Usage](#usage).
 | **A live pane**, a line above the prompt, notifications and sounds | [The `/duet` pane](pane.md#the-duet-pane-and-safeguards) |
 | **Long turns**: hours per round, resume after an interruption, several tasks in a queue | [Long turns, retries and parallel tasks](#long-turns-retries-and-parallel-tasks) |
 | **Checks on what both sides claim**: your request, the approved content, quotes, test runs | [Verification and integrity checks](verification.md#verification-and-integrity-checks) |
-| **A commit guard** that keeps Claude from committing in the middle of a review | [Git write guard](pane.md#git-write-guard) |
+| **A commit guard** during code review, for up to 12 hours after the last update | [Git write guard](pane.md#git-write-guard) |
 | **Three interface languages**: English, Russian, Simplified Chinese | [Language](pane.md#language) |
 
 **Token counts.** Open **Details** in `/duet` for task totals and the delegate's usage in each round. In `227k tokens + 5.1M cached`, the first number counts uncached input plus output. The second counts cache reads. Continuing the same conversation includes earlier attempts in that round. An attempt abandoned with `retry --fresh` is excluded. These counts do not measure the cost.
@@ -91,7 +91,7 @@ Claude's total includes only turns that began while the task was waiting for Cla
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.
 
-`node scripts/duet.mjs doctor [--json]` runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
+`node "<base>/scripts/duet.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
 
 The engine check includes the sandbox mode and its source. The timeout check includes the per-turn limit and its source. Invalid settings and conflicting Codex permissions fail the check. A missing default engine fails its installation check. A missing optional engine gets `info` and leaves the exit code unchanged. For agy, `doctor` checks effort levels and conflicts with a fixed model level offline.
 
@@ -126,6 +126,7 @@ reply ─► delegate (same session, resume): resolved · withdrawn · open + co
 ```
 
 - Each issue keeps its ID for the whole session. The delegate sees Claude's answers and the diff between rounds.
+- An issue keeps its severity when the reviewer omits it. The report records each change. If an issue stays open after a downgrade from Critical or High, the final summary calls it out.
 - In plan, file, code and build reviews, a `revise` verdict requires a later approval or your decision before `DONE`. In a plan or file review, if no issue is open or parked and a round remains, the runner uses that round to ask the reviewer to approve or give each required change with its path, line and quote. If the reviewer again returns an empty `revise`, the runner escalates to you. If the first empty `revise` comes at the round limit, it escalates immediately.
 - If you rule for the current version (`owner-decided`), the issue closes even if the delegate disagrees.
 - If the policy calls for another round at the round limit, the runner escalates to you.

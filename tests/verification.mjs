@@ -16,6 +16,25 @@ const backend = 'cd backend; npm test';
 const codexRun = (index, command, exit) => ({
   ...run(index, command, exit, { loggedCommand: `/bin/zsh -lc '${command}'` }), command,
 });
+const failed = codexRun(0, 'npm test', 1);
+const passed = codexRun(1, 'npm test', 0);
+const falsePass = { ...failed, outcome: 'passed', confirmation: 'contradicted' };
+const falseFailure = { ...codexRun(0, 'npm test', 0), outcome: 'failed', confirmation: 'contradicted' };
+const legacy = ({ event: { index, ...event }, ...check }) => ({ ...check, event });
+export const failureCases = [
+  { name: 'confirmed failure', label: 'executed', checks: [failed], failures: ['npm test'] },
+  { name: 'contradicted pass', label: 'static-analysis-only', checks: [falsePass], failures: ['npm test (reported as passed)'] },
+  { name: 'both kinds of failure', label: 'partial', checks: [falsePass, codexRun(1, 'make lint', 1)],
+    failures: ['npm test (reported as passed)', 'make lint'] },
+  { name: 'confirmed failure cleared', label: 'executed', checks: [failed, passed], failures: [] },
+  { name: 'contradicted pass cleared', label: 'partial', checks: [falsePass, passed], failures: [] },
+  { name: 'contradicted failure', label: 'static-analysis-only', checks: [falseFailure], failures: [], detail: 'contradicted (exit 0)' },
+  { name: 'unconfirmed pass', label: 'static-analysis-only', failures: [], detail: 'unconfirmed',
+    checks: [{ command: 'npm test', outcome: 'passed', confirmation: 'unconfirmed', note: '' }] },
+  { name: 'legacy contradicted pass', label: 'static-analysis-only', checks: [legacy(falsePass)], failures: ['npm test (reported as passed)'] },
+  { name: 'legacy rerun clears a contradicted pass', label: 'partial', checks: [legacy(falsePass), legacy(passed)], failures: [] },
+];
+
 export const rerunCases = [
   { name: 'Codex checks with explicit directory changes stay separate', hasFailure: true,
     checks: [codexRun(0, 'cd backend && npm test', 1), codexRun(1, 'cd frontend && npm test', 0)] },
@@ -68,6 +87,14 @@ export async function reviewReceipt(dir) {
 
 export async function matchingTests(test, dir) {
   const file = path.join(dir, 'matching.events.jsonl');
+  for (const { name, label, checks, failures } of failureCases) {
+    await test(`verification summary: ${name}`, () => {
+      const receipt = { label, checks, gaps: [] };
+      const suffix = failures.length ? ` · ${failures.length} check${failures.length === 1 ? '' : 's'} failed: ${failures.join(', ')}` : '';
+      assert.equal(verificationSummary(receipt), label + suffix);
+      assert.equal(verificationLines(receipt)[0], 'Verification: ' + label + suffix);
+    });
+  }
   for (const { name, checks, hasFailure } of rerunCases) {
     await test(`verification reruns: ${name}`, async () => {
       const receipt = { label: 'executed', checks, gaps: [] };

@@ -139,8 +139,9 @@ const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2)
 const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
 
 type VerificationCheck = DuetVerification['checks'][number]
-const confirmedFailure = (check: VerificationCheck) =>
-  check.outcome === 'failed' && check.confirmation === 'confirmed'
+const failedCheck = ({ outcome, confirmation }: VerificationCheck) =>
+  (outcome === 'failed' && confirmation === 'confirmed')
+  || (outcome === 'passed' && confirmation === 'contradicted')
 
 // As in verificationSummary, only identical claims have a known relative
 // order in old receipts that lack the log index.
@@ -159,13 +160,13 @@ function paneVerification(receipt?: DuetVerification): DuetVerification {
     const key = runKey(check)
     if (key) lastPass.set(key, Math.max(lastPass.get(key) ?? -1, check.event?.index ?? index))
   })
-  const checks = receipt.checks.filter((check, index) => !confirmedFailure(check)
+  const checks = receipt.checks.filter((check, index) => !failedCheck(check)
     || (lastPass.get(runKey(check)) ?? -1) <= (check.event?.index ?? index))
   return { ...receipt, checks }
 }
 
 function doneWarning(view: DuetView) {
-  const failed = view.verification?.checks.filter(confirmedFailure).length
+  const failed = view.verification?.checks.filter(failedCheck).length
   return failed ? locale.doneWithFailures(view.kind === 'build', failed) : ''
 }
 
@@ -1935,7 +1936,7 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
     if (check.outcome === 'skipped') continue
     if (check.confirmation === 'contradicted' || check.confirmation === 'unconfirmed') {
       warnings.push({ check, status: check.confirmation })
-    } else if (confirmedFailure(check)) {
+    } else if (failedCheck(check)) {
       const exit = checkExit(check)
       const unavailable = reviewing && (exit === 126 || exit === 127)
       if (reviewing && !unavailable && check.issue && check.note?.trim()
@@ -1945,7 +1946,7 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
   }
   if (warnings.length) {
     const summary = (['unconfirmed', 'contradicted', 'failed'] as const).map((status) => {
-      const count = warnings.filter((row) => row.status === status).length
+      const count = warnings.filter((row) => status === 'failed' ? failedCheck(row.check) : row.status === status).length
       return count ? locale.checkCounts[status](count) : ''
     }).filter(Boolean).join(' · ')
     const rows = (items: typeof warnings) => items.map(({ check, status, unavailable }, n) =>
@@ -2113,7 +2114,7 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
   else if (view.phase === 'done') {
     if (view.kind === 'audit') detail = view.result || locale.findings(view.findings.length)
     else if (view.verification) detail = failedChecks
-      ? view.verification.checks.filter(confirmedFailure).map((check) => checkCommand(check.command)).join(', ')
+      ? view.verification.checks.filter(failedCheck).map((check) => checkCommand(check.command)).join(', ')
       : locale.verificationStatus(locale.verificationLabels[view.verification.label])
   }
   return (

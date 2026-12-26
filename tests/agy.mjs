@@ -110,6 +110,22 @@ export async function agyTests(test, parent) {
     assert.deepEqual(x.state().rounds[0].verification.checks.map((c) => c.confirmation), ['unconfirmed', 'unconfirmed', 'unconfirmed', 'confirmed', 'confirmed']);
   });
 
+  await test('agy: keep paid reviews and audits with missing or malformed severity', () => {
+    const issue = review().issues[0];
+    const issues = [{ ...issue, severity: 'unknown' }, { ...issue, id: 'C2', severity: undefined }];
+    const x = setup([{ reply: review() }, { response: JSON.stringify(review({ issues })) }]);
+    assert.equal(x.run(start('code')).code, 0);
+    const next = x.run(['reply', '--session', x.state().id, '--responses', '-'], feedback);
+    assert.equal(next.code, 0, next.err);
+    assert.deepEqual(Object.values(x.state().issues).map(i => i.severity), ['high', 'medium']);
+
+    const findings = [' High ', null].map((severity, i) => ({ ...audit.findings[0], id: `A${i + 1}`, severity }));
+    const y = setup([{ reply: { ...audit, findings } }]);
+    const result = y.run(start('audit'), 'Inspect');
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(y.state().findings.map(f => f.severity), ['high', 'medium']);
+  });
+
   await test('agy: a successful audit keeps its answer and reports soft denials', () => {
     const denial = [{ action: 'command', display_name: 'Optional lookup' }];
     const x = setup([{ reply: audit, denied_actions: denial }]);

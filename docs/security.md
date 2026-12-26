@@ -24,7 +24,9 @@ A review covers the files as submitted. The runner lists changes detected during
 
 ### What runs in your sessions
 
-The module loads in every Claude Code session and reads the text of each Bash command. While a code review or build is open, it refuses `git commit`, `git push` and `git stash` in that folder, and also when it cannot tell which folder the command uses. With nothing open it refuses nothing. Commands you type in your own terminal are never blocked.
+Typing `/agent-duet` lets Claude run the plugin's own runner without asking. Your permission settings still apply to other commands, including other `node` commands. In the default permission mode, Claude Code asks about each `reply` and `review` with inline JSON because it can't check those commands.
+
+The module loads in every Claude Code session and reads the text of each Bash command. During a code review or build, it blocks `git commit`, `git push` and `git stash` in that folder and when it cannot tell which folder the command uses. The [guard](pane.md#git-write-guard) lasts up to 12 hours after the last session update. Commands you type in your own terminal are never blocked.
 
 When a review or build waits for Claude and Claude ends its turn, the module can send Claude back once per turn for up to 12 hours. While a review, build or audit of this session is open, it adds a short status note to messages you send in that project.
 

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.mjs';
-import { rerunCases, reviewReceipt } from './verification.mjs';
+import { failureCases, rerunCases, reviewReceipt } from './verification.mjs';
 import { layout as captureLayout } from '../assets/capture/pane.mjs';
 
 // Check every tree this suite draws, including the band, footer and open folds.
@@ -2954,7 +2954,7 @@ await test('the failure card explains retry and Dismiss; check problems and read
   assert.equal(warning?.props.borderColor, 'warning');
   assert.match(paneText(warning), /unexpected.js/);
   assert.equal(paneText(byKey(warning, 'verification-summary')),
-    'The command log does not confirm 1 check · The command log contradicts 1 reported result · 1 check failed');
+    'The command log does not confirm 1 check · The command log contradicts 1 reported result · 2 checks failed');
   assert.deepEqual(lines(byKey(warning, 'check-0')), ['build', 'failed']);
   assert.deepEqual(lines(byKey(warning, 'check-1')), ['unit', 'unconfirmed']);
   assert.deepEqual(lines(byKey(warning, 'check-2')), ['smoke', 'contradicted']);
@@ -4108,7 +4108,10 @@ await test('/duet close reports the remaining guard and never promises Git acces
 await test('/duet close validates IDs and kinds, delegates busy checks and preserves other runner refusals', async () => {
   let response;
   const calls = [];
+  const root = path.join(tmp, 'installed !plugin');
+  const script = path.join(root, 'scripts', 'duet.mjs');
   const { engine, sid, write, stateHome } = await languageEngine({ language: 'en' }, {}, undefined, {
+    root,
     onProcess(argv, options) {
       if (argv[2] !== 'discard') return;
       calls.push({ argv, options });
@@ -4132,13 +4135,13 @@ await test('/duet close validates IDs and kinds, delegates busy checks and prese
   write({ phase: 'awaiting-codex' });
   response = `agent-duet: session ${sid} is busy: another call is running`;
   assert.match(await close(sid), /running.*\/duet pane.*window.*press Stop/);
-  assert.deepEqual(calls[0].argv, ['node', DUET, 'discard', '--session', sid]);
+  assert.deepEqual(calls[0].argv, ['node', script, 'discard', '--session', sid]);
   assert.deepEqual(calls[0].options.env, { AGENT_DUET_HOME: stateHome, CLAUDE_CODE_SESSION_ID: '' });
   response = 'cannot safely stop process group\n  123 node';
   assert.equal(await close(sid), 'cannot safely stop process group 123 node');
   response = undefined;
   const manual = await close(sid);
-  assert.ok(manual.includes(DUET) && manual.includes(`discard --session ${sid}`) && manual.includes('CLAUDE_CODE_SESSION_ID='), manual);
+  assert.ok(manual.includes(`node '${script}' discard --session ${sid}`) && manual.includes('CLAUDE_CODE_SESSION_ID='), manual);
   assert.equal(JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json'))).phase, 'awaiting-codex');
 });
 
@@ -5863,7 +5866,7 @@ for (const rejectRich of [false, true, 'validation']) {
     const pane = await draw();
     assert.ok(byKey(pane, 'pick-claude-C1'));
     assert.match(paneText(pane), /unexpected.js/);
-    assert.match(paneText(byKey(pane, 'verification-summary')), /3 checks · The command log contradicts 1 reported result$/);
+    assert.match(paneText(byKey(pane, 'verification-summary')), /3 checks · The command log contradicts 1 reported result · 1 check failed$/);
     assert.deepEqual(lines(byKey(pane, 'check-0')), ['Claimed success.', 'contradicted: runs a Python script (exit 1)']);
     assert.equal(byKey(pane, 'check-3'), undefined);
     await engine.press(pane, 'fold-checks');
@@ -5936,7 +5939,7 @@ for (const rejectRich of [false, 'validation']) {
       { command: 'unit', outcome: 'passed', confirmation: 'contradicted', note: 'Claimed success.' },
       ...logged.checks.filter(c => c.outcome === 'failed').slice(0, 2),
     ];
-    const summary = 'The command log does not confirm 1 check · The command log contradicts 1 reported result · 2 checks failed';
+    const summary = 'The command log does not confirm 1 check · The command log contradicts 1 reported result · 3 checks failed';
     const state = { ...buildOf('checks'), engine: 'agy', ...verificationRound({ label: 'partial', checks, gaps: [] }) };
     const draw = async fields => {
       write({ ...state, ...fields });
@@ -5968,6 +5971,55 @@ for (const rejectRich of [false, 'validation']) {
     const failed = await draw({ phase: 'codex-failed', pending: { round: 2, turnChanges: [{ path: 'edited.js', change: 'changed' }] } });
     assert.match(paneText(byKey(failed, 'needs-a-look')), /edited.js/);
     assert.equal(byKey(failed, 'verification-summary'), undefined);
+  });
+}
+
+for (const kind of ['code', 'build']) {
+  await test(`${kind}: the pane, band, widget and toast count the same failures as the runner`, async () => {
+    const { engine, write } = await languageEngine({ language: 'en' });
+    for (const [i, { name, label, checks, failures, detail }] of failureCases.entries()) {
+      const round = i + 1;
+      const state = { ...(kind === 'build' ? buildOf('receipt') : {}), phase: 'done', round, issues: {},
+        decision: { action: 'done', reason: 'Approved', issues: [] },
+        rounds: [{ n: round, verdict: 'approve', verification: { label, checks, gaps: [] } }] };
+      write(state);
+      await engine.tick();
+      const pane = await engine.render('Pane', { bodyColumns: 44 });
+      const widget = await engine.render('Pane', { placement: 'widget', bodyColumns: 44 });
+      const band = paneText(await engine.render('AbovePrompt', { bodyColumns: 44 }));
+      const toast = engine.toasts.at(-1);
+      if (failures.length) {
+        const warning = failures.length === 1 ? failedDone.en[kind]
+          : `${kind === 'build' ? 'Build' : 'Review'} complete · 2 checks failed`;
+        for (const text of [paneText(byKey(pane, 'status')), paneText(widget), band, toast]) {
+          assert.ok(text.includes(warning), `${name}: ${text}`);
+          assert.doesNotMatch(text, /✅|✓/);
+        }
+        assert.match(toast, /⚠/);
+        assert.ok(lines(widget).includes(failures.map(f => f.replace(' (reported as passed)', '')).join(', ')), name);
+        if (checks[0].confirmation === 'contradicted') {
+          assert.deepEqual(lines(byKey(pane, 'check-0')), ['npm test', 'contradicted (exit 1)']);
+        }
+        if (kind === 'build') {
+          write({ ...state, phase: 'finished' });
+          await engine.tick();
+          const finished = await engine.render('Pane', { bodyColumns: 44 });
+          const ready = await engine.render('Pane', { placement: 'widget', bodyColumns: 44 });
+          for (const tree of [finished, ready]) {
+            const status = byKey(tree, 'status');
+            assert.match(paneText(status), /Ready to merge/, name);
+            assert.equal(status.props.backgroundColor, 'success', name);
+          }
+          assert.match(paneText(byKey(finished, 'verification-summary')), /checks? failed/, name);
+        }
+      } else {
+        assert.match(toast, /✓$/, name);
+        assert.ok(band.includes('✅ done'), name);
+        assert.equal(byKey(widget, 'status').props.backgroundColor, 'success', name);
+        if (detail) assert.deepEqual(lines(byKey(pane, 'check-0')), ['npm test', detail], name);
+        else assert.equal(byKey(pane, 'needs-a-look'), undefined, name);
+      }
+    }
   });
 }
 
@@ -6084,7 +6136,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
   });
 }
 
-await test('only confirmed failures after the last pass of the same command count', async () => {
+await test('only failures in the log after the last pass of the same command count', async () => {
   const { engine, write } = await languageEngine({ language: 'ru' });
   const check = (command, exit_code, confirmation = 'confirmed') => ({
     command, outcome: exit_code ? 'failed' : 'passed', confirmation, note: '',

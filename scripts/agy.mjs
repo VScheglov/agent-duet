@@ -384,6 +384,7 @@ export async function confirmAgyVerification(reply, file, attempts) {
 
 // Only the JSON Schema features used by the three shipped round schemas, with no coercion.
 function accepts(value, schema) {
+  if (schema === true) return true;
   if (schema.enum && !schema.enum.includes(value)) return false;
   switch (schema.type) {
     case 'object':
@@ -403,9 +404,15 @@ function accepts(value, schema) {
 export function agyAnswer(result, schemaFile) {
   const schema = JSON.parse(fs.readFileSync(schemaFile, 'utf8'));
   // An older conversation may still answer without labels or plain text.
-  const { request_check, issues, responses } = schema.properties;
+  const { request_check, issues, responses, findings } = schema.properties;
   for (const part of [request_check, issues?.items, responses?.items]) {
     if (part) part.required = part.required.filter((key) => !['choice', 'plain', 'require', 'accept'].includes(key));
+  }
+  // The runner normalizes severity against the ledger after accepting a paid answer.
+  for (const part of [issues?.items, findings?.items]) {
+    if (!part) continue;
+    part.required = part.required.filter((key) => key !== 'severity');
+    part.properties.severity = true;
   }
   // verificationClaims handles absent/invalid receipt fields, including older checks without issue.
   // Validate every other field against the same schema supplied to the CLI.

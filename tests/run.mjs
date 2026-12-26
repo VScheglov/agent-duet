@@ -14,6 +14,8 @@ import { matchingTests, normalizationTests } from './verification.mjs';
 import { agyTests } from './agy.mjs';
 import { recoveryTests } from './recovery.mjs';
 import { safeguardTests } from './safeguards.mjs';
+import { snapshotTests } from './snapshots.mjs';
+import { severityTests } from './severity.mjs';
 import { documentation } from './documentation.mjs';
 import { compatibilityTests } from './compatibility.mjs';
 
@@ -152,6 +154,8 @@ async function test(name, fn) {
 }
 
 await recoveryTests(test);
+await severityTests(test);
+await snapshotTests(test);
 await safeguardTests(test);
 await test('documentation: links, anchors, landing pages and reference inventory', documentation);
 
@@ -5735,8 +5739,8 @@ await test('only a later confirmed pass of the same command clears a failure', (
     { command: 'npm run lint', exit_code: 1 }, { command: 'npm test', exit_code: 1 },
   ]);
   assert.deepEqual(r.receipt.checks.map((c) => c.confirmation), ['confirmed', 'confirmed', 'confirmed', 'contradicted', 'skipped', 'unconfirmed']);
-  assert.match(r.out, /^Decision: DONE.*verification: partial · 2 checks failed: npm test, npm run lint$/m);
-  assert.match(r.report, /^Verification: partial · 2 checks failed: npm test, npm run lint$/m);
+  assert.match(r.out, /^Decision: DONE.*verification: partial · 3 checks failed: npm test, npm run lint, npm test \(reported as passed\)$/m);
+  assert.match(r.report, /^Verification: partial · 3 checks failed: npm test, npm run lint, npm test \(reported as passed\)$/m);
 });
 
 await test('verification: unrelated later commands cannot hide a failing check in the summary or report', () => {
@@ -5819,15 +5823,15 @@ await test('verification: skips and gaps each make a confirmed turn partial and 
 });
 
 await test('verification: empty, skipped, contradicted or unmatched checks alone are static-analysis-only', () => {
-  for (const [checks, commands] of [
+  for (const [checks, commands, warning = ''] of [
     [[], [{ command: 'node --test', exit_code: 0 }]], // do not invent checks from events
     [[check('npm test', 'skipped', 'Sandbox denied execution')], [{ command: 'npm test', exit_code: 0 }]],
-    [[check('npm test')], [{ command: 'npm test', exit_code: 1 }]],
+    [[check('npm test')], [{ command: 'npm test', exit_code: 1 }], ' · 1 check failed: npm test (reported as passed)'],
     [[check('npm test')], []],
   ]) {
     const r = receiptReview(checks, [], commands);
     assert.equal(r.receipt.label, 'static-analysis-only');
-    assert.match(r.out, /^Decision: DONE.*verification: static-analysis-only$/m);
+    assert.equal(r.out.match(/^Decision: DONE.*verification: (.*)$/m)?.[1], 'static-analysis-only' + warning);
     assert.match(r.report, /Round 1: static-analysis-only/);
     if (checks[0]?.outcome === 'skipped') assert.match(r.out, /Sandbox denied execution/);
   }
@@ -5889,22 +5893,28 @@ await test('verification: build Tests block shows facts before review and keeps 
   scriptCodex([withReceipt(step, [
     check('node --test'), check('npm run lint'), check('npm run integration', 'skipped', 'Missing credentials'),
   ], ['Browser paths were only inspected'], [{ command: 'node --test', exit_code: 0 }, { command: 'npm run lint', exit_code: 1 }])]);
-  const start = duet(['start', '--kind', 'build', '--subject', '-'], { input: requestSpec, env: realPolicy });
+  const start = duet(['start', '--kind', 'build', '--subject', '-'], { cwd: approvalRepo(), input: requestSpec, env: realPolicy });
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
-  assert.match(start.out, /Tests: partial\n\n- passed \[confirmed/);
+  assert.match(start.out, /Tests: partial · 1 check failed: npm run lint \(reported as passed\)\n\n- passed \[confirmed/);
   assert.match(start.out, /passed \[contradicted; exit 1; failed\]: npm run lint/);
   assert.match(start.out, /skipped: npm run integration — Missing credentials/);
   assert.match(start.out, /Gap: Browser paths were only inspected/);
   assert.equal(state(sid).rounds[0].author.tests, undefined, 'new replies need no free-text tests field');
   const reviewed = approveBuild(sid);
-  assert.match(reviewed.out, /^Decision: DONE.*verification: partial$/m);
+  assert.match(reviewed.out, /^Decision: DONE.*verification: partial · 1 check failed: npm run lint \(reported as passed\)$/m);
   assert.equal(state(sid).rounds[0].verification.label, 'partial');
   const report = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
   assert.match(report, /## Verification\n\n- Round 1: partial/);
   assert.match(report, /contradicted; exit 1; failed/);
   assert.match(report, /Missing credentials/);
-  assert.equal(duet(['discard', '--session', sid]).code, 0);
+  const finish = duet(['finish', '--session', sid]);
+  assert.equal(finish.code, 0, finish.err);
+  assert.doesNotMatch(finish.out, /Verification:|npm run lint/);
+  for (const result of [duet(['status', '--session', sid]), duet(['report', '--session', sid])]) {
+    assert.equal(result.code, 0, result.err);
+    assert.match(result.out, /^Verification: partial · 1 check failed: npm run lint \(reported as passed\)$/m);
+  }
 });
 
 await test('verification: legacy review/build replies and older round records stay unknown', () => {

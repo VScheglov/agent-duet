@@ -38,7 +38,7 @@ const answer = ['reply', '--responses', '-'];
 const review = ['review', '--issues', '-'];
 const instructions = output => output.replace(/^BEGIN DATA (\S+)\n[^]*?^END DATA \1$/gm, '');
 
-function fixture() {
+export function fixture() {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'duet-safety-')));
   const repo = path.join(dir, 'repo');
   const home = path.join(dir, 'home');
@@ -97,6 +97,15 @@ export async function safeguardTests(test) {
   const scenario = (name, fn) => test(name, async () => {
     const x = fixture();
     try { await fn(x); } finally { fs.rmSync(x.dir, { recursive: true, force: true }); }
+  });
+
+  await scenario('next steps keep the quoted skill path through a symlink', ({ dir, repo, env, script }) => {
+    const alias = path.join(dir, 'linked skill');
+    fs.symlinkSync(path.dirname(here), alias, 'dir');
+    const cli = path.join(alias, 'scripts', 'duet.mjs');
+    write(script, [{ reply: revise }]);
+    const output = execFileSync(process.execPath, [cli, ...code], { cwd: repo, env, encoding: 'utf8' });
+    assert.ok(output.includes(`node "${cli}" reply --session `), output);
   });
 
   await scenario('Codex setup: literal trust, profiles, overrides and malformed answers', async ({ dir, repo, git, file }) => {
@@ -1770,6 +1779,8 @@ export async function safeguardTests(test) {
     fs.renameSync(repo, path.join(dir, 'gone'));
     const out = run(['status', '--session', state().id], '', 1, dir);
     assert.match(out, /Codex verdict: approve[^]*folder no longer exists/);
+    const report = run(['report', '--session', state().id], '', 0, dir);
+    for (const text of [out, report]) assert.doesNotMatch(text, /Could not check for local changes hidden by Git/);
   });
 
   for (const kind of ['code', 'file']) {

@@ -370,6 +370,11 @@ function runKey({ command: claim, event }) {
   return JSON.stringify([command, event.cwd, event.index === undefined ? claim : null]);
 }
 
+function failedCheck({ outcome, confirmation }) {
+  return (outcome === 'failed' && confirmation === 'confirmed')
+    || (outcome === 'passed' && confirmation === 'contradicted');
+}
+
 export function verificationSummary({ label, checks }) {
   const lastPass = new Map();
   checks.forEach((check, index) => {
@@ -377,10 +382,11 @@ export function verificationSummary({ label, checks }) {
     const key = runKey(check);
     if (key) lastPass.set(key, Math.max(lastPass.get(key) ?? -1, check.event.index ?? index));
   });
-  const failed = checks.filter((check, index) => check.confirmation === 'confirmed' && check.outcome === 'failed'
+  const failed = checks.filter((check, index) => failedCheck(check)
     && (lastPass.get(runKey(check)) ?? -1) <= (check.event?.index ?? index));
   if (!failed.length) return label;
-  return `${label} · ${failed.length} check${failed.length === 1 ? '' : 's'} failed: ${failed.map((c) => showCommand(c.command)).join(', ')}`;
+  const names = failed.map((c) => showCommand(c.command) + (c.outcome === 'passed' ? ' (reported as passed)' : ''));
+  return `${label} · ${failed.length} check${failed.length === 1 ? '' : 's'} failed: ${names.join(', ')}`;
 }
 
 export function verificationLines(receipt, heading = 'Verification', legacyTests = '') {

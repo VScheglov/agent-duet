@@ -8,7 +8,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { buildAccess, codexFailure, codexSetup, codexWarning, needsUpdate, profileAdvice, stderrCause } from './codex.mjs';
 import { ignoredFiles, ignoredLines, keepIgnored } from './ignored.mjs';
 import { checkSecrets, gitPath, quote as shellQuote } from './secrets.mjs';
-import { changeFields, changeLines, changePrompt, changeReport, cleanupComparisons, fillIndex, finishComparison, forgetComparison, obstruction, reviewPaths, snapshotBase, startComparison } from './changes.mjs';
+import { changeFields, changeLines, changePrompt, changeReport, cleanupComparisons, fillIndex, finishComparison, forgetComparison,
+  gitEnv, hiddenChanges, obstruction, revealChanges, reviewPaths, snapshotBase, stageFiles, startComparison } from './changes.mjs';
 import { reserve } from './reservation.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -22,6 +23,9 @@ import { claimSessionDir, duetEnv, stateRoot } from './config.mjs';
 import { AGY_BIN, AGY_READ_ONLY, EFFORTS as AGY_EFFORTS, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
+// Claude Code grants permission for the installed path, which can include symlinks.
+const COMMAND_PATH = (process.argv[1] && realPath(process.argv[1]) === SELF ? process.argv[1] : SELF)
+  .replace(/["$\x60\\]/g, '\\$&');
 const ROOT = path.resolve(path.dirname(SELF), '..');
 const SCHEMA = path.join(ROOT, 'schemas', 'review.schema.json');
 const BUILD_SCHEMA = path.join(ROOT, 'schemas', 'build.schema.json');
@@ -1086,10 +1090,12 @@ function incompleteRound(st) {
 // ---------------------------------------------------------------- git & files
 
 function git(args, { cwd, env, allowFail = false, encoding = 'utf8', maxBuffer = 512 * 1024 * 1024, timeout, input, sample = false } = {}) {
+  // Leave config queries, doctor's read-only settings and the delegate's environment alone.
+  const overrides = args[0] === 'config' || process.env.GIT_CONFIG_COUNT ? {} : gitEnv;
   const r = spawnSync('git', args, {
     cwd,
     encoding: sample ? 'buffer' : encoding, maxBuffer, timeout, input, killSignal: 'SIGKILL',
-    env: env ? { ...process.env, ...env } : process.env,
+    env: { ...process.env, ...overrides, ...env },
   });
   if (sample && (r.status === 0 || r.error?.code === 'ENOBUFS')) return { stdout: r.stdout.subarray(0, maxBuffer).toString() };
   if (r.error?.code === 'ENOENT' && cwd && !fs.existsSync(cwd)) {
@@ -1260,12 +1266,27 @@ function gitChanged(options, cwd) {
 function snapshotTree(st, round, keep = false) {
   const index = path.join(sessionDir(st.id), `snapshot-${round}.index`);
   try {
-    const env = fillIndex(st.cwd, index, git);
+    const env = fillIndex(st, index, git);
     const tree = git(['write-tree'], { cwd: st.cwd, env }).stdout.trim();
     if (keep) fs.renameSync(index, snapshotBase(sessionDir(st.id), round, tree) + '.index');
     return tree;
   } finally {
     fs.rmSync(index, { force: true });
+  }
+}
+
+// Throwaway comparisons must not leave even unreachable blobs in the repository.
+// The tree and all diffs that read it share the same private object directory.
+function withComparisonIndex(st, compare) {
+  const cwd = st.cwd;
+  const dir = fs.mkdtempSync(path.join(sessionDir(st.id), 'compare-'));
+  try {
+    const objects = path.resolve(cwd, git(['rev-parse', '--git-path', 'objects'], { cwd }).stdout.trim());
+    const store = { GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
+    const env = fillIndex(st, path.join(dir, 'index'), git, store);
+    return compare({ cwd, env });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -1325,10 +1346,9 @@ function folderEntries(dir) {
   }
 }
 
-function pathStates(st, approved, current) {
-  const cwd = st.kind === 'build' ? st.subject.repo : st.cwd;
-  const reviewed = diffPaths(cwd, st.subject.base, approved);
-  const edited = diffPaths(cwd, approved, current);
+function pathStates(st, approved, current, options = snapshotRepo(st)) {
+  const reviewed = diffPaths(options, st.subject.base, approved);
+  const edited = diffPaths(options, approved, current);
   return [...new Set([...reviewed, ...edited])].sort().map((file) => ({
     path: file,
     state: reviewed.has(file) ? (edited.has(file) ? 'edited-after-review' : 'covered') : 'never-reviewed',
@@ -1337,8 +1357,8 @@ function pathStates(st, approved, current) {
 
 const pathStateLines = (paths) => paths.map((p) => `- ${p.state}: ${JSON.stringify(p.path)}`);
 
-function compareApproval(st, tree, approval = st.approval) {
-  const paths = pathStates(st, approval?.tree ?? st.subject.base, tree);
+function compareApproval(st, tree, approval = st.approval, options) {
+  const paths = pathStates(st, approval?.tree ?? st.subject.base, tree, options);
   return { tree, approval, paths, matches: Boolean(approval && approval.tree === tree) };
 }
 
@@ -1356,7 +1376,10 @@ function currentApprovalCheck(st) {
     checkBuildWorktree(st);
   }
   requireSnapshot(st, st.approval?.tree);
-  return { ...compareApproval(st, snapshotTree(st, `check-${process.pid}`)), source: 'Working tree' };
+  return withComparisonIndex(st, opts => {
+    const tree = git(['write-tree'], opts).stdout.trim();
+    return { ...compareApproval(st, tree, st.approval, opts), source: 'Working tree' };
+  });
 }
 
 function approvalVerdict(check) {
@@ -1522,14 +1545,16 @@ function buildPrompt(st, round, snap, prev, payload, copies, contextOnly = false
   const subject = st.kind === 'code' ? codeSubject(st, snap, prev) : docSubject(st, snap, prev, copies, contextOnly);
   if (round === 1) {
     if (subject.empty && !contextOnly) {
+      const hidden = hiddenLines(st, true);
+      const warning = hidden.length ? '\n' + hidden.join('\n') : '';
       if (snap.stagedDifferences) {
         const paths = snap.stagedDifferences;
         const others = paths.length > 10 ? ` (and ${paths.length - 10} more)` : '';
         throw new UsageError(`nothing to review: the working files match the base, but the staged version differs for ${quotedPaths(paths.slice(0, 10))}${others}. `
-          + 'Restore the staged version into the working files with git restore --worktree -- <path>, or commit it and review with --base.');
+          + 'Restore the staged version into the working files with git restore --worktree -- <path>, or commit it and review with --base.' + warning);
       }
-      const hint = st.kind === 'code' ? ' ' + reviewHint(reviewBase(st.cwd)) : '';
-      throw new UsageError('nothing to review: the subject is empty' + hint);
+      const hint = st.kind === 'code' && !warning ? ' ' + reviewHint(reviewBase(st.cwd)) : '';
+      throw new UsageError('nothing to review: the subject is empty' + hint + warning);
     }
     return fill(template('round1.md'), {
       DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write titles, bodies and replies in the natural language of the subject (English if unclear).',
@@ -2064,7 +2089,33 @@ function normalizeBuildReviewCheck(value) {
     : normalizeRequestCheck(value, false);
 }
 
-function normalizeReply(raw) {
+function severityName(value) {
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return Object.hasOwn(SEVERITY_RANK, name) ? name : undefined;
+}
+
+function issueSeverity(st, id, it) {
+  const previous = st.issues[id];
+  const severity = severityName(it.severity);
+  // Claude can correct a review before it is saved. Never lose a paid turn over this field.
+  if (st.kind === 'build') {
+    const reject = (reason) => {
+      throw new Error(`${id}: ${reason}. Allowed severity values: ${Object.keys(SEVERITY_RANK).join(', ')}`);
+    };
+    const missing = it.severity == null || (typeof it.severity === 'string' && !it.severity.trim());
+    if (!severity && !missing) reject('invalid severity');
+    if (!previous && it.status === 'open' && !severity) reject('a new open issue needs a severity');
+    // A reviewer alone cannot close a parked issue.
+    const staysOpen = it.status === 'open' || (previous?.parked && it.owner !== true);
+    if (staysOpen && previous && rank(previous) >= SEVERITY_RANK.high && SEVERITY_RANK[severity] < SEVERITY_RANK.high
+      && !(typeof it.reply === 'string' && it.reply.trim())) {
+      reject(`explain in reply why severity drops from ${previous.severity} to ${severity}`);
+    }
+  }
+  return severity ?? previous?.severity ?? 'medium';
+}
+
+function normalizeReply(raw, st) {
   if (!raw || typeof raw !== 'object') throw new Error('not a JSON object');
   if (!['approve', 'revise'].includes(raw.verdict)) throw new Error(`bad verdict: ${raw.verdict}`);
   if (!Array.isArray(raw.issues)) throw new Error('"issues" is not an array');
@@ -2078,7 +2129,7 @@ function normalizeReply(raw) {
     issues.set(id, {
       id,
       status: it.status,
-      severity: it.severity in SEVERITY_RANK ? it.severity : 'medium',
+      severity: issueSeverity(st, id, it),
       title: String(it.title || '').trim() || id,
       body: String(it.body || '').trim(),
       location: String(it.location || '').trim(),
@@ -2257,6 +2308,7 @@ function mergeReply(st, reply, round) {
     }
     // A reply may restate the issue. Keep each wording in the history: the ledger itself holds only the latest.
     const restated = {};
+    if (it.severity !== issue.severity) restated.severityChange = { from: issue.severity, to: it.severity };
     for (const key of ['body', 'recommendation']) {
       if (!it[key] || it[key] === issue[key]) continue;
       restated[key] = it[key];
@@ -2504,7 +2556,7 @@ function retryAdvice(st) {
   else if (errorKind === 'usage-limit') advice = /hit your usage limit/i.test(error)
     ? 'The round is saved. After the limit resets, run:' : 'The round is saved. Add credits or raise the cap or quota. Then run:';
   else if (errorKind === 'key') advice = 'Fix the API key for your provider. Then run:';
-  const retry = `${advice} node "${SELF}" retry --session ${st.id}`;
+  const retry = `${advice} node "${COMMAND_PATH}" retry --session ${st.id}`;
   // status holds no lock. A failed eligibility check must never hide the original error or the retry command.
   try {
     if (st.kind === 'audit' || !interrupted(st)) return retry;
@@ -2515,7 +2567,7 @@ function retryAdvice(st) {
   } catch { return retry; }
   const verb = st.kind === 'build' ? 'review' : 'reply';
   return [retry, ...gapWarning(st),
-    `Or, only on the owner's explicit instruction, end as is: node "${SELF}" ${verb} --session ${st.id} --as-is`].join('\n');
+    `Or, only on the owner's explicit instruction, end as is: node "${COMMAND_PATH}" ${verb} --session ${st.id} --as-is`].join('\n');
 }
 
 // Preserve any work and the submitted answers so retry can continue this attempt.
@@ -2742,7 +2794,7 @@ async function recordReview(st, round, snap, startedAt, clarification, res) {
   let reply = null;
   if (!problem) {
     try {
-      reply = normalizeReply(readJSON(res.out));
+      reply = normalizeReply(readJSON(res.out), st);
     } catch (err) {
       problem = `unreadable ${engineName(st)} reply: ${err.message}`;
     }
@@ -2799,8 +2851,9 @@ async function settle(st, reply, ownerOverride = false) {
 
 function saveReview(st, newRound = false) {
   saveState(st);
-  if (st.phase !== 'awaiting-author' || st.decision.question) fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
-  process.stdout.write(`${renderSummary(st, newRound)}\n`);
+  const hidden = hiddenLines(st);
+  if (st.phase !== 'awaiting-author' || st.decision.question) fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st, hidden));
+  process.stdout.write(`${renderSummary(st, { newRound, hidden })}\n`);
 }
 
 function closeOwnerDecisions(st, payload) {
@@ -2853,19 +2906,11 @@ function checkInterruptedBuild(st) {
   const reviewed = last.snapshot?.tree;
   const options = 'Use retry, finish --unreviewed or discard.';
   if (!last.verdict || !reviewed || !snapshotExists(st, reviewed)) throw new UsageError(`No reviewed snapshot available. ${options}`);
-  // Even status checks this. Keep unreviewed content out of the repository's object store.
-  const cwd = st.cwd;
-  const dir = fs.mkdtempSync(path.join(sessionDir(st.id), 'compare-'));
   let files;
   try {
-    const objects = path.resolve(cwd, git(['rev-parse', '--git-path', 'objects'], { cwd }).stdout.trim());
-    const store = { GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects) };
-    const index = fillIndex(cwd, path.join(dir, 'index'), (args, opts) => git(args, { ...opts, env: { ...opts.env, ...store } }));
-    files = diffPaths({ cwd, env: { ...index, ...store } }, '--cached', reviewed);
+    files = withComparisonIndex(st, opts => diffPaths(opts, '--cached', reviewed));
   } catch (err) {
     throw new UsageError(`Cannot compare the worktree with the last reviewed snapshot: ${err.message}. ${options}`);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
   if (files.size) {
     throw new UsageError(`The worktree differs from the last reviewed snapshot: ${quotedPaths([...files])}. ${options}`);
@@ -3491,7 +3536,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
       'For each open issue give a choice and a plain sentence about the impact on people, without technical names. Both are required when contesting an answer.',
       "Include path, line (1-based; 0 if unknown), and a verbatim quote of 1–3 lines; use an empty quote for something missing. New or changed citations on open issues are checked against this round's snapshot. Closing replies may repeat the earlier citation or use an empty quote; closing or unchanged citations keep their earlier check.",
       '```bash',
-      `node "${SELF}" review --session ${st.id} --issues - <<'DUET_JSON'`,
+      `node "${COMMAND_PATH}" review --session ${st.id} --issues - <<'DUET_JSON'`,
       '{"verdict": "approve|revise", "summary": "<one or two sentences>",',
       ` "request_check": {"status": "matches|narrowed|unclear", "notes": "<your independent check>"${labels ? ', "require": "", "accept": ""' : ''}}, "issues": [`,
       '  {"id": "C1", "status": "open|resolved|withdrawn", "severity": "critical|high|medium|low", "title": "…", "body": "…", '
@@ -3539,14 +3584,13 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
         ...pathStateLines(approvalCheck.paths));
     }
     const next = blocked ? 'Finish is blocked, see above. After that is settled, ask the owner, then:' : 'Ready. Ask the owner, then:';
-    L.push('', `${next} node "${SELF}" finish --session ${st.id} (commit on ${branch}, remove the worktree) or discard`);
+    L.push('', `${next} node "${COMMAND_PATH}" finish --session ${st.id} (commit on ${branch}, remove the worktree) or discard`);
   }
   L.push('', `Report: ${path.join(sessionDir(st.id), 'report.md')}`);
   return L.join('\n');
 }
 
-async function readReview(file) {
-  const raw = file === '-' ? await readStdin() : fs.readFileSync(path.resolve(file), 'utf8');
+function parseReview(raw, st) {
   try {
     const parsed = JSON.parse(raw);
     const check = parsed?.request_check;
@@ -3565,7 +3609,7 @@ async function readReview(file) {
         throw new Error('approve with request_check narrowed is refused: raise an issue for each gap instead');
       }
     }
-    const review = normalizeReply(parsed);
+    const review = normalizeReply(parsed, st);
     review.request_check = check == null ? undefined : normalizeBuildReviewCheck(check);
     return review;
   } catch (err) {
@@ -3586,7 +3630,7 @@ function saveBuildReview(st, previousLimit = st.maxRounds) {
 
 async function cmdReview(o) {
   const { id } = resolveSession(o.session);
-  const review = o.issues && !o['as-is'] ? await readReview(o.issues) : null;
+  const raw = !o.issues || o['as-is'] ? null : o.issues === '-' ? await readStdin() : fs.readFileSync(path.resolve(o.issues), 'utf8');
   const release = acquireLock(id);
   try {
     const st = loadState(id);
@@ -3596,6 +3640,7 @@ async function cmdReview(o) {
     guardDiscarded(st);
     if (st.kind === 'audit') throw new UsageError(AUDIT_HAS_NO_ROUNDS);
     if (st.kind !== 'build') throw new UsageError(`review is for --kind build sessions; answer a ${engineName(st)} review with reply`);
+    const review = raw === null ? null : parseReview(raw, st);
     guardStateHome(st.subject.repo);
     if (o['as-is'] && interrupted(st)) return await endAsIs(st);
     guardIdle(st);
@@ -3764,7 +3809,7 @@ async function cmdFinish(o) {
     const indexBefore = fs.existsSync(index) ? { data: fs.readFileSync(index), stat: fs.statSync(index) } : null;
     let madeCommit = false;
     try {
-      git(['add', '-A'], { cwd: worktree });
+      stageFiles(git, { cwd: worktree }, st.kind);
       if (ownerNote || gitChanged(['--cached'], worktree)) {
         checkBuildWorktree(st, { expectedHead: previousHead, removing: true });
         const body = o.unreviewed ? ownerNote : [madeBy, ownerNote].filter(Boolean).join('\n\n');
@@ -3788,7 +3833,11 @@ async function cmdFinish(o) {
     const undoCommit = () => {
       if (madeCommit) git(['update-ref', '--no-deref', ref, previousHead, head], { cwd: repo });
     };
-    const dirty = () => git(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], { cwd: worktree }).stdout !== '';
+    const dirty = () => {
+      // Commit hooks may have set either bit again, even on an otherwise clean index.
+      revealChanges(git, { cwd: worktree });
+      return git(['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], { cwd: worktree }).stdout !== '';
+    };
     const returnChanges = () => {
       undoCommit(); // move only our ref; keep the index and the working files
       if (o.unreviewed) throw new UsageError('the commit left edits in the worktree. The files were kept; inspect them before finishing again');
@@ -3939,7 +3988,7 @@ function normalizeAuditReply(raw) {
     const confidence = Number(f.confidence);
     return {
       id: given[n] ?? freeId(),
-      severity: f.severity in SEVERITY_RANK ? f.severity : 'medium',
+      severity: severityName(f.severity) ?? 'medium',
       title: oneLine(f.title) || '(untitled)',
       body: String(f.body ?? '').trim(),
       location: oneLine(f.location),
@@ -4178,7 +4227,15 @@ const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVer
 
 function decisionLine(st) {
   const { action, reason, enforced } = st.decision;
-  return `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`;
+  const line = `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`;
+  if (action !== 'done') return line;
+  const lowered = [];
+  for (const issue of outstanding(st)) {
+    const change = issue.history.findLast(({ severityChange }) => severityChange
+      && SEVERITY_RANK[severityChange.from] >= SEVERITY_RANK.high && SEVERITY_RANK[severityChange.from] > rank(issue));
+    if (change) lowered.push(`${issue.id} (${change.severityChange.from} → ${issue.severity})`);
+  }
+  return lowered.length ? `${line}\nStill open after a severity reduction: ${lowered.join(', ')}.` : line;
 }
 
 function roundPermissionError(st, remaining = []) {
@@ -4196,7 +4253,7 @@ function continuationLines(st) {
   const author = build ? engine : 'Claude';
   const open = outstanding(st);
   const limit = nextLimit(st);
-  const command = `node "${SELF}" ${build ? 'review' : 'reply'} --session ${st.id}`;
+  const command = `node "${COMMAND_PATH}" ${build ? 'review' : 'reply'} --session ${st.id}`;
   const lines = ['', `### Continue the ${build ? 'build' : 'review'} or end here?`];
   if (!open.length) lines.push(`${reviewer} did not approve the result but gave no specific change to make.`);
   else if (st.decision.cause === 'round-limit') {
@@ -4290,7 +4347,7 @@ function ownerDecisionLines(st) {
       responses: decisions.map((id) => ({ id, action: more ? 'fixed|owner-decided' : 'owner-decided', note: '<owner decision>' }))
         .concat(ordinary.map(({ id }) => ({ id, action: 'fixed|disputed|needs-user', note: '<your answer>', choice: '', plain: '' }))),
     };
-    return ['```bash', `node "${SELF}" ${verb} --session ${st.id}${option} ${input} - <<'DUET_JSON'`,
+    return ['```bash', `node "${COMMAND_PATH}" ${verb} --session ${st.id}${option} ${input} - <<'DUET_JSON'`,
       JSON.stringify(payload, null, 2), 'DUET_JSON', '```'];
   };
   return [
@@ -4360,6 +4417,27 @@ function pathList(paths, name = p => JSON.stringify(p)) {
   return paths.slice(0, 10).map(name).join(', ') + (paths.length > 10 ? ' and ' + (paths.length - 10) + ' more' : '');
 }
 
+// Only the owner sees this warning. The reviewer gets the submitted diff.
+function hiddenLines(st, refused = false) {
+  if (st.kind !== 'code') return [];
+  let hidden;
+  try {
+    if (!fs.statSync(st.cwd, { throwIfNoEntry: false })) return [];
+    hidden = hiddenChanges(st.cwd, sessionDir(st.id), git);
+  } catch {
+    return ['WARNING: Could not check for local changes hidden by Git.'];
+  }
+  if (!hidden.length) return [];
+  const lines = [`Git hides local changes in ${pathList(hidden)}. The verdict does not cover them.`];
+  if (refused) {
+    lines.push('To include a file, run git update-index --no-assume-unchanged -- <path> or git update-index --no-skip-worktree -- <path>, then try again.');
+    if (git(['config', '--type=bool', 'core.ignorestat'], { cwd: st.cwd, allowFail: true }).stdout.trim() === 'true') {
+      lines.push('core.ignorestat is on. Git can set assume-unchanged again while this option is enabled.');
+    }
+  }
+  return lines;
+}
+
 function stagedAdvice(st, staged, matches) {
   if (!staged.length) return [];
   const lines = ['The index still contains unapproved changes: ' + pathList(staged) + '.'];
@@ -4387,7 +4465,7 @@ function interruptionLines(round) {
   ]);
 }
 
-function renderSummary(st, newRound = false, check) {
+function renderSummary(st, { newRound = false, check, hidden = hiddenLines(st) }) {
   const last = st.rounds.at(-1);
   const done = st.phase === 'done';
   let staged = [];
@@ -4403,6 +4481,7 @@ function renderSummary(st, newRound = false, check) {
     `## agent-duet ${st.id} · ${st.kind} · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
     ...(requestDecision ? requestQuestionLines(st) : []),
     `Subject: ${subjectLine(st)}`,
+    ...hidden,
     ...(!check && last.snapshot?.stagedDifferences ? [`Note: this review covers the working files. The staged version differs for ${pathList(last.snapshot.stagedDifferences)}.`] : []),
     modelLine(st),
     ...engineWarnings(st, newRound),
@@ -4443,7 +4522,7 @@ function renderSummary(st, newRound = false, check) {
       '',
       'Next: fix or dispute every open issue (see references/protocol.md), then run:',
       '```bash',
-      `node "${SELF}" reply --session ${st.id} --responses - <<'DUET_JSON'`,
+      `node "${COMMAND_PATH}" reply --session ${st.id} --responses - <<'DUET_JSON'`,
       '{"changes": "<what changed since the last round>", "responses": [',
       '  {"id": "C1", "action": "fixed|disputed|needs-user|owner-decided", "note": "<evidence>", "choice": "", "plain": ""}',
       ']}',
@@ -4465,7 +4544,7 @@ function outcome(issue, st) {
   return `withdrawn by ${reviewerOf(st) === 'codex' ? engineName(st) : 'Claude'}`;
 }
 
-function renderReport(st) {
+function renderReport(st, hidden = hiddenLines(st)) {
   const all = Object.values(st.issues).sort(byPriority);
   const reviewer = st.kind === 'build' && lastBuildCheck(st);
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
@@ -4475,6 +4554,7 @@ function renderReport(st) {
     '',
     `- Kind: ${st.kind}`,
     `- Subject: ${subjectLine(st)}`,
+    ...hidden.map(line => '- ' + line),
     `- Rounds: ${roundCount(st)}`,
     `- Outcome: ${discarded ? discardOutcome(st) : decisionText(st)}`,
     ...(discarded && st.decision ? [`- Last decision: ${decisionText(st)}`] : []),
@@ -4522,7 +4602,8 @@ function renderReport(st) {
     const first = i.history[0];
     if (first?.body && first.body !== i.body) L.push(`Raised in round ${first.round} as: ${indent(first.body, '  ')}`, '');
     for (const h of i.history) {
-      const text = h.note || h.reply;
+      const text = h.severityChange
+        ? `severity ${h.severityChange.from} → ${h.severityChange.to} — ${h.reply || '(no reason given)'}` : h.note || h.reply;
       if (text) L.push(`- r${h.round} ${h.by === 'codex' && engineOf(st) === 'agy' ? 'agy' : h.by}${h.action ? ` (${h.action})` : ''}${h.status ? ` → ${h.status}` : ''}: ${indent(text, '  ')}`);
       if (h.quoteCheck) L.push(`- r${h.round} ${h.by === 'codex' && engineOf(st) === 'agy' ? 'agy' : h.by}: ${quoteCheckLine(h, { includeOk: true, includeUnchecked: true })}`);
     }
@@ -4949,7 +5030,7 @@ async function cmdStart(o) {
       if (st.kind === 'build' && st.subject.worktree) {
         try { discardWorktree(st); }
         catch (cleanup) {
-          throw new UsageError(`${err.message}\nCleanup failed: ${cleanup.message}\nResolve this, then run: node "${SELF}" discard --session ${id}`);
+          throw new UsageError(`${err.message}\nCleanup failed: ${cleanup.message}\nResolve this, then run: node "${COMMAND_PATH}" discard --session ${id}`);
         }
       }
       fs.rmSync(dir, { recursive: true, force: true });
@@ -5107,9 +5188,9 @@ function cmdStatus(o) {
     }
   }
   if (!st.rounds.length) {
-    console.log([modelLine(st), ...engineWarnings(st)].join('\n'));
+    console.log([modelLine(st), ...engineWarnings(st), ...hiddenLines(st)].join('\n'));
   } else {
-    console.log(st.kind === 'build' ? renderBuildSummary(st) : st.kind === 'audit' ? renderAuditSummary(st) : renderSummary(st, false, check));
+    console.log(st.kind === 'build' ? renderBuildSummary(st) : st.kind === 'audit' ? renderAuditSummary(st) : renderSummary(st, { check }));
   }
   if (checkError) throw checkError;
   if (check) console.log(approvalVerdict(check));
@@ -5127,6 +5208,7 @@ function cmdVerify(o) {
       `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}${acceptedNote(st)}`,
       ...(st.decision?.cause === 'as-is' ? [st.decision.reason] : []),
       `${check.source}: ${check.tree}`,
+      ...hiddenLines(st),
       ...pathStateLines(check.paths),
     ];
     let indexMismatch = false;
@@ -5166,7 +5248,7 @@ function cmdVerify(o) {
       const more = st.round >= st.maxRounds || st.endedRound ? ` --max-rounds ${st.round + 1}` : '';
       if (more) L.push(`${st.endedRound ? 'The owner ended this review' : 'The round limit has been reached'}, so another round requires${more}. Get the owner's explicit permission first.`);
       L.push(`${duringReview ? 'Only for edits that should stay, send' : 'Send'} the changes back to ${engineName(st)}:`, '```bash',
-        `node "${SELF}" reply --session ${st.id}${more} --responses - <<'DUET_JSON'`,
+        `node "${COMMAND_PATH}" reply --session ${st.id}${more} --responses - <<'DUET_JSON'`,
         `{"changes": "<what changed after the approval>", "responses": ${list}}`,
         'DUET_JSON', '```');
     }

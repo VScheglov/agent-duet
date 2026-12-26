@@ -17,18 +17,83 @@ function copyIndex(from, index) {
   fs.utimesSync(index, atimeMs / 1000, mtimeMs / 1000);
 }
 
+// Don't let checkout or add set assume-unchanged, or status refresh the owner's index.
+export const gitEnv = {
+  GIT_OPTIONAL_LOCKS: '0',
+  GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.ignorestat', GIT_CONFIG_VALUE_0: 'false',
+};
+
+let supportsSparse;
+export function stageFiles(git, { cwd, env }, kind) {
+  if (kind === 'build') revealChanges(git, { cwd, env });
+  if (supportsSparse === undefined) {
+    const [, major, minor] = /git version (\d+)\.(\d+)/.exec(git(['--version'], { cwd }).stdout) ?? [];
+    supportsSparse = Number(major) > 2 || (major === '2' && Number(minor) >= 34);
+  }
+  git(['add', '-A', ...(supportsSparse ? ['--sparse'] : []), '--', '.'], { cwd, env });
+}
+
+// Only clear these bits on a private index or in the build's own worktree.
+// In particular, a missing skip-worktree path represents a sparse omission.
+function markedPaths(git, opts) {
+  const assumed = [], skipped = [];
+  const missing = new Set();
+  for (const row of git(['ls-files', '-v', '-z'], opts).stdout.split('\0')) {
+    if (!row || row[0] === 'H') continue;
+    const file = row.slice(2);
+    if (row[0].toUpperCase() === 'S') {
+      const dir = path.dirname(file);
+      if (missing.has(dir)) continue;
+      if (obstruction(opts.cwd, file) || !stat(path.join(opts.cwd, dir))?.isDirectory()) {
+        missing.add(dir);
+        continue;
+      }
+      if (!stat(path.join(opts.cwd, file))) continue;
+      skipped.push(file);
+    }
+    if (/[a-z]/.test(row[0])) assumed.push(file);
+  }
+  return { assumed, skipped };
+}
+
+export function revealChanges(git, opts, { assumed, skipped } = markedPaths(git, opts)) {
+  for (const [flag, paths] of [['--no-assume-unchanged', assumed], ['--no-skip-worktree', skipped]]) {
+    if (paths.length) git(['update-index', flag, '-z', '--stdin'], { ...opts, input: paths.join('\0') + '\0' });
+  }
+}
+
+const userIndex = (cwd, git) => path.resolve(cwd, git(['rev-parse', '--git-path', 'index'], { cwd }).stdout.trim());
+
+// Let Git compare modes and clean-filtered content without storing private blobs.
+export function hiddenChanges(cwd, dir, git) {
+  const run = limited(git);
+  const marks = markedPaths(run, { cwd });
+  if (!marks.assumed.length && !marks.skipped.length) return [];
+  const tmp = fs.mkdtempSync(path.join(dir, 'hidden-'));
+  try {
+    const index = path.join(tmp, 'index');
+    copyIndex(userIndex(cwd, run), index);
+    const opts = { cwd, env: { GIT_INDEX_FILE: index } };
+    revealChanges(run, opts, marks);
+    const marked = new Set([...marks.assumed, ...marks.skipped]);
+    return run([...diff, '--name-only', '-z', '--'], opts).stdout.split('\0').filter(file => marked.has(file));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 // Start like the user's index, including force-added files and staged removals.
-export function fillIndex(cwd, index, git) {
+export function fillIndex({ cwd, kind }, index, git, store) {
   fs.rmSync(index, { force: true });
   fs.rmSync(index + '.lock', { force: true });
-  const env = { GIT_INDEX_FILE: index };
-  const user = path.resolve(cwd, git(['rev-parse', '--git-path', 'index'], { cwd }).stdout.trim());
+  const env = { GIT_INDEX_FILE: index, ...store };
+  const user = userIndex(cwd, git);
   if (fs.existsSync(user)) copyIndex(user, index);
   else {
     const head = git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd, allowFail: true });
     git(['read-tree', head.status ? '--empty' : 'HEAD'], { cwd, env });
   }
-  git(['add', '-A', '--', '.'], { cwd, env });
+  stageFiles(git, { cwd, env }, kind);
   return env;
 }
 
@@ -103,7 +168,7 @@ const store = base => base + '.objects';
 function options(cwd, base, extra) {
   const index = base + '.index';
   if (!fs.statSync(index).isFile()) throw new Error('comparison index missing');
-  const env = { GIT_INDEX_FILE: index, GIT_OPTIONAL_LOCKS: '0' };
+  const env = { ...gitEnv, GIT_INDEX_FILE: index };
   if (fs.existsSync(store(base))) env.GIT_OBJECT_DIRECTORY = store(base);
   if (extra && fs.existsSync(store(extra))) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(store(extra));
   return { cwd, env };
@@ -148,7 +213,7 @@ export function startComparison(st, dir, git) {
       fs.writeFileSync(path.join(store(base), 'info', 'alternates'), objects + '\n');
       if (fs.existsSync(snapshot)) copyIndex(snapshot, base + '.index');
       else run(['read-tree', p.snapshot.tree], { cwd, env: { GIT_INDEX_FILE: base + '.index' } });
-      run(['add', '-A', '--', '.'], options(cwd, base));
+      stageFiles(run, options(cwd, base), st.kind);
     }
     p.comparing = name;
   } catch {

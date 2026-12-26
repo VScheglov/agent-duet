@@ -59,6 +59,7 @@ const reference = [
 ];
 
 export function documentation() {
+  assert.match(read('SKILL.md'), /^allowed-tools: Bash\(node "\$\{CLAUDE_SKILL_DIR\}\/scripts\/duet\.mjs" \*\)$/m);
   const files = dir => fs.readdirSync(path.join(root, dir), { recursive: true })
     .filter(name => name.endsWith('.md')).map(name => path.join(dir, name));
   const docs = files('docs');
