@@ -98,7 +98,12 @@ export function documentation() {
     const [intro, start, modes, trust, more] = read(file).split(/^## .+$/m);
     assert.match(intro, /Medium.*Low/);
     assert.match(start, /\/plugin install[^]*\/duet demo[^]*`1`.*`2`.*`\/duet`[^]*\/duet doctor[^]*\/agent-duet code/);
-    const card = read(/src="(assets\/decision-card[^"]*\.svg)"/.exec(intro)[1]);
+    const animation = read(/src="(assets\/duet-review[^"]*\.svg)"/.exec(intro)[1]);
+    assert.match(animation, /exit 1<[^]*exit 0<[^]*\/duet verify<[^]*Cannot find module/, file);
+    assert.equal(animation.match(/<g class="scene /g).length, 5, file);
+    assert.match(animation, /prefers-reduced-motion/, file);
+    assert.match(intro, /\]\(docs\/guide[^)]*#/, 'the real build comes before the installation');
+    const card = read(/src="(assets\/decision-card[^"]*\.svg)"/.exec(start)[1]);
     assert.match(card, /C3 · [^]*>1:<[^]*>2:<[^]*C1 · Claude[^]*C2 · Codex/);
     assert.doesNotMatch(card, /\/duet/);
     assert.deepEqual([...start.matchAll(/^```[^\n]*\n([^]*?)\n^```/gm)].map(([, block]) => block), [

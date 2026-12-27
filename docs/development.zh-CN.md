@@ -17,7 +17,7 @@
 | `hooks/register.tsx`、`types/index.d.ts` | 模块：面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要 |
 | `hooks/locales/en.ts`、`hooks/locales/ru.ts`、`hooks/locales/zh.ts` | 界面和会话消息的翻译；英语表定义键的集合 |
 | `sounds/` | 没有 Claude 应用时使用的备用声音；运行 `node sounds/make.mjs` 可重新合成 |
-| `assets/` | README 用的图片；`assets/capture/pane.mjs` 根据脚本化的演示审查重新绘制面板图像 |
+| `assets/` | README 用的图片；`assets/capture/review.mjs` 重新绘制 README 动画，`assets/capture/pane.mjs` 重新绘制面板图像，两者都基于脚本化的演示审查 |
 | `tests/` | `run.mjs`：运行器和策略；`mod.mjs`：在模拟的 Claude Code 插件运行环境中测试模块；`pane.test.tsx`：通过 Claude Code 自带的插件测试工具渲染面板 |
 | `~/.local/state/agent-duet/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md`、存放 `finish` 所保留的被忽略文件的 `ignored/`，有用量数据时还包括记录 Claude 各轮计数的 `claude-usage.json` |
 | `refs/agent-duet/<id>/` | 在受审查的 Git 仓库中，这些引用保留 code 和 build 已记录轮次及待完成尝试的快照树 |
@@ -30,7 +30,7 @@
 
 Claude Code 会自动加载 `~/.claude/skills/agent-duet` 中的克隆，无需安装。Claude Code 用 `<名称>@<来源>` 表示插件：从本仓库的市场安装时为 `agent-duet@agent-duet`，作为 `~/.claude/skills` 中的克隆时为 `agent-duet@skills-dir`。修改会在新会话中生效。此时不要再从市场安装同一个插件：已安装的插件会覆盖同名的 skills-dir 插件，克隆随后会显示为“Not loaded”。
 
-[面板指南](pane.zh-CN.md)中的面板图像是生成的，不是截图：`ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` 通过真实的运行器执行一次脚本化的演示审查，并用真实的面板代码重新绘制 `assets/duet-pane*.svg`。
+[面板指南](pane.zh-CN.md)中的面板图像是生成的，不是截图：`ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` 通过真实的运行器执行一次脚本化的演示审查，并用真实的面板代码重新绘制 `assets/duet-pane*.svg`。`assets/capture/review.mjs` 以同样的方式绘制 README 动画：两个智能体都按脚本运行，但代码、测试和 Git 都是真实的。如果插件的回答与说明文字不符，脚本会停止。
 
 ## 测试
 

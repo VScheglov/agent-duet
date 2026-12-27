@@ -268,7 +268,7 @@ function wrap(runs, width) {
 // The README shows a graphical surface. Measure in pixels so type sizes, step spacing
 // and native controls can share a row; numeric Box widths and spacing stay in cells.
 const COLS = 100;
-const CELL = 7.82;
+export const CELL = 7.82;
 const LINE = 20;
 const PAD = 24;
 const BODY_WIDTH = COLS * CELL;
@@ -276,13 +276,13 @@ const BODY_HEIGHT = 450;
 const WIDTH = Math.round(PAD * 2 + BODY_WIDTH);
 const SIZES = { caption: 12, footnote: 12.5, body: 13, heading: 16, title: 20 };
 const SPACES = { xs: 3, sm: 5, md: 10, lg: 15, xl: 20 };
-const INK = {
+export const INK = {
   text: '#e6edf3', inverseText: '#0d1117', inactive: '#a3aeba', subtle: '#788596',
   suggestion: '#79c0ff', success: '#7ee2a8', warning: '#f1c775', error: '#ff958d', claude: '#f2a58a',
 };
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const px = (value) => Number(value.toFixed(2));
-const place = (part, x, y) => `<g transform="translate(${px(x)} ${px(y)})">${part.svg}</g>`;
+export const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const px = (value) => Number(value.toFixed(2));
+export const place = (part, x, y) => `<g transform="translate(${px(x)} ${px(y)})">${part.svg}</g>`;
 const space = (value, cell) => typeof value === 'number' ? value * cell : SPACES[value] ?? 0;
 const rect = (w, h, fill, stroke = 'none', r = 0) =>
   `<rect x=".5" y=".5" width="${px(Math.max(0, w - 1))}" height="${px(Math.max(0, h - 1))}" rx="${r}" fill="${fill}" stroke="${stroke}"/>`;

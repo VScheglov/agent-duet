@@ -17,7 +17,7 @@
 | `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, notifications, sound, loop reminder, commit guard, context summary |
 | `hooks/locales/en.ts`, `hooks/locales/ru.ts`, `hooks/locales/zh.ts` | Interface and session-message translations; English defines the set of keys |
 | `sounds/` | Fallback sounds for when the Claude app is unavailable; `node sounds/make.mjs` synthesizes them again |
-| `assets/` | README images; `assets/capture/pane.mjs` redraws the pane images from a scripted demo review |
+| `assets/` | README images; `assets/capture/review.mjs` redraws the README animation and `assets/capture/pane.mjs` the pane images, both from a scripted demo review |
 | `tests/` | `run.mjs`: runner and policy; `mod.mjs`: the module on a stand-in for Claude Code's plugin runtime; `pane.test.tsx`: the pane rendered through Claude Code's own plugin test kit |
 | `~/.local/state/agent-duet/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md`, `ignored/` with ignored files kept by `finish`, optional `claude-usage.json` with Claude's counters by round |
 | `refs/agent-duet/<id>/` | Git refs in the reviewed repository keep code and build snapshot trees reachable for recorded rounds and pending attempts |
@@ -30,7 +30,7 @@ To reopen the delegate's conversation, use `codex resume <thread id>` for Codex 
 
 Claude Code loads a clone in `~/.claude/skills/agent-duet` by itself, without installation. Claude Code names plugins `<name>@<source>`: this one is `agent-duet@agent-duet` when installed from this repository's marketplace, and `agent-duet@skills-dir` as a clone in `~/.claude/skills`. Changes apply to new sessions. Do not also install the plugin from the marketplace: an installed plugin takes precedence over a skills-dir plugin of the same name, and the clone then shows as “Not loaded”.
 
-The pane images in the [pane guide](pane.md) are generated, not screenshots: `ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` runs a scripted demo review through the real runner and redraws `assets/duet-pane*.svg` with the real pane code.
+The pane images in the [pane guide](pane.md) are generated, not screenshots: `ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` runs a scripted demo review through the real runner and redraws `assets/duet-pane*.svg` with the real pane code. `assets/capture/review.mjs` draws the README animation the same way. Both agents follow a script, but the code, the tests and Git are real. It stops if the plugin’s answers no longer fit the captions.
 
 ## Tests
 

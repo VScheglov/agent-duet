@@ -3,10 +3,9 @@
 <h3 align="center">Claude fixes. Codex rechecks. You make only the calls they can't.</h3>
 
 <p align="center">
-With agent-duet, Codex or agy reviews your changes in Claude Code. Claude fixes problems or
-challenges findings with evidence. The reviewer rechecks fixes and can withdraw a claim.
-When you need to decide, two buttons show what each choice does. Medium and Low findings
-can stay open after approval. The report lists them.
+Codex or agy reviews your changes inside Claude Code. Claude fixes each finding or disputes it
+with evidence, and the reviewer checks every fix. If they can't agree, two buttons show what
+each choice does. Medium and Low findings can stay open after approval.
 </p>
 
 <p align="center">
@@ -18,9 +17,9 @@ can stay open after approval. The report lists them.
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><img src="assets/decision-card.svg" alt="Which phone should win for anna@example.com? Use the CSV number or keep the saved one." width="700"></p>
+<p align="center"><img src="assets/duet-review.svg" alt="Claude says “fixed”, Codex reruns the test and sends the fix back, then /duet verify names an unstaged file." width="760"></p>
 
-<p align="center"><sub>3 findings · 1 fix rechecked by a test · 1 claim withdrawn · 1 decision for you. The built-in demo, drawn by the plugin's own pane code.</sub></p>
+**It works on itself.** In [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) Codex wrote the code, Claude reviewed it, and the open issues went 8&nbsp;→&nbsp;3&nbsp;→&nbsp;0. The worst was Claude's own mistake, and a later audit found a bug both models had missed.
 
 ## Try it
 
@@ -36,7 +35,9 @@ Choose a phone number in the demo. No second account or tokens needed.
 /duet demo
 ```
 
-Click a choice or press `1` or `2`, then type `/duet` to leave the demo.
+<p align="center"><img src="assets/decision-card.svg" alt="Which phone should win: the CSV number or the saved one?" width="560"></p>
+
+Click a choice or press `1` or `2`. `/duet` leaves the demo.
 
 For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy.
 
@@ -52,7 +53,7 @@ Review your uncommitted changes.
 /agent-duet code
 ```
 
-It runs on your default Codex or agy model. To use another, [tell Claude](docs/engines.md#choosing-a-model).
+It runs on your default Codex or agy model. For another, [tell Claude](docs/engines.md#choosing-a-model).
 
 Before committing, compare what you staged with what was approved.
 
@@ -72,11 +73,11 @@ During a code review, for up to 12 hours after its last update, Claude can't com
 
 ## Why you can trust the result
 
-- **Claims are checked, not believed.** The runner checks test runs against the command log and quotes against the files. A build commits only what Claude approved, unless you ask to finish it unreviewed.
+- **Claims are checked, not believed.** The runner checks reported test results against the command log and quotes against the files. A build commits only what Claude approved, unless you ask to finish it unreviewed.
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
-- **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. Where it has none for a project, a build asks for write access itself. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
-- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there, and web search, which Codex has on by default. The plugin makes no network calls of its own and has no telemetry. Sessions are plain files on your disk.
-- **Tested and audited.** Over 2,000 automated tests run on Linux on every push and on macOS before every release. [A real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) shows what the loop caught and missed. The [changelog](CHANGELOG.md) records audits the author ran with Codex and agy.
+- **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. Without them, a build asks for write access. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
+- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there and web search, on by default in Codex. The plugin itself makes no network calls and has no telemetry. Sessions are plain files on your disk.
+- **Tested and audited.** Over 2,000 automated tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records the author's audits with Codex and agy.
 
 ## Learn more
 
