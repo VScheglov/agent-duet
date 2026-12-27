@@ -2,6 +2,22 @@
 
 Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.24.1 (2026-12-27)
+
+The comparison with the approved version used to end with “Ready to commit”, even when the commit would have left out half of the approved work. Now it says what the next commit would hold.
+
+### Fixed
+
+- **The button and `/duet verify` look at what you staged.** They said “Ready to commit” when only some of the approved files were staged, and when a staged edit had never been reviewed. The answer now has a line for your working files and a line for the commit. It says how many of the approved files are staged and names the missing ones. Another version and edits outside the review are yellow. The commit line is green only if the commit holds the rest of the approved work and nothing else. You can still commit in parts.
+- **A green answer is about the branch you are on.** “Everything approved is committed” now needs proof: this branch holds the approved version of every file, or held it before later work. If the work is on another branch, or a rebase or a squash merge combined it with somebody else’s edits, the answer names the files instead. Work undone with `git reset` counts as uncommitted again. A soft reset onto a newer branch no longer hides that the commit would take the newer work back. See [how commits are compared](docs/verification.md).
+- **Matching files no longer hide a failed check.** `/duet verify` names the checks that failed in the last round, and the `verify` that Claude runs does too. Files whose local edits Git hides are named as well.
+- **`/duet verify` answers for the checkout you are in.** From a linked worktree it could compare the review of another one without saying so. Now it only names the branches and folders that have a review. To compare one of them, pick it in the task list or use the button. The answer then says where the review comes from. A removed worktree no longer gets in the way.
+
+### Added
+
+- **[A real build](docs/guide.md#a-real-build-the-plugin-works-on-itself)** in the guide: how Codex and Claude made the commit comparison for 0.24.0, what the loop caught and what it missed.
+- An icon. The plugin also passes `claude plugin validate --strict`, and GitHub now checks that on every push.
+
 ## 0.24.0 (2026-12-26)
 
 After a code review, the pane now shows whether Claude committed the version that was approved. Until now only the files before the commit were checked.
