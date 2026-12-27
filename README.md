@@ -20,7 +20,7 @@ can stay open after approval. The report lists them.
 
 <p align="center"><img src="assets/decision-card.svg" alt="Which phone should win for anna@example.com? Use the CSV number or keep the saved one." width="700"></p>
 
-<p align="center"><sub>3 findings · 1 fix rechecked by a test · 1 claim withdrawn · 1 decision for you. The built-in demo, drawn by the plugin's own pane code. Try it with <code>/duet demo</code>.</sub></p>
+<p align="center"><sub>3 findings · 1 fix rechecked by a test · 1 claim withdrawn · 1 decision for you. The built-in demo, drawn by the plugin's own pane code.</sub></p>
 
 ## Try it
 
@@ -30,7 +30,7 @@ Install the plugin in Claude Code.
 /plugin install agent-duet --marketplace VScheglov/agent-duet
 ```
 
-Choose a phone number in the demo. It needs no second account and uses no tokens.
+Choose a phone number in the demo. No second account or tokens needed.
 
 ```
 /duet demo
@@ -54,6 +54,12 @@ Review your uncommitted changes.
 
 It runs on your default Codex or agy model. To use another, [tell Claude](docs/engines.md#choosing-a-model).
 
+Before committing, compare what you staged with what was approved.
+
+```
+/duet verify
+```
+
 During a code review, for up to 12 hours after its last update, Claude can't commit, push or stash in that folder. You still can.
 
 ## Three ways to use it
@@ -66,11 +72,11 @@ During a code review, for up to 12 hours after its last update, Claude can't com
 
 ## Why you can trust the result
 
-- **Claims are checked, not believed.** The runner checks test runs against the command log and quotes against the files. A build commits only what Claude approved, unless you ask to finish it unreviewed. After a code review, ask Claude to verify before you commit.
+- **Claims are checked, not believed.** The runner checks test runs against the command log and quotes against the files. A build commits only what Claude approved, unless you ask to finish it unreviewed.
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
-- **Limits are explicit.** Codex runs with your own sandbox settings, so it may be able to edit files. Where it has none for a project, a build asks for write access itself. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
+- **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. Where it has none for a project, a build asks for write access itself. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
 - **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there, and web search, which Codex has on by default. The plugin makes no network calls of its own and has no telemetry. Sessions are plain files on your disk.
-- **Tested and audited.** Over 1,600 automated tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records audits the author ran with Codex and agy.
+- **Tested and audited.** Over 2,000 automated tests run on Linux on every push and on macOS before every release. [A real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) shows what the loop caught and missed. The [changelog](CHANGELOG.md) records audits the author ran with Codex and agy.
 
 ## Learn more
 

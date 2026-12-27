@@ -103,7 +103,7 @@ export function documentation() {
     assert.doesNotMatch(card, /\/duet/);
     assert.deepEqual([...start.matchAll(/^```[^\n]*\n([^]*?)\n^```/gm)].map(([, block]) => block), [
       '/plugin install agent-duet --marketplace VScheglov/agent-duet',
-      '/duet demo', '/duet doctor', '/agent-duet code',
+      '/duet demo', '/duet doctor', '/agent-duet code', '/duet verify',
     ], file);
     assert.equal(modes.match(/\]\(docs\/guide[^)]*#/g)?.length, 3, file);
     assert.equal(trust.match(/^- /gm)?.length, 5, file);

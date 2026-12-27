@@ -173,6 +173,24 @@ When no mode or profile decides, a Codex build requests `workspace-write` for it
 
 Changes made after approval come back as a new review round; see [Verification and integrity checks](verification.md#verification-and-integrity-checks). Instructions for Claude are in `references/build.md`.
 
+### A real build: the plugin works on itself
+
+The comparison between a commit and the approved version, new in [0.24.0](../CHANGELOG.md), was made this way. Claude wrote the specification, Codex implemented it, and Claude reviewed every round.
+
+| Round | Codex worked | Claude’s review |
+|---|---|---|
+| 1 | 30 min | 8 issues, one of them High |
+| 2 | 28 min | All 8 closed, 3 new ones |
+| 3 | 24 min | All closed, approved |
+
+**The High issue was Claude’s own mistake.** Its specification said to compare every commit made after the approval. Codex built exactly that, and the tests passed. During the review Claude tried everyday Git work: a merge, a rebase, a new message for the last commit. Each time the plugin raised a false alarm, because the branch already held older versions of the approved files.
+
+Claude wrote down how to reproduce it and proposed another rule: look at what each `git commit` itself changed. In round 2 Codex fixed the issue and found more cases on its own, such as a branch switch within the same second. Claude called one of its choices better than the proposal, checked all the cases again and closed the issue. [Tests](../tests/commits.mjs) cover them now.
+
+The approved files match [the commit](https://github.com/VScheglov/agent-duet/commit/c934b86bf35c60de9db72b4b48c4dca62bc1d917) exactly.
+
+**What the loop missed.** The verification label stayed `partial`, because the command log could not confirm every check. After the release a separate Codex audit found that the pane said “Ready to commit” when only some of the approved files were staged. That is fixed in 0.24.1.
+
 ## Audit mode: the delegate checks without changing anything
 
 ```
