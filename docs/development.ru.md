@@ -12,6 +12,7 @@
 | `scripts/difftwice.mjs` | Раннер: вызовы движков, журнал замечаний, снимки, вывод |
 | `scripts/answers.mjs` | Читает ответы и ревью Claude в виде текста или JSON и печатает текстовые шаблоны |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Настройки Codex, правки во время ревью, игнорируемые файлы и поиск секретов |
+| `scripts/count.mjs` | Считает исправления и возвраты в твоих законченных ревью |
 | `scripts/policy.mjs` | **Твоя** политика остановки `decideNextStep` |
 | `prompts/`, `schemas/` | Промпты движка и JSON-схемы его ответов |
 | `hooks/register.tsx`, `types/index.d.ts` | Мод: панель, строка над вводом, футер, уведомления, звук, возврат в цикл, защита от коммитов, сводка в контексте |

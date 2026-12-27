@@ -1212,6 +1212,30 @@ await test('legacy sessions keep their storage location and report errors in Eng
   }
 });
 
+await test('counting reviews: every fixed answer once, and a return only when the finding stays open', () => {
+  const state = path.join(tmp, 'count-home', 'difftwice');
+  const said = (by, value) => by === 'claude' ? { by, action: value } : { by, status: value };
+  const save = (id, more, ...histories) => {
+    fs.mkdirSync(path.join(state, id), { recursive: true });
+    fs.writeFileSync(path.join(state, id, 'state.json'), JSON.stringify({ id, kind: 'code', phase: 'done', cwd: '/home/me/project',
+      rounds: [{ n: 1, finishedAt: '2026-12-20T10:00:00.000Z' }], issues: Object.fromEntries(histories.map((history, i) => [`C${i + 1}`, { history }])), ...more }));
+  };
+  const back = [said('codex', 'open'), said('claude', 'fixed'), said('codex', 'open'), said('claude', 'fixed'), said('codex', 'resolved')];
+  const held = [said('codex', 'open'), said('claude', 'disputed'), said('codex', 'withdrawn')];
+  const unanswered = [said('codex', 'open'), said('claude', 'fixed')];
+  const relayed = [said('codex', 'open'), said('claude', 'fixed'), { by: 'owner', note: 'go on' }, said('codex', 'open')];
+  save('counted', {}, back, held, unanswered, relayed);
+  save('later', { kind: 'file', engine: 'codex', rounds: [{ n: 1, finishedAt: '2026-12-26T10:00:00.000Z' }] }, back);
+  save('build', { kind: 'build' }, back);
+  save('open', { phase: 'awaiting-author' }, back);
+  save('agy', { engine: 'agy' }, back);
+  save('trial', { cwd: '/private/tmp/x' }, back);
+  const count = (...args) => spawnSync(process.execPath, [path.join(HERE, '..', 'scripts', 'count.mjs'), ...args],
+    { env: { ...process.env, DIFFTWICE_HOME: state }, encoding: 'utf8' }).stdout.trim();
+  assert.equal(count(), 'reviews: 2 · fixes: 5 · sent back: 3');
+  assert.equal(count('2026-12-25'), 'reviews: 1 · fixes: 3 · sent back: 2');
+});
+
 // ---- review findings C1–C6 of the first dogfooding round
 
 await test('C1: of two concurrent replies the second is refused and nothing is lost', async () => {

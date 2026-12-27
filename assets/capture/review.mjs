@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Regenerates the README animation: assets/review.svg, assets/review.ru.svg and assets/review.zh.svg.
 //
-// What is real: Git, the runner, the tests (every exit code comes from a run made here), the /difftwice pane, its button and
-// its answers to /difftwice verify. What is staged: what Claude and Codex say (Codex reads its replies from a script through
-// assets/capture/demo-codex.mjs), the captions and the pointer. The pane is cut to the lines each moment is about.
+// What is real: Git, the runner, the tests (every exit code comes from a run made here) and the pane. What is staged: what
+// Claude and Codex say (Codex reads its replies from a script through assets/capture/demo-codex.mjs), the captions and the
+// pointer. The last scene is the decision from /difftwice demo. The pane is cut to the lines each moment is about.
 // Dates are fixed, so an unchanged plugin draws the same files again.
 //
 //   ESBUILD="$(npm root -g)/esbuild" node assets/capture/review.mjs
@@ -27,20 +27,15 @@ const TEXT = {
     still: 'A file with only a header still adds a blank contact.',
     second: 'Any file without rows adds no contacts now.',
     holds: 'Neither file adds a contact.',
-    name: 'difftwice in Claude Code',
-    about: 'Codex rejects the first fix for C1 and confirms the second with the same test. DiffTwice finds parse.cjs missing from the index. A separate test fails without it. The final commit matches both approved files.',
+    name: 'DiffTwice in Claude Code',
+    about: 'Claude fixes the empty file. Codex runs the test and sends the fix back: a file with only a header still adds a blank contact. The second fix passes the same test. When the two cannot agree, two buttons say what each choice does.',
     staged: 'Scripted agents · Real Git & tests',
     captions: {
-      failed: ['Claude marked it fixed. ', 'The test still failed.'],
-      passed: ['Codex reran the same test. ', 'It passed.'],
-      ready: ['Two files approved. ', 'Ready to commit?'],
-      missing: ['Two files approved. ', 'Only one staged.'],
-      matched: ['Both files staged. ', 'Exact match.'],
-      committed: ['Committed. ', 'Exactly as reviewed.'],
+      failed: ['Claude marked it fixed. ', 'Codex sent it back.'],
+      passed: ['Claude tried again. ', 'The same test passed.'],
+      decide: ['They can’t agree? ', 'You pick.'],
     },
-    either: 'Click or run',
-    alone: 'Separate test on staged files only',
-    free: 'No extra model call.',
+    free: 'Try this one yourself. No tokens needed.',
   },
   ru: {
     file: 'review.ru.svg', lang: 'ru', columns: 51, headline: 34,
@@ -49,20 +44,15 @@ const TEXT = {
     still: 'Файл с одним заголовком всё ещё добавляет пустой контакт.',
     second: 'Любой файл без строк больше не добавляет контактов.',
     holds: 'Оба файла больше не добавляют контактов.',
-    name: 'difftwice в Claude Code',
-    about: 'Codex вернул первую правку по C1 и подтвердил вторую тем же тестом. DiffTwice заметил, что к коммиту не подготовлен parse.cjs. Отдельный тест без него упал. В коммит попали обе одобренные версии.',
+    name: 'DiffTwice в Claude Code',
+    about: 'Claude исправил случай с пустым файлом. Codex запустил тест и вернул правку: файл с одним заголовком всё ещё добавляет пустой контакт. Вторая правка прошла тот же тест. Если они не договорились, на двух кнопках написано, к чему приведёт каждый вариант.',
     staged: 'Ответы заданы · Git и тесты настоящие',
     captions: {
-      failed: ['Claude: «исправлено». ', 'Тест всё ещё падает.'],
-      passed: ['Codex повторил тот же тест. ', 'Он прошёл.'],
-      ready: ['Одобрены два файла. ', 'Можно коммитить?'],
-      missing: ['Одобрены два файла. ', 'Подготовлен один.'],
-      matched: ['Подготовлены оба. ', 'Версии совпали.'],
-      committed: ['В коммите ровно то, ', 'что одобрил Codex.'],
+      failed: ['Claude: «исправлено». ', 'Codex вернул правку.'],
+      passed: ['Вторая попытка. ', 'Тот же тест прошёл.'],
+      decide: ['Не договорились? ', 'Выбираешь ты.'],
     },
-    either: 'Кнопка или',
-    alone: 'Отдельный тест: только подготовленные файлы',
-    free: 'Сверка без вызова модели.',
+    free: 'Попробуй сам, токены не нужны.',
   },
   zh: {
     file: 'review.zh.svg', lang: 'zh-Hans', columns: 47, headline: 36,
@@ -71,20 +61,15 @@ const TEXT = {
     still: '只有表头的文件仍会新增一个空白联系人。',
     second: '没有数据行的文件现在都不会新增联系人。',
     holds: '两种文件都不会新增联系人。',
-    name: 'Claude Code 中的 difftwice',
-    about: 'Codex 退回了 C1 的第一次修改，并用同一项测试验证了第二次修改。DiffTwice 发现 parse.cjs 没有暂存。缺少这一文件时，单独运行的测试失败了。最终提交的两个文件均与获批版本一致。',
+    name: 'Claude Code 中的 DiffTwice',
+    about: 'Claude 修复了空文件的情况。Codex 运行测试后退回了修复：只有表头的文件仍会新增一个空白联系人。第二次修复通过了同一项测试。双方无法达成一致时，两个按钮会说明每种选择的结果。',
     staged: '对话为预设 · Git 操作和测试均真实执行',
     captions: {
-      failed: ['Claude 说修好了。', '测试依然失败。'],
-      passed: ['Codex 重跑同一项测试。', '这次通过了。'],
-      ready: ['两个文件已获批准。', '可以提交了吗？'],
-      missing: ['两个文件已获批准。', '只暂存了一个。'],
-      matched: ['两个文件均已暂存。', '与获批版本一致。'],
-      committed: ['已提交。', '内容与审查通过的版本完全一致。'],
+      failed: ['Claude 说修好了。', 'Codex 退了回去。'],
+      passed: ['Claude 再次修复。', '同一项测试通过了。'],
+      decide: ['双方意见不一致？', '由你来选。'],
     },
-    either: '点击按钮或运行',
-    alone: '仅对暂存的文件单独运行测试',
-    free: '比对无需再次调用模型。',
+    free: '自己试试，无需消耗 token。',
   },
 };
 export const LANGUAGES = Object.keys(TEXT);
@@ -142,9 +127,9 @@ export async function story(language, columns) {
       GIT_AUTHOR_NAME: 'demo', GIT_AUTHOR_EMAIL: 'demo@example.invalid', GIT_AUTHOR_DATE: '2026-12-27T12:00:00Z',
       GIT_COMMITTER_NAME: 'demo', GIT_COMMITTER_EMAIL: 'demo@example.invalid', GIT_COMMITTER_DATE: '2026-12-27T12:00:00Z',
     };
-    const attempt = (cmd, args, { input = '', cwd = repo, extra } = {}) => spawnSync(cmd, args, { cwd, env: { ...env, ...extra }, input, encoding: 'utf8' });
+    const attempt = (cmd, args, input = '') => spawnSync(cmd, args, { cwd: repo, env, input, encoding: 'utf8' });
     const run = (cmd, args, input) => {
-      const r = attempt(cmd, args, { input });
+      const r = attempt(cmd, args, input);
       if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')}: ${r.stderr || r.stdout}`);
       return r.stdout;
     };
@@ -163,11 +148,6 @@ export async function story(language, columns) {
     const compiled = compile(path.join(ROOT, 'hooks', 'register.tsx'), tmp);
     const engine = () => boot(compiled, {
       options: { language }, cwd: repo, root: ROOT, env: { HOME: tmp, DIFFTWICE_HOME: home, CODEX_HOME: env.CODEX_HOME },
-      onProcess(argv, options) {
-        if (!argv.includes('verify')) return;
-        const r = attempt(process.execPath, argv.slice(1), { extra: options.env });
-        return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr };
-      },
     });
     const view = { surface: 'desktop', isFullscreen: true, bodyColumns: columns, placement: 'dock' };
     const cut = async (E, wanted) => {
@@ -205,33 +185,13 @@ export async function story(language, columns) {
     const E = await engine();
     scene('passed', [claude(CAUSE), codex(exits[2])], await issue(E), { tone: 'success', mark: 'exit 0' });
 
-    const verify = async (...said) => {
-      const { text } = await E.command('difftwice', 'verify');
-      const pane = await cut(E, /^(?:commit|working)-\d+$/);
-      for (const line of text.split('\n')) expect(lines(pane).includes(line), `the pane does not say “${line}”`);
-      for (const word of said) expect(text.includes(word), `“${word}” is missing from: ${text}`);
-      return pane;
-    };
-    run('git', ['add', 'import.cjs']);
-    const alone = path.join(tmp, 'alone');
-    run('git', ['checkout-index', '--all', `--prefix=${alone}/`]);
-    const crash = /Error: (Cannot find module '\.\/parse\.cjs')/.exec(attempt('node', ['test.cjs'], { cwd: alone }).stderr)?.[1];
-    expect(crash && attempt('node', ['test.cjs']).status === 0, 'the partial commit should fail while the working files pass');
-    // The animation presses the button and names the command, so both have to give the same answer.
-    const before = await cut(E, /^verify$/);
-    await E.press(before, 'verify');
-    const clicked = await cut(E, /^working-\d+$/);
-    const missing = await verify('parse.cjs');
-    expect(lines(clicked).join('\n') === lines(missing).join('\n'), 'the button and /difftwice verify disagree');
-    scene('missing', [prompt('git add import.cjs'), prompt('/difftwice verify')], missing, { tone: 'warning', mark: 'parse.cjs', note: [t.alone, crash] });
-    run('git', ['add', 'parse.cjs']);
-    scene('matched', [prompt('git add parse.cjs'), prompt('/difftwice verify')], await verify('· 2 '), { tone: 'success', mark: '· 2 ' });
-    run('git', ['commit', '-qm', 'Import contacts']);
-    await E.bash('git commit -m "Import contacts"');
-    const commit = run('git', ['rev-parse', '--short=7', 'HEAD']).trim();
-    scene('committed', [prompt('git commit -m "Import contacts"'), prompt('/difftwice verify')], await verify(commit), { tone: 'success', mark: commit, note: [t.free] });
-    expect(fs.readFileSync(env.DEMO_CODEX_STATE, 'utf8') === '3', 'comparing must not call the reviewer');
-    return { ...t, scenes, before };
+    // The question, the title above it and the two buttons, as /difftwice demo shows them.
+    await E.command('difftwice', 'demo');
+    const demo = await E.render('Pane', view);
+    const [title, question, buttons] = nodes(demo).find((n) => n.props.key === 'esc-C3').children.filter((n) => n?.type);
+    expect(nodes(buttons).filter((n) => n.type === 'Button').length === 2, 'the demo has no two choices');
+    scene('decide', [prompt('/difftwice demo')], { ...demo, children: [title, question, buttons] }, { press: 'pick-claude-C3', note: t.free });
+    return { ...t, scenes };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -242,10 +202,10 @@ export async function story(language, columns) {
 const MONO = "Menlo,Consolas,'Liberation Mono','DejaVu Sans Mono',monospace";
 const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif";
 const BG = '#101926', FG = '#f2f6fc', MUTED = '#bdccdc';
-const { error: RED, success: GREEN, warning: AMBER, suggestion: BLUE } = INK;
+const { error: RED, success: GREEN, suggestion: BLUE } = INK;
 export const WHO = { Claude: INK.claude, Codex: INK.suggestion };
 // When each moment starts, in seconds.
-const RETRY = 4.5, COMPARE = 9.5, MISSING = 11.5, STAGED = 15, COMMIT = 17, END = 20;
+const RETRY = 4.4, DECIDE = 9, PICK = 11.4, END = 13.5;
 
 const sans = ` font-family="${SANS}"`, bold = ' font-weight="600"';
 const at = (x, y, svg) => place({ svg }, x, y);
@@ -292,19 +252,26 @@ function issueView({ pane, terminal }, passed) {
 }
 
 // Fits pane rows into the window. The pointer is placed by the button's measured size.
-function panel(pane, columns, mark, color, { click = false, minHeight = 0 } = {}) {
+function panel(pane, columns, mark, color, { press = '', minHeight = 0 } = {}) {
   const width = columns * CELL;
   const body = marked(column(pane, pane.children, { width: columns }), width, mark, color);
   const height = Math.max(body.h, minHeight), scale = Math.min(748 / width, 269 / height);
   let svg = body.svg.replaceAll(INK.subtle, '#a2b3c6').replaceAll(INK.inactive, '#c2cfdd')
     .replace(/exit [01]/g, (code) => span(code, code === 'exit 1' ? RED : GREEN))
-    .replace('parse.cjs', span('parse.cjs', AMBER))
     .replace('>Codex:', `>${span('Codex', BLUE)}:`);
-  if (click) {
-    const button = body.placements.find((p) => p.node.props.key === 'verify');
-    const { w, h } = button.part;
-    svg += at(button.x, button.y, box(-1, -1, w + 2, h + 2, 6, 'none', ` class="hover" opacity="0" stroke="${BLUE}" stroke-width="1.3"`)
-      + at(w * .82, h * .79, `<path class="pointer" opacity="0" d="M0 0 1.8 22 7.3 17.4 11.6 26 16.8 23.3 12.4 15 20.5 14.6Z" fill="#ffffff" stroke="#0a1018" stroke-linejoin="round" stroke-width="1.3"/><circle class="click" opacity="0" r="13" fill="none" stroke="${BLUE}" stroke-width="1.5"/>`));
+  if (press) {
+    // The button can sit inside a row, so look for it at any depth.
+    const seek = (part, x, y) => {
+      for (const p of part.placements ?? []) {
+        const found = p.node?.props?.key === press ? { x: x + p.x, y: y + p.y, ...p.part } : seek(p.part, x + p.x, y + p.y);
+        if (found) return found;
+      }
+    };
+    const button = seek(body, 0, 0);
+    assert.ok(button, `no button ${press}`);
+    const { x, y, w, h } = button;
+    svg += at(x, y, box(-1, -1, w + 2, h + 2, 6, 'none', ` class="hover" opacity="0" stroke="${BLUE}" stroke-width="1.3"`)
+      + at(w * .72, h * .7, `<path class="pointer" opacity="0" d="M0 0 1.8 22 7.3 17.4 11.6 26 16.8 23.3 12.4 15 20.5 14.6Z" fill="#ffffff" stroke="#0a1018" stroke-linejoin="round" stroke-width="1.3"/><circle class="click" opacity="0" r="13" fill="none" stroke="${BLUE}" stroke-width="1.5"/>`));
   }
   return at(46, 273 - height * scale / 2, `<g transform="scale(${scale.toFixed(4)})">${svg}</g>`);
 }
@@ -331,78 +298,64 @@ function timeline() {
 }
 
 function pointer({ animate, key }) {
-  animate('pointer', 'ease-in-out', key(COMPARE + .26, 'opacity:0;transform:translate(75px,-10px)'), key(COMPARE + .48, 'opacity:1;transform:translate(48px,-6px)'),
-    key(MISSING - .58, 'opacity:1;transform:translate(0,0)'), key(MISSING - .44, 'opacity:1;transform:scale(1)'), key(MISSING - .32, 'opacity:1;transform:scale(.82)'),
-    key(MISSING - .17, 'opacity:1;transform:scale(1)'), key(MISSING, 'opacity:0;transform:scale(1)'));
-  animate('hover', 'linear', key(MISSING - .8, 'opacity:0'), key(MISSING - .58, 'opacity:1'), key(MISSING - .12, 'opacity:1'), key(MISSING, 'opacity:0'));
-  animate('click', 'ease-out', key(MISSING - .46, 'opacity:0;transform:scale(.4)'), key(MISSING - .34, 'opacity:1;transform:scale(.7)'), key(MISSING, 'opacity:0;transform:scale(1.6)'));
+  animate('pointer', 'ease-in-out', key(PICK - 1.3, 'opacity:0;transform:translate(75px,34px)'), key(PICK - 1.05, 'opacity:1;transform:translate(48px,22px)'),
+    key(PICK - .25, 'opacity:1;transform:translate(0,0)'), key(PICK - .1, 'opacity:1;transform:scale(1)'), key(PICK, 'opacity:1;transform:scale(.82)'),
+    key(PICK + .15, 'opacity:1;transform:scale(1)'), key(END, 'opacity:1;transform:scale(1)'));
+  animate('hover', 'linear', key(PICK - .45, 'opacity:0'), key(PICK - .25, 'opacity:1'), key(END, 'opacity:1'));
+  animate('click', 'ease-out', key(PICK - .08, 'opacity:0;transform:scale(.4)'), key(PICK + .04, 'opacity:1;transform:scale(.7)'), key(PICK + .4, 'opacity:0;transform:scale(1.6)'), key(END, 'opacity:0'));
 }
 
 const frame = ({ lang, staged }) => `${box(0, 0, 840, 560, 16, BG)}${box(22, 79, 796, 341, 16, '#0d1117')}`
   + '<path fill="#1a2431" d="M22 126V95a16 16 0 0 1 16-16h764a16 16 0 0 1 16 16v31Z"/><path d="M22 126H818" stroke="#314152"/>'
   + box(22, 79, 796, 341, 16, 'none', ' stroke="#3a4b60" stroke-width="1.4"')
   + ['#ff756b', '#ffca69', '#72d99e'].map((color, i) => `<circle cx="${46 + i * 19}" cy="102.5" r="6.3" fill="${color}"/>`).join('')
-  + text(109, 110, 20, MUTED, `Claude Code · ${span('difftwice', FG)}`, sans + bold)
+  + text(109, 110, 20, MUTED, `Claude Code · ${span('DiffTwice', FG)}`, sans + bold)
   + text(797, 110, lang === 'ru' ? 18 : 20, MUTED, esc(staged), `${sans} text-anchor="end" font-weight="500"`);
 
-// Five parts: pressing the button and its answer belong to one comparison.
 function progress({ animate, key }) {
-  const stops = [0, RETRY, COMPARE, STAGED, COMMIT, END];
-  const tracks = stops.slice(1).map((_, i) => box(i * 158, 0, 151, 4.5, 2.25, '#35465b')).join('');
-  animate('rail', 'linear', ...stops.map((second, i) => key(second, `transform:translateX(${158 * i - 783}px)`)));
+  const stops = [0, RETRY, DECIDE, END], step = 790 / (stops.length - 1);
+  const tracks = stops.slice(1).map((_, i) => box(i * step, 0, step - 7, 4.5, 2.25, '#35465b')).join('');
+  animate('rail', 'linear', ...stops.map((second, i) => key(second, `transform:translateX(${px(step * i - 783)}px)`)));
   return `<defs><linearGradient id="tint"><stop stop-color="${WHO.Claude}"/><stop offset="1" stop-color="${WHO.Codex}"/></linearGradient><clipPath id="tracks">${tracks}</clipPath></defs>`
-    + at(28.5, 535, `${tracks}<g clip-path="url(#tracks)">${box(0, 0, 783, 4.5, 0, 'url(#tint)', ' class="rail" transform="translate(-470)"')}</g>`);
+    + at(28.5, 535, `${tracks}<g clip-path="url(#tracks)">${box(0, 0, 783, 4.5, 0, 'url(#tint)', ` class="rail" transform="translate(${px(step * 2 - 783)})"`)}</g>`);
 }
 
-export function animation({ scenes, before, ...t }) {
-  const [failed, passed, missing, matched, committed] = scenes;
+export function animation({ scenes, ...t }) {
+  const [failed, passed, decide] = scenes;
   const time = timeline(), { show, type } = time;
   pointer(time);
   const heading = ([lead, result], color) =>
     text(29, 55, t.headline, FG, esc(lead) + span(result, color), `${sans} class="headline" font-weight="700" letter-spacing="-.45"`);
 
-  // Under the window: who did what, then the Git commands. An edit or a command is typed just before its result.
+  // Under the window: who did what. The second fix and the command are typed.
   const actors = ({ terminal: [fix, test] }, again) => {
     const code = fix.command.slice(2), result = text(415, 506, 28, test.ok ? GREEN : RED, span('→  ', MUTED) + esc(test.result));
     return text(38, 461, 27, WHO.Claude, fix.who, bold) + text(161, 461, 28, GREEN, '+')
       + (again ? type('edit', 193, 461, 28, code, RETRY - .48, RETRY - .06) : text(193, 461, 28, FG, esc(code)))
       + text(38, 506, 27, WHO.Codex, test.who, bold) + text(161, 506, 28, FG, esc(test.command))
-      + (again ? show('recheck', RETRY, COMPARE, result, true) : result);
+      + (again ? show('recheck', RETRY, DECIDE, result, true) : result);
   };
-  const shell = (name, { terminal: [git] }, start, stop) => text(38, 461, 28, GREEN, '$') + type(name, 70, 461, 28, git.command, start, stop);
-  const verify = missing.terminal[1].command;
-  const command = text(38, 506, 27, BLUE, `❯ ${esc(verify)}`);
   const under = [
     show('failed', 0, RETRY - .48, actors(failed)),
-    show('passed', RETRY - .48, COMPARE, actors(passed, true), true),
-    show('first', COMPARE, MISSING, shell('addFirst', missing, COMPARE, COMPARE + .4) + text(38, 506, 26, MUTED, `${esc(t.either)}  ${span(verify, BLUE)}`)),
-    show('separate', MISSING, STAGED - .46, text(38, 460, 24, MUTED, esc(missing.note[0]), sans + bold) + text(38, 506, 29, RED, esc(missing.note[1]))),
-    show('stage', STAGED - .46, COMMIT - .5, shell('addLast', matched, STAGED - .46, STAGED - .08) + show('again', STAGED - .04, COMMIT - .5, command)),
-    show('record', COMMIT - .5, END, shell('commit', committed, COMMIT - .5, COMMIT - .06)),
-    show('receipt', COMMIT, END, text(665, 461, 30, GREEN, esc(committed.mark), bold)
-      + command + text(297, 506, 27, MUTED, '→') + text(344, 506, 27, FG, esc(committed.note[0]), sans + bold)),
+    show('passed', RETRY - .48, DECIDE, actors(passed, true), true),
+    show('decide', DECIDE, END, text(38, 461, 28, BLUE, '❯') + type('demo', 70, 461, 28, decide.terminal[0].command, DECIDE + .1, DECIDE + .8)
+      + show('free', DECIDE + .9, END, text(38, 506, 26, MUTED, esc(decide.note), `${sans} font-weight="500"`))),
   ];
 
   // Both rounds keep C1 at the same height, even where a translated title wraps.
   const rounds = [issueView(failed), issueView(passed, true)];
   const minHeight = Math.max(...rounds.map((pane) => layout(pane, t.columns * CELL).h));
-  const button = before.children.at(-1);
-  const answer = ({ pane, mark, tone }) => panel(column(pane, [button, ...pane.children.slice(1)], { gap: 'sm' }), 46, mark, INK[tone]);
   const views = [
     show('s1', 0, RETRY, heading(failed.caption, RED) + panel(rounds[0], t.columns, failed.mark, RED, { minHeight })),
-    show('s2', RETRY, COMPARE, heading(passed.caption, GREEN) + panel(rounds[1], t.columns, passed.mark, GREEN, { minHeight }), true),
-    show('s3', COMPARE, STAGED,
-      show('ask', COMPARE, MISSING, heading(t.captions.ready, BLUE) + panel(before, 46, null, null, { click: true }))
-      + show('missing', MISSING, STAGED, heading(missing.caption, AMBER) + answer(missing))),
-    show('s4', STAGED, COMMIT, heading(matched.caption, GREEN) + answer(matched)),
-    show('s5', COMMIT, END, heading(committed.caption, GREEN) + panel(committed.pane, 48, committed.mark, GREEN)),
+    show('s2', RETRY, DECIDE, heading(passed.caption, GREEN) + panel(rounds[1], t.columns, passed.mark, GREEN, { minHeight }), true),
+    show('s3', DECIDE, END, heading(decide.caption, BLUE) + panel(column(decide.pane, decide.pane.children, { gap: 'sm' }), t.columns, null, null, { press: decide.press })),
   ];
   const rail = progress(time);
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<svg xmlns="http://www.w3.org/2000/svg" width="840" height="560" viewBox="0 0 840 560" font-family="${MONO}" xml:lang="${t.lang}" role="img" aria-labelledby="title description" xml:space="preserve">`,
     `<title id="title">${esc(t.name)}</title>`,
-    `<desc id="description">${esc([t.about, t.free, t.staged].join(' '))}</desc>`,
+    `<desc id="description">${esc([t.about, t.staged].join(' '))}</desc>`,
     '<style>text{white-space:pre}', ...time.rules,
     '@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>',
     frame(t), ...views, ...under, rail, '</svg>', '',

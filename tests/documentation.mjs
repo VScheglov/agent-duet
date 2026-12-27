@@ -99,8 +99,8 @@ export function documentation() {
     assert.match(modes, /Medium.*Low/);
     assert.match(start, /\/plugin install[^]*\/difftwice demo[^]*`1`.*`2`.*`\/difftwice`[^]*\/difftwice doctor[^]*\/difftwice:run code/);
     const animation = read(/src="(assets\/review[^"]*\.svg)"/.exec(intro)[1]);
-    assert.match(animation, /exit 1<[^]*exit 0<[^]*\/difftwice verify<[^]*Cannot find module/, file);
-    assert.equal(animation.match(/<g class="scene /g).length, 5, file);
+    assert.match(animation, /exit 1<[^]*exit 0<[^]*\/difftwice demo</, file);
+    assert.equal(animation.match(/<g class="scene /g).length, 3, file);
     assert.match(animation, /prefers-reduced-motion/, file);
     assert.match(intro, /\]\(docs\/guide[^)]*#/, 'the real build comes before the installation');
     const card = read(/src="(assets\/decision-card[^"]*\.svg)"/.exec(start)[1]);

@@ -12,6 +12,7 @@
 | `scripts/difftwice.mjs` | Runner: engine calls, issue ledger, snapshots, output |
 | `scripts/answers.mjs` | Reads Claude's replies and reviews as text or JSON and prints text templates |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Codex setup, edits during review, ignored output and checks for secrets |
+| `scripts/count.mjs` | Counts fixes and returns in your finished reviews |
 | `scripts/policy.mjs` | **Your** `decideNextStep` stop policy |
 | `prompts/`, `schemas/` | Delegate prompts and response JSON schemas |
 | `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, notifications, sound, loop reminder, commit guard, context summary |

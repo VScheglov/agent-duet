@@ -1,6 +1,22 @@
 # Changelog
 
-Notable changes to agent-duet, newest first. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
+Notable changes to DiffTwice, newest first. It was called agent-duet before 0.25.0 and codex-duet before 0.13.0; older entries keep the names of their time. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
+
+## 0.25.0 (unreleased)
+
+The plugin has a new name. Claude Duet is Anthropic's own agent, and several repositories are called agent-duet too. Your sessions, settings and builds [carry over](docs/configuration.md#upgrading-from-agent-duet).
+
+### Changed
+
+- **agent-duet is now DiffTwice.** Install `difftwice` from `VScheglov/difftwice`, then remove `agent-duet`.
+- **Commands.** `/difftwice` opens the pane and takes `demo`, `doctor` and `verify`, like `/duet` before. `/difftwice:run` starts a review, a build or an audit, like `/agent-duet` before. If you type `/difftwice code`, you get the right command back and nothing goes to the model.
+- **Settings** are called `DIFFTWICE_*`. The `AGENT_DUET_*` and `CODEX_DUET_*` names still work.
+- **Saved sessions stay in their folder.** Versions 0.13.0 to 0.24.1 moved the older one on the first run. Nothing moves now, so an older version can run next to this one.
+
+### Added
+
+- `node scripts/count.mjs` counts how many of Claude's fixes were sent back in your own reviews. [Where 286 and 93 come from](docs/guide.md#where-286-and-93-come-from) explains the numbers in the README.
+- If another skill or plugin already has a `/difftwice` command, the pane answers to `/difftwice-pane`.
 
 ## 0.24.1 (2026-12-27)
 

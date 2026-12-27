@@ -12,6 +12,7 @@
 | `scripts/difftwice.mjs` | 运行器：调用引擎、问题记录、快照和输出 |
 | `scripts/answers.mjs` | 读取 Claude 的纯文本或 JSON 格式的回复和审查意见，输出纯文本模板 |
 | `scripts/codex.mjs`、`scripts/changes.mjs`、`scripts/ignored.mjs`、`scripts/secrets.mjs` | Codex 设置、审查期间的改动、忽略的文件和密钥检查 |
+| `scripts/count.mjs` | 统计你已完成审查中的修复和退回次数 |
 | `scripts/policy.mjs` | **你的**停止策略 `decideNextStep` |
 | `prompts/`、`schemas/` | 引擎的提示词和回复的 JSON schema |
 | `hooks/register.tsx`、`types/index.d.ts` | 模块：面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要 |

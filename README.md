@@ -1,11 +1,11 @@
-<p align="center"><img src="assets/banner.svg" alt="difftwice: a second model checks Claude's work, issue by issue" width="830"></p>
+<p align="center"><img src="assets/banner.svg" alt="DiffTwice. Claude says it's fixed. Codex checks." width="830"></p>
 
-<h3 align="center">Claude fixes. Codex rechecks. You make only the calls they can't.</h3>
+<h3 align="center">Claude marked 286 fixes as done. Codex sent 93 back.</h3>
 
 <p align="center">
-Codex or agy reviews your changes inside Claude Code. Claude fixes each finding or disputes it
-with evidence, and the reviewer checks every fix. If they can't agree, two buttons show what
-each choice does.
+DiffTwice is a Claude Code plugin. Codex, or agy (Google's Antigravity CLI), reviews your changes.
+Claude fixes each finding or argues back, and the reviewer checks every fix.
+If they can't agree, two buttons show what each choice does.
 </p>
 
 <p align="center">
@@ -17,19 +17,19 @@ each choice does.
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><img src="assets/review.svg" alt="Claude says “fixed”, Codex reruns the test and sends the fix back, then /difftwice verify names an unstaged file." width="760"></p>
+<p align="center"><img src="assets/review.svg" alt="Claude marks a fix, Codex runs the test and sends it back, the second fix passes. When they can't agree, you pick one of two buttons." width="760"></p>
 
-**It works on itself.** In [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) Codex wrote the code, Claude reviewed it, and the open issues went 8&nbsp;→&nbsp;3&nbsp;→&nbsp;0. The worst was Claude's own mistake, and a later audit found a bug both models had missed.
+**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). It also works on itself: in [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) the worst bug was in Claude's own spec.
 
 ## Try it
 
-Install the plugin in Claude Code.
+Install it in Claude Code.
 
 ```
 /plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
-Choose a phone number in the demo. No second account or tokens needed.
+Choose a phone number in the demo. No second account or tokens needed. If the command is missing, run `/reload-plugins`.
 
 ```
 /difftwice demo
@@ -39,7 +39,7 @@ Choose a phone number in the demo. No second account or tokens needed.
 
 Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/difftwice` leaves the demo.
 
-For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy.
+A real review needs macOS or Linux, Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex or agy.
 
 Check your setup.
 
@@ -47,13 +47,13 @@ Check your setup.
 /difftwice doctor
 ```
 
-Review your uncommitted changes.
+Review your uncommitted changes. `/difftwice:run` starts the work, `/difftwice` shows it.
 
 ```
 /difftwice:run code
 ```
 
-It runs on your default Codex or agy model. For another, [tell Claude](docs/engines.md#choosing-a-model).
+It uses your default model and effort. For a quicker first run, [ask for medium effort](docs/engines.md#choosing-a-model).
 
 Before committing, compare what you staged with what was approved.
 
@@ -61,7 +61,7 @@ Before committing, compare what you staged with what was approved.
 /difftwice verify
 ```
 
-During a code review, for up to 12 hours after its last update, Claude can't commit, push or stash in that folder. You still can.
+While a code review is open, Claude can't commit, push or stash in that folder. You still can.
 
 ## Three ways to use it
 
@@ -71,16 +71,18 @@ During a code review, for up to 12 hours after its last update, Claude can't com
 | [Build](docs/guide.md#build-mode-the-delegate-writes-claude-reviews) | The delegate implements the spec in its own worktree. Claude reviews. |
 | [Audit](docs/guide.md#audit-mode-the-delegate-checks-without-changing-anything) | Get a one-off read-only report with evidence. |
 
+**Is one pass enough?** Then [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) is simpler. DiffTwice is for what comes next: every finding keeps its number, and the same Codex conversation checks each fix against it.
+
 ## Why you can trust the result
 
-- **Claims are checked, not believed.** The runner checks reported test results against the command log and quotes against the files. A build commits only what Claude approved, unless you ask to finish it unreviewed.
+- **Claims are checked, not believed.** A script checks reported test results against the command log and quotes against the files. A build commits only what Claude approved unless you say otherwise.
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
-- **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. Without them, a build asks for write access. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
-- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there and web search, on by default in Codex. The plugin itself makes no network calls and has no telemetry. Sessions are plain files on your disk.
-- **Tested and audited.** Over 2,000 tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records the author's audits with Codex and agy.
+- **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. agy has no enforced read-only mode. The commit guard is not a sandbox. See [Security](docs/security.md).
+- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use your MCP servers and web search. The plugin itself makes no network calls and has no telemetry.
+- **Tested and audited.** Over 2,000 tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records the audits.
 
 ## Learn more
 
 [Guide](docs/guide.md) · [Pane](docs/pane.md) · [Verification](docs/verification.md) · [Engines](docs/engines.md) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [MIT](LICENSE)
 
-**Credits.** The review prompt and reply schema borrow from [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Details](docs/development.md#acknowledgements)
+**Credits.** The review prompt and reply schema borrow from [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Details](docs/development.md#acknowledgements) Formerly agent-duet: [upgrading](docs/configuration.md#upgrading-from-agent-duet).

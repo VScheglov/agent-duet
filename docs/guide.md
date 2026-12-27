@@ -28,6 +28,21 @@ Another model catches what the first one missed. Getting that second opinion usu
 - **You decide when to stop.** If the two agree but the reviewer keeps finding new issues, you get one question about continuing. You choose sides only for disputes. A gap in your request gets its own question.
 - **A second allowance.** In build mode the delegate explores, codes and tests, while Claude writes the specification and reviews. The heavy work runs on the other subscription.
 
+### Where 286 and 93 come from
+
+From the author's own work: all 22 Codex reviews finished between October 3 and December 24, 2026. A fix counts as sent back when Claude answered a finding with `fixed` and Codex's next answer kept that finding open.
+
+| Files | Fixes | Sent back |
+|---|---|---|
+| Code | 129 | 48 |
+| Markdown and HTML | 150 | 43 |
+| Not named | 7 | 2 |
+| **Total** | **286** | **93** |
+
+The numbers show what happened, not how good the reviewer is. There was no run without one, and nobody has rechecked the 93 by hand. Three of the reviews account for 48 of them. Trial runs are left out, and so is one review that ended after 16 rounds without approval.
+
+To count your own reviews, run `node scripts/count.mjs` in a clone of this repository. It reads the session files on your disk and prints three numbers. `node scripts/count.mjs 2026-12-25` leaves out everything finished from that date on.
+
 ## First run in a minute
 
 Run `/difftwice demo` to try a review at the end of round 3. Choose the phone number from the CSV or keep the saved one. The example needs no second account, uses no tokens and leaves your project untouched. Run `/difftwice doctor` to check your setup.
