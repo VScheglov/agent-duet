@@ -20,6 +20,11 @@ The plugin has a new name. Claude Duet is Anthropic's own agent, and several rep
 - `node scripts/count.mjs` counts how many of Claude's fixes were sent back in your own reviews. [Where 286 and 93 come from](docs/guide.md#where-286-and-93-come-from) explains the numbers in the README.
 - If another skill or plugin already has a `/difftwice` command, the pane answers to `/difftwice-pane`.
 
+### Not verified
+
+- A live agy review under the new name. The tests run agy through a stand-in; a real Codex review went through four rounds to a commit.
+- The upgrade from agent-duet was tried on macOS. On Linux only the automated tests ran.
+
 ## 0.24.1 (2026-12-27)
 
 The comparison with the approved version used to end with “Ready to commit”, even when the commit would have left out half of the approved work. Now it says what the next commit would hold.
