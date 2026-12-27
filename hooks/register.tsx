@@ -10,7 +10,7 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetCommit, DuetComparison, DuetContinuation, DuetDiag, DuetEscalation, DuetFiles, DuetIssue, DuetModel, DuetPaths, DuetPlanStep, DuetPrefs, DuetRecheck, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
+import type { DuetChoice, DuetCommit, DuetComparison, DuetContinuation, DuetDiag, DuetEscalation, DuetFiles, DuetIssue, DuetModel, DuetPaths, DuetPlace, DuetPlanStep, DuetPrefs, DuetRecheck, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
 
 // The agent-duet runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -429,7 +429,7 @@ type SessionFile = {
 // Only the commit record belongs to the ledger. A working copy answer is a
 // short-lived observation in this window, tied to one approval and comparison.
 const comparing = new Set<string>()
-let lastComparison: { id: string; approvedAt: string; commitAt?: string; at: number; files?: DuetFiles; error?: string } | undefined
+let lastComparison: { id: string; approvedAt: string; commitAt?: string; at: number; files?: DuetFiles; error?: string; place?: DuetPlace } | undefined
 const states = new Map<string, SessionFile>()
 type GuardScan = { root: string; candidates: SessionFile[]; complete: boolean }
 let lastGuard: GuardScan = { root: '', candidates: [], complete: false }
@@ -669,6 +669,8 @@ function requestChecksFor(st: any, lastTurn?: any): DuetView['requestChecks'] {
   return checks
 }
 
+const lastTurnOf = (st: any) => (st.rounds ?? []).findLast((r: any) => r.kind !== 'post-approval' && r.kind !== 'snapshot-recovery')
+
 // A worktree-only round can follow the delegate's last verification.
 type PaneView = DuetView & { verificationRound?: number }
 
@@ -706,7 +708,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
   const authorKey = st.kind === 'build' ? 'codex' : 'claude'
   const answers = raw.flatMap((i) => (i.history ?? []).filter((h: any) => h.by === authorKey))
   const count = (action: string) => answers.filter((h: any) => h.action === action).length
-  const lastTurn = (st.rounds ?? []).findLast((r: any) => r.kind !== 'post-approval' && r.kind !== 'snapshot-recovery')
+  const lastTurn = lastTurnOf(st)
   const attempt = st.phase === 'codex-failed' ? st.pending : lastTurn
   const allSubmitted = attempt?.turnAttempts?.every((a: any) => a.submitted === true)
   return {
@@ -798,7 +800,7 @@ function commitRecord(c: any): c is DuetCommit {
   return objectId(c?.head) && typeof c.at === 'string' && Number.isFinite(Date.parse(c.at)) && typeof c.single === 'boolean'
     && countOfFiles(c.total) && countOfFiles(c.same) && [c.left, c.stale, c.other, c.outside].every(listedPaths)
     && c.same + c.left.count + c.stale.count + c.other.count === c.total && (c.single || !c.outside.count)
-    && (c.total ? c.left.count < c.total : !c.single)
+    && (c.total ? c.left.count < c.total : !c.single) && (c.away === undefined || (listedPaths(c.away) && c.away.count > 0))
 }
 
 const settled = (c?: DuetCommit | null) => !!c && c.same === c.total
@@ -834,10 +836,10 @@ function comparison(s: SessionFile, latest: Map<string, SessionFile>, now: numbe
     || (a?.head !== null && !objectId(a?.head)) || typeof a.at !== 'string' || !Number.isFinite(Date.parse(a.at))) return
   const commit = commitRecord(a.commit) ? a.commit : null
   const current = latest.get(st.cwd) === s
-  const result: DuetComparison = { approvedAt: a.at, isAccepted: a.by === 'owner', canVerify: current && !settled(commit), commit, running: comparing.has(id) }
+  const result: DuetComparison = { approvedAt: a.at, isAccepted: a.by === 'owner', canVerify: current && (!settled(commit) || !!commit?.away), commit, running: comparing.has(id) }
   const recent = lastComparison
   if (current && recent?.id === id && recent.approvedAt === a.at && recent.commitAt === commit?.at && now - recent.at < RECENT_MS) {
-    result.answer = { ageMs: now - recent.at, files: recent.files, error: recent.error }
+    result.answer = { ageMs: now - recent.at, files: recent.files, error: recent.error, place: recent.place }
   }
   return result
 }
@@ -966,7 +968,7 @@ const projectOf = (st: any): string => (st.kind === 'build' && st.subject?.repo)
 
 // The project a folder belongs to: its Git repository, shared by all its worktrees, or outside Git the folder itself.
 // A plain folder that only holds repositories is not their project.
-type Project = { folder: string; repository: string }
+type Project = { folder: string; repository: string; checkout: string; gitDir: string }
 async function projectAt($: EngineInterface, path: string): Promise<Project> {
   const folder = await canonical($, path) // older ledgers may spell it through a symlink
   for (let dir = folder; dir; dir = dir.slice(0, dir.lastIndexOf('/'))) {
@@ -975,13 +977,20 @@ async function projectAt($: EngineInterface, path: string): Promise<Project> {
     // A linked worktree has a file here: "gitdir: /repo/.git/worktrees/name".
     const link = git.kind === 'file' ? String(await $.fs.read(`${dir}/.git`).catch(() => '')) : ''
     // Compare the shared Git directory: a submodule's own worktrees point under .git/modules/<name>.
-    const main = /^gitdir:\s*(.+?)(?:\/worktrees\/[^/\n]+)?\s*$/m.exec(link)?.[1]
-    return { folder, repository: main ? await canonical($, main.startsWith('/') ? main : `${dir}/${main}`) : `${dir}/.git` }
+    const [, own, main] = /^gitdir:\s*((.+?)(?:\/worktrees\/[^/\n]+)?)\s*$/m.exec(link) ?? []
+    const from = (path?: string) => !path ? `${dir}/.git` : path.startsWith('/') ? path : `${dir}/${path}`
+    return { folder, checkout: dir, gitDir: from(own), repository: await canonical($, from(main)) }
   }
-  return { folder, repository: '' }
+  return { folder, repository: '', checkout: '', gitDir: '' }
 }
 const sameProject = (a: Project, b: Project) =>
   a.repository || b.repository ? a.repository === b.repository : sameTree(a.folder, b.folder)
+
+// Empty on a detached HEAD, and with reftable, whose HEAD file names no real branch.
+async function branchAt($: EngineInterface, { gitDir }: Project) {
+  const head = String(await $.fs.read(`${gitDir}/HEAD`).catch(() => ''))
+  return /^ref: refs\/heads\/(?!\.invalid$)(.+)$/m.exec(head)?.[1] ?? ''
+}
 
 // Resolve each project once, but read the window's current folder on every poll because the user can change it.
 const projects = new Map<string, Project>()
@@ -1846,6 +1855,10 @@ const reviewKind = (st: any) => ['code', 'file', 'plan', 'audit'].includes(st.ki
 const closable = (st: any) => st.phase === 'starting' || ACTIVE_PHASES.includes(st.phase)
 const reviewId = (id: string) => validSessionId(id) && !id.startsWith('-')
 
+const placeAt = async ($: EngineInterface, project: Project): Promise<DuetPlace> =>
+  ({ branch: await branchAt($, project), folder: project.checkout || project.folder })
+const placeName = ({ branch, folder }: DuetPlace, width = Infinity) => [branch, wrapPath(folder, width - 4)].filter(Boolean).join(' · ')
+
 type Compared = { commit: DuetCommit | null; news: boolean; files?: DuetFiles }
 // Both ending as is and overruling the reviewer are the owner's decision.
 type ComparisonSource = Pick<DuetView, 'engine' | 'comparison'> & { approval?: { by?: string } }
@@ -1865,7 +1878,8 @@ async function runComparison($: EngineInterface, root: string, s: SessionFile, c
   try { data = JSON.parse(result.stdout) } catch { throw new Error(invalid) }
   const files = data?.files
   if (typeof data?.news !== 'boolean' || (data.commit !== null && !commitRecord(data.commit))
-    || (!committed && ![files?.changed, files?.staged, files?.unreviewed].every(listedPaths))) throw new Error(invalid)
+    || (!committed && !(countOfFiles(files?.index) && countOfFiles(files.ready) && typeof files.exact === 'boolean' && typeof files.rest === 'boolean' && (files.hidden === null || listedPaths(files.hidden))
+      && [files.changed, files.missing, files.staged, files.extra, files.unreviewed, files.apart].every(listedPaths)))) throw new Error(invalid)
   return data
 }
 
@@ -1890,7 +1904,7 @@ async function afterCommit($: EngineInterface, dirs: (string | null)[]) {
   for (const s of latest.values()) {
     const check = comparison(s, latest, now)
     // Even a regular commit after a reset can replace the approved version.
-    if (!check || check.commit?.total === 0 || unreadable.has(s.id) || now - Date.parse(check.approvedAt) >= ACTIVE_MS) continue
+    if (!check || unreadable.has(s.id) || now - Date.parse(check.approvedAt) >= ACTIVE_MS) continue
     const folder = await canonical($, s.st.cwd)
     let match = targets.includes(null) && owns(ids, s.st) && related(ids, s.st.owner)
     for (const dir of targets) {
@@ -1917,7 +1931,7 @@ function comparisonLines(t: ReturnType<Locale['compare']>, c: DuetCommit | null,
   if (c) {
     if (settled(c)) {
       const text = !c.single ? t.settled : c.outside.count ? t.all : t.exact
-      info.push({ text, tone: 'success' })
+      info.push(c.away ? { text: t.away + names(c.away) } : { text, tone: 'success' })
     } else {
       for (const kind of ['other', 'stale'] as const) {
         if (c[kind].count) warnings.push({ text: t[kind] + names(c[kind]), tone: 'warning' },
@@ -1926,21 +1940,38 @@ function comparisonLines(t: ReturnType<Locale['compare']>, c: DuetCommit | null,
       if (!warnings.length) info.push({ text: t.partial(c.same, c.total) })
       if (c.left.count) info.push({ text: t.missing + names(c.left), dim: true })
     }
-    if (c.outside.count) info.push({ text: t.outside + names(c.outside), dim: true })
+    if (c.outside.count && !c.away) info.push({ text: t.outside + names(c.outside), dim: true })
   }
   if (files) {
-    if (!settled(c)) {
-      if (files.staged.count) working.push({ text: t.staged + names(files.staged), tone: 'warning' })
-      else if (files.changed.count) working.push({ text: t.changed + names(files.changed), tone: 'warning' })
-      else if (!warnings.length) working.push({ text: t.ready, tone: 'success' })
+    const { index, changed, ready, exact, missing, staged, extra, unreviewed, apart, rest, hidden } = files
+    const due = ready + missing.count + staged.count
+    if (changed.count) working.push({ text: t.changed + names(changed), tone: 'warning' })
+    else if (due && !warnings.length) working.push({ text: t.same(rest), tone: 'success' })
+    if (due && !index) working.push({ text: t.nothing, dim: true })
+    else if (due) {
+      // Only an exact match is green. Committing in parts is fine, but the person must see what stays out.
+      working.push(exact ? { text: t.ready(ready), tone: 'success' } : { text: t.part(ready, due, rest) })
+      if (missing.count) working.push({ text: t.unstaged + names(missing) })
     }
-    if (files.unreviewed.count) working.push({ text: t.unreviewed + names(files.unreviewed), dim: true })
+    if (apart.count && !c?.away) working.push({ text: t.apart + names(apart) })
+    if (staged.count) working.push({ text: t.staged + names(staged), tone: 'warning' })
+    // Once nothing from the review is left to commit, whatever is staged is later work.
+    if (extra.count) working.push({ text: t.extra + names(extra), ...(due || !settled(c) ? { tone: 'warning' } : { dim: true }) })
+    if (unreviewed.count) working.push({ text: t.unreviewed + names(unreviewed), dim: true })
+    if (!hidden || hidden.count) working.push({ text: hidden ? t.hidden + names(hidden) : t.hiddenUnknown, dim: true })
   }
   return { info, warnings, working }
 }
 
-// A click refers to a particular approval. The command can fall back to
-// another checkout in this project, never a task from a previous folder.
+// Matching files say nothing about the checks. The command's answer stands alone, so it repeats the title's warning.
+function failedChecksLine(st: any, t: ReturnType<Locale['compare']>) {
+  const failed = st.decision?.cause === 'as-is' ? [] : paneVerification(lastTurnOf(st)?.verification).checks.filter(failedCheck)
+  return failed.length ? t.checks(locale.doneWithFailures(false, failed.length),
+    failed.slice(0, 3).map(check => checkCommand(check.command)).join(t.separator) + (failed.length > 3 ? t.more(failed.length - 3) : '')) : ''
+}
+
+// A click refers to a particular approval. The command takes the review picked in the task list, otherwise the one
+// of this checkout. Worktrees hold different code, so a neighbor's review is only named, never compared by itself.
 async function verifyReview($: EngineInterface, clicked?: DuetView) {
   const fallback = locale.compare(false, 'Codex', '')
   try {
@@ -1948,6 +1979,8 @@ async function verifyReview($: EngineInterface, clicked?: DuetView) {
     const latest = newestCode(seen)
     const shown = await read($, demoAtom) ? null : await focusedView($)
     if (clicked && clicked.id !== shown?.id) return fallback.none
+    const cwd = await currentFolder($)
+    const here = cwd ? await projectAt($, cwd) : null
     // The button goes once everything is committed. The command still answers.
     const candidates = [...latest.values()].filter(s => {
       const check = comparison(s, latest, now)
@@ -1958,29 +1991,44 @@ async function verifyReview($: EngineInterface, clicked?: DuetView) {
       if (unreadable.has(clicked.id)) throw new Error(error || clicked.id)
       task = candidates.find(s => s.id === clicked.id && s.st.approval.at === clicked.comparison?.approvedAt)
     } else {
-      const cwd = await currentFolder($)
-      if (!cwd) return fallback.none
-      const here = await projectAt($, cwd)
-      if (shown?.comparison && unreadable.has(shown.id) && sameProject(here, await projectAt($, shown.project))) {
-        throw new Error(error || shown.id)
+      if (!here) return fallback.none
+      const picked = shown?.comparison && await read($, focusAtom) === shown.id
+      if (shown?.comparison && unreadable.has(shown.id)) {
+        const project = await projectAt($, shown.project)
+        if (sameProject(here, project) && (picked || project.checkout === here.checkout)) throw new Error(error || shown.id)
       }
+      const nearby: { s: SessionFile; project: Project }[] = []
       for (const s of candidates.sort((a, b) => started(b) - started(a))) {
-        if (!sameProject(here, await projectAt($, s.st.cwd))) continue
-        task ??= s
-        if (s.id === shown?.id) { task = s; break }
+        const isPicked = picked && s.id === shown.id, project = await projectAt($, s.st.cwd)
+        // A removed worktree leaves its folder's name to the checkout above it. Only a review picked by hand is still tried.
+        if (!sameProject(here, project) || (!isPicked && project.checkout !== project.folder)) continue
+        nearby.push({ s, project })
+        if (isPicked) task = s
+      }
+      task ??= nearby.find(({ project }) => project.checkout === here.checkout)?.s
+      if (!task && nearby.length) {
+        const places = await Promise.all(nearby.map(({ project }) => placeAt($, project)))
+        const branch = await branchAt($, here), others = places.slice(0, 3).map(p => placeName(p)).join(fallback.separator)
+        return fallback.noneHere(branch && !places.some(p => p.branch === branch) ? branch : tail(here.checkout),
+          others + (places.length > 3 ? fallback.more(places.length - 3) : ''), places.length,
+          !!shown?.comparison?.canVerify && nearby.some(({ s }) => s.id === shown.id))
       }
     }
     if (!task) return fallback.none
     const { id, st } = task
+    const project = await projectAt($, st.cwd)
+    const place = here && project.checkout !== here.checkout ? await placeAt($, project) : undefined
     if (comparing.has(id)) return fallback.running
     comparing.add(id)
     lastComparison = undefined
     try {
       await freshTick($)
       const { commit, files } = await runComparison($, root, task, false)
-      lastComparison = { id, approvedAt: st.approval.at, commitAt: commit?.at, at: await $.clock.now(), files }
+      lastComparison = { id, approvedAt: st.approval.at, commitAt: commit?.at, at: await $.clock.now(), files, place }
       const { warnings, info, working } = comparisonLines(comparisonWords(st, commit), commit, files)
-      return [...warnings, ...info, ...working].map(line => line.text).join('\n')
+      const failed = failedChecksLine(st, fallback)
+      return [...(place ? [fallback.place(placeName(place))] : []), ...[...warnings, ...info, ...working].map(({ text, tone }) =>
+        tone === 'success' ? `✓ ${text}` : tone === 'warning' ? `⚠️ ${text}` : text), ...(failed ? [`⚠️ ${failed}`] : [])].join('\n')
     } catch (err) {
       const error = fallback.failed(oneLine((err as Error)?.message ?? err))
       const commitAt = commitRecord(st.approval.commit) ? st.approval.commit.at : undefined
@@ -2179,6 +2227,7 @@ function comparisonBlock($: EngineInterface, { Text, Button, Box }: PaneKit, vie
   const { commit, canVerify, running, answer } = view.comparison
   const t = comparisonWords(view, commit)
   const { info, warnings, working } = comparisonLines(t, commit, answer?.files, width)
+  if (answer?.place && working.length) working.unshift({ text: t.place(placeName(answer.place, width)) })
   if (answer?.error) working.push({ text: answer.error, tone: 'error' })
   const rows = (key: string, lines: ComparisonLine[]) => lines.map(({ text, tone, dim }, i) =>
     <Text key={`${key}-${i}`} color={tone} dimColor={dim} wrap="wrap">{tone === 'success' ? `✓ ${text}` : text}</Text>)

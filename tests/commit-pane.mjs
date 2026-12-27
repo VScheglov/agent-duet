@@ -16,8 +16,17 @@ const words = {
     many: 'The commits hold', chip: 'Another version was committed',
     accepted: 'Compare with the accepted version', decision: 'after your decision',
     asIs: 'Commit 8c41d07 does not hold the accepted version:', noApproval: /approved|approval|agy has not seen/i,
-    same: 'The files are the approved ones. Ready to commit.', changed: 'The working files hold another version:',
+    same: 'The approved files are unchanged in the working folder', changed: 'The working files hold another version:',
+    rest: 'The remaining files are unchanged in the working folder', nothing: 'Nothing is staged for the commit yet',
+    ready: 'What is staged matches the approved version · 2 files', part: '1 of 2 approved files is staged for the commit',
+    whole: '2 of 2 approved files are staged for the commit', later: '1 of 3 remaining files is staged for the commit', last: '1 of 1 remaining file is staged for the commit',
+    unstaged: 'Not staged yet:', extra: 'Staged without a review:',
     staged: 'Another version is staged for the commit:', unreviewed: 'Other edits, not reviewed:',
+    hidden: 'Git hides local edits, and the review did not cover them:', unknown: 'Could not check whether Git hides local edits',
+    checks: 'Review complete · 2 checks failed: npm test, node check.js', fourth: ' and 1 more',
+    place: 'Review from another checkout:', noneHere: 'No finished code review for', nearby: 'Another checkout has one:', several: 'Other checkouts have one:',
+    away: 'Everything approved was committed, but this branch differs in:', apart: 'This branch differs in:',
+    press: 'To compare it, use the button in /duet',
     none: 'This project has no approved code review to compare with.', failed: 'Could not compare:',
   },
   ru: {
@@ -30,8 +39,17 @@ const words = {
     many: 'В коммиты', chip: 'В коммите другая версия',
     accepted: 'Сверить с принятым', decision: 'после твоего решения',
     asIs: 'В коммите 8c41d07 не та версия, что принята:', noApproval: /одобр|agy не видел/i,
-    same: 'Файлы те же, что одобрены. Можно коммитить.', changed: 'В рабочей папке другая версия:',
+    same: 'Одобренные файлы в рабочей папке не изменились', changed: 'В рабочей папке другая версия:',
+    rest: 'Оставшиеся файлы в рабочей папке не изменились', nothing: 'К коммиту пока ничего не подготовлено',
+    ready: 'К коммиту подготовлено то же, что одобрено · 2 файла', part: 'К коммиту подготовлен 1 из 2 одобренных файлов',
+    whole: 'К коммиту подготовлено 2 из 2 одобренных файлов', later: 'К коммиту подготовлен 1 из 3 оставшихся файлов', last: 'К коммиту подготовлен 1 из 1 оставшегося файла',
+    unstaged: 'Ещё не подготовлено:', extra: 'К коммиту подготовлены правки без ревью:',
     staged: 'К коммиту подготовлена другая версия:', unreviewed: 'Другие правки, без ревью:',
+    hidden: 'Git скрывает правки, ревью их не видело:', unknown: 'Не удалось проверить, скрывает ли Git локальные правки',
+    checks: 'Ревью окончено · упали 2 проверки: npm test, node check.js', fourth: ' и ещё 1',
+    place: 'Ревью из другой рабочей копии:', noneHere: 'нет законченного ревью кода', nearby: 'Есть в другой рабочей копии:', several: 'Есть в других рабочих копиях:',
+    away: 'Всё одобренное было закоммичено, но в этой ветке другая версия:', apart: 'В этой ветке другая версия:',
+    press: 'Чтобы сверить его, нажми кнопку в /duet',
     none: 'В этом проекте нет одобренного ревью кода.', failed: 'Сверка не удалась:',
   },
   zh: {
@@ -44,18 +62,30 @@ const words = {
     many: '这些提交', chip: '提交的是另一个版本',
     accepted: '与接受的版本比对', decision: '在你决定之后',
     asIs: '提交 8c41d07 中不是接受的版本：', noApproval: /批准|agy 没有看过/,
-    same: '文件与批准的版本一致，可以提交。', changed: '工作目录中是另一个版本：',
+    same: '工作目录中已批准的文件没有改动', changed: '工作目录中是另一个版本：',
+    rest: '工作目录中剩余的文件没有改动', nothing: '还没有暂存任何内容',
+    ready: '暂存的内容与批准的版本一致 · 2 个文件', part: '已暂存 2 个已批准文件中的 1 个',
+    whole: '已暂存 2 个已批准文件中的 2 个', later: '已暂存 3 个剩余文件中的 1 个', last: '已暂存 1 个剩余文件中的 1 个',
+    unstaged: '尚未暂存：', extra: '已暂存但未经审查：',
     staged: '暂存的是另一个版本：', unreviewed: '其他未经审查的改动：',
+    hidden: 'Git 隐藏了本地改动，审查未包含：', unknown: '无法检查 Git 是否隐藏了本地改动',
+    checks: '审查完成 · 2 项检查失败：npm test、node check.js', fourth: '，另有 1 个',
+    place: '来自另一个工作树的审查：', noneHere: '没有已完成的代码审查', nearby: '其他工作树中有：', several: '其他工作树中有：',
+    away: '已批准的内容都提交过，但当前分支上这些文件不同：', apart: '当前分支上这些文件不同：',
+    press: '要比对它，请点击 /duet 中的按钮',
     none: '此项目没有可供比对的已批准代码审查。', failed: '无法比对：',
   },
 };
 
 const listed = (...paths) => ({ count: paths.length, paths });
-const response = (files = {}, commit = null) => ({
-  exitCode: 0, stderr: '', stdout: JSON.stringify({
-    commit, news: false, files: { changed: listed(), staged: listed(), unreviewed: listed(), ...files },
-  }),
-});
+// By default one approved file is left and nothing is staged. The next commit takes whatever the lists say is staged.
+const response = (files = {}, commit = null) => {
+  const all = { changed: listed(), ready: 0, missing: listed('one.ts'), staged: listed(), extra: listed(),
+    unreviewed: listed(), apart: listed(), rest: false, hidden: listed(), ...files };
+  const index = all.index ?? all.ready + (all.staged?.count ?? 0) + (all.extra?.count ?? 0);
+  const exact = all.ready > 0 && index === all.ready && ![all.missing, all.staged, all.apart].some(l => l?.count);
+  return { exitCode: 0, stderr: '', stdout: JSON.stringify({ commit, news: false, files: { index, exact, ...all } }) };
+};
 const includes = (text, ...values) => {
   for (const value of values) assert.ok(text.includes(value), `missing ${value} in ${text}`);
 };
@@ -92,6 +122,9 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         };
         const before = await draw();
         assert.equal(byKey(before, 'verify')?.props.label, t.button);
+        const elsewhere = await draw({ ...full, single: false, away: listed('api.ts') });
+        includes(paneText(elsewhere), t.away, 'api.ts', t.button);
+        if (!rejectRich) assert.ok(!nodes(elsewhere).some(n => n.props.color === 'success' && paneText(n).includes(t.away)));
         for (const [commit, sentence] of [
           [full, t.exact], [{ ...full, single: false }, t.all], [{ ...full, single: false, same: 0, total: 0 }, t.all],
           [{ ...full, outside: listed('one', 'two', 'three', 'hidden-4', 'hidden-5') }, t.extras],
@@ -143,7 +176,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         for (const { part, x } of rendered.placements) assert.ok(x + part.w <= rendered.w, part.svg);
 
         for (const damaged of [{}, { ...other, at: 'never' }, { ...other, same: -1 }, { ...other, other: listed({}) },
-          { ...full, same: 0, total: 0 }, { ...full, same: 0, left: listed('a', 'b', 'c') }]) {
+          { ...full, same: 0, total: 0 }, { ...full, same: 0, left: listed('a', 'b', 'c') }, { ...full, away: true }, { ...full, away: listed() }]) {
           const pane = await draw(damaged);
           assert.equal(paneText(pane), paneText(before));
         }
@@ -202,19 +235,21 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       includes(paneText(await draw()), t.running);
       const again = engine.press(pane, 'verify');
       await engine.settle();
-      release(response({ unreviewed, changed: listed('ignored.ts'), staged: listed('staged.ts') }));
+      release(response({ unreviewed, changed: listed('edited.ts'), staged: listed('staged.ts') }));
       await Promise.all([first, again]);
       await engine.tick();
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].argv, ['node', DUET, 'verify', '--session', sid, '--json']);
       assert.equal(calls[0].options.env.AGENT_DUET_HOME, stateHome);
       const result = await draw();
-      includes(paneText(result), t.staged, 'staged.ts', t.unreviewed, 'notes.md', t.justNow);
+      includes(paneText(result), t.changed, 'edited.ts', t.staged, 'staged.ts', t.unreviewed, 'notes.md', t.justNow);
+      warning(result, t.changed);
+      warning(result, t.staged);
       dim(result, t.unreviewed);
       dim(result, t.justNow);
       const button = byKey(result, 'verify');
       assert.equal(nodes(result).find(n => n.children.includes(button))?.props.gap, 'sm');
-      assert.ok(!paneText(result).includes(t.changed) && !paneText(result).includes(t.same));
+      assert.ok(!paneText(result).includes(t.same));
       const now = Date.now;
       try {
         Date.now = () => now() + 50_000;
@@ -225,14 +260,14 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         includes(paneText(await draw()), t.age, t.staged);
         Date.now = () => now() + 10 * 60_000 + 1_000;
         await engine.tick();
-        assert.doesNotMatch(paneText(await draw()), /staged\.ts|notes\.md/);
+        assert.doesNotMatch(paneText(await draw()), /edited\.ts|staged\.ts|notes\.md/);
       } finally { Date.now = now; }
 
       for (const [commit, files, expected] of [
         [null, { unreviewed }, [t.same, t.unreviewed]],
         [partial, { changed: listed('README.md'), unreviewed }, [t.partial, t.missing, t.changed, t.unreviewed]],
-        [other, { unreviewed }, [t.other, 'edited.ts', t.review, t.unreviewed]],
-        [stale, {}, [t.stale, 'old.ts', t.fix]],
+        [other, { unreviewed, rest: true }, [t.other, 'edited.ts', t.review, t.unreviewed]],
+        [stale, { rest: true }, [t.stale, 'old.ts', t.fix]],
       ]) {
         next = () => {
           write(done(commit));
@@ -244,7 +279,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         for (const text of [answer, paneText(pane)]) {
           includes(text, ...expected);
           if (commit === other || commit === stale) {
-            assert.ok(!text.includes(t.same) && !text.includes(t.changed), text);
+            for (const claim of [t.same, t.rest, t.changed]) assert.ok(!text.includes(claim), text);
             const file = commit.other.paths[0] ?? commit.stale.paths[0];
             assert.equal(text.indexOf(file), text.lastIndexOf(file), text);
           }
@@ -253,13 +288,19 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         if (!commit) assert.ok(nodes(pane).some(n => n.props.color === 'success' && paneText(n).includes(t.same)));
       }
 
+      for (const damaged of [{ ready: undefined }, { ready: -1 }, { index: -1 }, { rest: undefined }, { missing: undefined },
+        { exact: undefined }, { exact: 1 }, { apart: undefined },
+        { extra: { count: 1, paths: [] } }, { hidden: undefined }]) {
+        next = () => response(damaged);
+        includes(await command(), t.failed);
+      }
       next = () => ({ exitCode: 1, stderr: 'Git\nfailed', stdout: '' });
       const error = await command();
       includes(error, t.failed, 'Git failed');
       assert.doesNotMatch(error, /\n/);
       await engine.press(await draw(), 'verify');
       includes(paneText(await draw()), t.failed, 'Git failed');
-      next = () => { write(done(full)); return response({}, full); };
+      next = () => { write(done(full)); return response({ missing: listed() }, full); };
       const settled = await command();
       includes(settled, t.exact);
       assert.ok(!settled.includes(t.same));
@@ -268,7 +309,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       const before = calls.length;
       await engine.press(pane, 'verify');
       assert.equal(calls.length, before, 'a stale button cannot start a second check of a settled review');
-      assert.equal(await command(), t.exact, 'the command still answers after the button goes away');
+      assert.equal(await command(), `✓ ${t.exact}`, 'the command still answers after the button goes away');
       assert.equal(calls.length, before + 1);
       assert.equal(byKey(await draw(), 'verify'), undefined);
 
@@ -286,6 +327,74 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       const overruled = await command();
       includes(overruled, t.asIs, t.decision, 'edited.ts');
       assert.doesNotMatch(overruled, t.noApproval);
+    });
+  }
+
+  for (const [language, t] of Object.entries(words)) {
+    await test(`${language}: every state of the next commit has its own words, and only an exact match is green`, async () => {
+      let files, commit, owner, rounds;
+      const { engine, write } = await languageEngine({ language }, {}, undefined, {
+        onProcess(argv) {
+          if (argv[2] !== 'verify') return;
+          write({ ...done(commit, owner), ...(rounds && { rounds }) });
+          return response(files, commit);
+        },
+      });
+      const some = { ...full, total: 5, same: 2, left: listed('c.ts', 'd.ts', 'e.ts') };
+      const unchanged = [t.same, 'success'], helper = listed('helper.ts'), none = listed();
+      const cases = [
+        [{ missing: listed('main.ts', 'helper.ts') }, null, unchanged, [t.nothing, 'dim']],
+        [{ ready: 1, missing: helper }, null, unchanged, [t.part], [t.unstaged, '', 'helper.ts']],
+        [{ ready: 2, missing: none }, null, unchanged, [t.ready, 'success']],
+        [{ ready: 1, missing: none, staged: helper }, null, unchanged, [t.part], [t.staged, 'warning', 'helper.ts']],
+        [{ ready: 2, missing: none, extra: listed('stray.ts') }, null, unchanged, [t.whole], [t.extra, 'warning', 'stray.ts']],
+        [{ ready: 2, missing: none, changed: helper }, null, [t.changed, 'warning', 'helper.ts'], [t.ready, 'success']],
+        [{ ready: 1, missing: listed('d.ts', 'e.ts'), rest: true }, some, [t.rest, 'success'], [t.later], [t.unstaged, '', 'e.ts']],
+        // A merge in progress stages other files too, so the commit is not only the approved version.
+        [{ index: 5, ready: 2, missing: none, unreviewed: listed('theirs.ts') }, null, unchanged, [t.whole], [t.unreviewed, 'dim', 'theirs.ts']],
+        [{ missing: none, extra: listed('next.ts'), unreviewed: listed('notes.md') }, full,
+          [t.extra, 'dim', 'next.ts'], [t.unreviewed, 'dim', 'notes.md']],
+        // The branch holds another version of a reviewed file, so the next commit cannot complete it.
+        [{ ready: 1, missing: none, apart: listed('api.ts'), rest: true }, some, [t.rest, 'success'], [t.last], [t.apart, '', 'api.ts']],
+        // Committed on another branch and being committed again here. The record already names the difference.
+        [{ ready: 1, missing: helper, extra: listed('stray.ts'), apart: listed('api.ts') }, { ...full, single: false, away: listed('api.ts') },
+          unchanged, [t.part], [t.unstaged, '', 'helper.ts'], [t.extra, 'warning', 'stray.ts']],
+        [{ ready: 2, missing: none, hidden: listed('local.ini') }, null, unchanged, [t.ready, 'success'], [t.hidden, 'dim', 'local.ini']],
+        [{ ready: 2, missing: none, hidden: null }, null, unchanged, [t.ready, 'success'], [t.unknown, 'dim']],
+      ];
+      const marks = { success: '✓ ', warning: '⚠️ ' };
+      for (const [state, record, ...rows] of cases) {
+        [files, commit, owner] = [state, record, false];
+        write(done(commit));
+        await engine.tick();
+        const answer = (await engine.command('duet', 'verify')).text.split('\n').slice(-rows.length);
+        const drawn = nodes(await engine.render('Pane', { bodyColumns: 100 })).filter(n => String(n.props.key).startsWith('working-'));
+        assert.equal(drawn.length, rows.length, drawn.map(paneText).join('\n'));
+        for (const [i, [word, tone = '', file = '']] of rows.entries()) {
+          assert.ok(answer[i].startsWith((marks[tone] ?? '') + word) && answer[i].endsWith(file), answer[i]);
+          assert.ok(paneText(drawn[i]).startsWith((tone === 'success' ? '✓ ' : '') + word) && paneText(drawn[i]).endsWith(file), paneText(drawn[i]));
+          assert.equal(drawn[i].props.color, marks[tone] ? tone : undefined);
+          assert.equal(!!drawn[i].props.dimColor, tone === 'dim');
+        }
+        // Nobody approved a result that the owner accepted as is.
+        owner = true;
+        write(done(commit, owner));
+        assert.doesNotMatch((await engine.command('duet', 'verify')).text, t.noApproval);
+      }
+      // Matching files say nothing about the checks. The pane already has them in its title.
+      const checks = ['npm test', 'node check.js', 'node c.js', 'node d.js'].map((command, i) => ({ command, note: '',
+        outcome: i ? 'failed' : 'passed', confirmation: i ? 'confirmed' : 'contradicted', event: { command, exit_code: 1, status: 'failed' } }));
+      [files, commit, owner] = [{ ready: 2, missing: none }, null, false];
+      const verify = async (n, asIs) => {
+        rounds = [{ n: 1, verdict: 'approve', verification: { label: 'partial', checks: checks.slice(0, n), gaps: [] } }];
+        write({ ...done(null, asIs), rounds });
+        await engine.tick();
+        return (await engine.command('duet', 'verify')).text.split('\n').slice(2).join('\n');
+      };
+      assert.equal(await verify(2), `⚠️ ${t.checks}`);
+      assert.ok(!paneText(await engine.render('Pane')).includes(t.checks));
+      assert.ok((await verify(4)).endsWith('node c.js' + t.fourth), await verify(4));
+      assert.equal(await verify(2, true), '', 'the owner has already accepted these failures');
     });
   }
 
@@ -309,7 +418,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
     }
   });
 
-  await test('/duet verify prefers the focused review in this project, then its newest eligible review', async () => {
+  await test('/duet verify compares this checkout, or the review picked in the list, and only names a neighbor', async () => {
     const calls = [];
     const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' }, {}, undefined, {
       onProcess(argv) {
@@ -318,6 +427,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         return response();
       },
     });
+    const { same, place, noneHere, nearby, press, none } = words.en;
     const linked = path.join(stateHome, '.topic');
     fs.mkdirSync(linked);
     fs.writeFileSync(path.join(linked, '.git'), `gitdir: ${repo}/.git/worktrees/topic\n`);
@@ -329,35 +439,76 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
     const draw = () => engine.render('Pane');
     const command = async () => (await engine.command('duet', 'verify')).text;
     const select = async id => engine.press(await draw(), `task-${id}`);
+    const compared = (text, id, away) => {
+      includes(text, same);
+      assert.equal(text.startsWith(place), !!away, text);
+      if (away) includes(text, away);
+      assert.deepEqual(calls.splice(0), [id]);
+    };
+    compared(await command(), sid);
+    engine.setCwd(path.join(repo, 'sub')); // nothing is picked yet: a folder inside the checkout is this checkout
+    compared(await command(), sid);
+    engine.setCwd(repo);
+    // Once a worktree is removed, its folder resolves to the checkout above it. Its review is not ours.
+    const removed = '20991231-123460-abcd', inside = path.join(repo, '.claude/worktrees/removed');
+    write({ ...done(), cwd: inside, createdAt: ago(0), approval: { ...approval, at: ago(0) } }, removed);
+    await engine.tick();
+    compared(await command(), sid);
+    engine.setCwd(linked);
+    compared(await command(), topic);
+    engine.setCwd(repo);
+    fs.rmSync(path.join(stateHome, removed), { recursive: true });
+    await engine.tick();
     await select(sid);
     const previous = await draw();
     assert.ok(byKey(previous, 'verify'));
-    includes(await command(), words.en.same);
+    compared(await command(), sid);
     await engine.command('duet', 'demo');
-    includes(await command(), words.en.same);
-    assert.deepEqual(calls.splice(0), [sid, topic], 'a demo does not show the previously selected task');
+    compared(await command(), sid);
     await engine.command('duet');
+    // Picking the other checkout is a choice. Its answer says so, in the pane too.
+    await select(topic);
+    compared(await command(), topic, linked);
+    await engine.press(await draw(), 'verify');
+    includes(paneText(await draw()).replaceAll('\n', ''), place, linked);
+    assert.deepEqual(calls.splice(0), [topic]);
+    engine.setCwd(repo);
     await select(foreign);
     fs.writeFileSync(path.join(stateHome, foreign, 'state.json'), '{');
-    includes(await command(), words.en.same);
-    assert.deepEqual(calls, [topic]);
+    compared(await command(), sid);
     write({ phase: 'awaiting-author', updatedAt: ago(2_000), owner: 'other' }, '20991231-123459-abcd');
     await engine.tick();
     await select(sid);
     assert.equal(byKey(await draw(), 'verify'), undefined);
     await engine.press(previous, 'verify');
-    assert.deepEqual(calls, [topic], 'a stale button must not compare a superseded review');
-    includes(await command(), words.en.same);
-    assert.deepEqual(calls, [topic, topic]);
+    assert.deepEqual(calls, [], 'a stale button must not compare a superseded review');
+    const neighbor = await command();
+    includes(neighbor, noneHere, nearby, linked);
+    assert.ok(!neighbor.includes(press), 'the pane shows another review, so its button is no help');
+    assert.deepEqual(calls, [], 'an approval in another checkout says nothing about this one');
+    engine.setCwd(linked);
+    compared(await command(), topic);
+    engine.setCwd(repo);
+    const more = Array.from({ length: 3 }, (_, i) => {
+      const folder = path.join(stateHome, `.more-${i}`), id = `20991231-12350${i}-abcd`;
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, '.git'), `gitdir: ${repo}/.git/worktrees/more-${i}\n`);
+      write({ ...done(), cwd: folder, createdAt: ago(1_000 + i), approval: { ...approval, at: ago(1_000 + i) } }, id);
+      return { folder, id };
+    });
+    const several = await command();
+    includes(several, words.en.several, ...more.map(({ folder }) => folder), ' and 1 more');
+    assert.ok(!several.includes(linked), several);
+    for (const { id } of more) fs.rmSync(path.join(stateHome, id), { recursive: true });
+    assert.deepEqual(calls, []);
     write({ ...done(), cwd: linked, approval: { ...approval, head: undefined } }, topic);
     await engine.tick();
-    assert.equal(await command(), words.en.none);
-    assert.equal(calls.length, 2);
+    assert.equal(await command(), none);
+    assert.deepEqual(calls, []);
     write({ phase: 'discarded', updatedAt: ago(1_000), owner: 'other' }, '20991231-123459-abcd');
     await engine.tick();
     assert.ok(byKey(await draw(), 'verify'), 'closing the newer review makes the earlier approval available again');
-    includes(await command(), words.en.same);
-    assert.equal(calls.at(-1), sid);
+    compared(await command(), sid);
   });
 
   await test('a recent warning never replaces the next completed review in the same folder', async () => {

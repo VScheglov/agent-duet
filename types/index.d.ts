@@ -88,15 +88,31 @@ export type DuetCommit = {
   stale: DuetPaths
   other: DuetPaths
   outside: DuetPaths
+  away?: DuetPaths // everything was committed, but this branch never held these files as approved
 }
-export type DuetFiles = { changed: DuetPaths; staged: DuetPaths; unreviewed: DuetPaths }
+// What this branch still lacks from the review: the working files and the index, each against the approval.
+export type DuetFiles = {
+  index: number // files the next commit would change
+  changed: DuetPaths // still to be committed, with another version in the working folder
+  ready: number // staged as approved
+  exact: boolean // the next commit is exactly the rest of the approved work, and completes it on this branch
+  missing: DuetPaths // nothing staged
+  staged: DuetPaths // staged in another version
+  extra: DuetPaths // staged, but not part of what the review leaves to commit
+  unreviewed: DuetPaths // other edits, not staged
+  apart: DuetPaths // reviewed files this branch holds in another version, with nothing left to commit
+  rest: boolean // part of the review is on this branch already
+  hidden: DuetPaths | null // local edits Git hides, null when Git could not tell
+}
+// Another checkout of the project: its branch, if it is on one, and its folder.
+export type DuetPlace = { branch: string; folder: string }
 export type DuetComparison = {
   approvedAt: string
   isAccepted: boolean // the owner ended the review or overruled the reviewer
   canVerify: boolean
   commit: DuetCommit | null
   running: boolean
-  answer?: { ageMs: number; files?: DuetFiles; error?: string }
+  answer?: { ageMs: number; files?: DuetFiles; error?: string; place?: DuetPlace }
 }
 
 export type DuetScore = { fixed: number; disputed: number; conceded: number; parked: number; ownerDecided: number }

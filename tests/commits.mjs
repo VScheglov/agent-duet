@@ -1,5 +1,6 @@
 // Compare the saved code approval with real local Git histories and a scripted reviewer.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,9 +9,11 @@ import { fixture } from './safeguards.mjs';
 const request_check = { status: 'matches', notes: 'Checked' };
 const approve = { reply: { verdict: 'approve', issues: [], request_check } };
 const list = (...paths) => ({ count: paths.length, paths: paths.slice(0, 20) });
-const files = { changed: list(), staged: list(), unreviewed: list() };
+const files = { changed: list(), ready: 0, missing: list(), staged: list(), extra: list(), unreviewed: list(), apart: list(), hidden: list() };
+const unstaged = (...paths) => ({ ...files, missing: list(...paths) });
 const all = 'All approved files are committed.';
 const exact = id => `Commit ${id.slice(0, 7)} holds exactly the approved files.`;
+const lines = (first, last) => [first, 1, 2, 3, 4, 5, last].join('\n') + '\n';
 
 function repository({ file, repo }) {
   return fs.readdirSync(repo, { recursive: true }).sort().map(name => {
@@ -27,7 +30,19 @@ export async function commitTests(test) {
     const start = (...args) => run(['start', '--kind', 'code', ...args]);
     const head = () => git('rev-parse', 'HEAD');
     const write = (name, value) => fs.writeFileSync(x.file(name), value);
-    const verify = (...args) => JSON.parse(run(['verify', '--json', ...args]));
+    const raw = (...args) => JSON.parse(run(['verify', '--json', ...args]));
+    // Most scenarios are about the lists. The totals and the claim of an exact match must agree with them every time.
+    const verify = (...args) => {
+      const answer = raw(...args);
+      if (!answer.files) return answer;
+      const { index, rest, exact: isExact, ...lists } = answer.files, { ready, missing, staged, apart } = lists;
+      assert.equal(typeof rest, 'boolean');
+      assert.equal(isExact, ready > 0 && index === ready && ![missing, staged, apart].some(l => l.count)
+        && !(answer.commit?.other.count || answer.commit?.stale.count));
+      const replaying = ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD'].some(name => fs.existsSync(x.file('.git/' + name)));
+      if (!replaying) assert.equal(index, lists.ready + lists.staged.count + lists.extra.count);
+      return { ...answer, files: lists };
+    };
     const text = (sentence, status = 0) => {
       const output = run(['verify'], '', status);
       assert.ok(output.includes(sentence), output);
@@ -39,7 +54,7 @@ export async function commitTests(test) {
     };
     try {
       fs.writeFileSync(x.script, JSON.stringify([approve, approve]));
-      fn({ ...x, head, start, write, verify, text });
+      fn({ ...x, head, start, write, raw, verify, text });
     } finally { fs.rmSync(x.dir, { recursive: true, force: true }); }
   });
 
@@ -94,11 +109,11 @@ export async function commitTests(test) {
     broken.approval.commit = { ...partial, same: 0, total: 0, left: list() };
     fs.writeFileSync(states()[0], JSON.stringify(broken));
     assert.equal(verify('--committed').commit.same, 2, 'an impossible zero-file commit cannot settle a review');
-    // Work on files already committed must not compete with the remaining file in the pane.
+    // Work on files already committed is not another version of what was approved.
     write('a', 'new work');
     git('add', 'a');
     write('b', 'new work');
-    assert.deepEqual(verify().files, files);
+    assert.deepEqual(verify().files, { ...unstaged('README.md'), extra: list('a'), unreviewed: list('b') });
     git('restore', '--staged', '--worktree', 'a', 'b');
     git('add', 'README.md');
     git('commit', '-qm', 'second');
@@ -145,20 +160,515 @@ export async function commitTests(test) {
     text(all);
   });
 
+  await scenario('the pane and the text describe the same next commit', ({ dir, file, git, run, start, verify, write }) => {
+    git('restore', 'a');
+    write('main.cjs', "require('./helper.cjs')\n");
+    write('helper.cjs', 'module.exports = 1\n');
+    start();
+    const expect = (lists, status, ...lines) => {
+      assert.deepEqual(verify().files, { ...files, ...lists });
+      const output = run(['verify'], '', status);
+      for (const line of lines) assert.ok(output.includes(line), output);
+      return output;
+    };
+    // Only the index goes into the commit, so run the program from a copy of it.
+    const runs = () => {
+      const copy = fs.mkdtempSync(path.join(dir, 'index-'));
+      git('checkout-index', '--all', '--prefix=' + copy + '/');
+      return spawnSync(process.execPath, [path.join(copy, 'main.cjs')]).status === 0;
+    };
+    expect({ missing: list('helper.cjs', 'main.cjs') }, 0, '0 of 2 files staged as approved', '- not staged: "helper.cjs"');
+    git('add', 'main.cjs');
+    expect({ ready: 1, missing: list('helper.cjs') }, 0, '1 of 2 files staged as approved', '- not staged: "helper.cjs"');
+    assert.equal(runs(), false, 'this commit would leave out a file the program needs');
+    write('helper.cjs', 'module.exports = 2\n');
+    git('add', 'helper.cjs');
+    write('helper.cjs', 'module.exports = 1\n');
+    expect({ ready: 1, staged: list('helper.cjs') }, 1, '1 of 2 files staged as approved', 'unapproved staged content: "helper.cjs"');
+    git('add', 'helper.cjs');
+    expect({ ready: 2 }, 0, 'Staged tree matches the approved tree.');
+    assert.equal(runs(), true);
+    write('a', 'stray');
+    expect({ ready: 2, unreviewed: list('a') }, 1, 'Staged tree matches the approved tree.', '- never-reviewed: "a"');
+    git('add', 'a');
+    expect({ ready: 2, extra: list('a') }, 1, '2 of 2 files staged as approved', 'unapproved staged content: "a"');
+    // The file on disk is back to HEAD, but the commit would still take the stray edit.
+    git('restore', '--source=HEAD', '--worktree', '--', 'a');
+    assert.equal(fs.readFileSync(file('a'), 'utf8'), 'original\n');
+    expect({ ready: 2, extra: list('a') }, 1, '2 of 2 files staged as approved', 'unapproved staged content: "a"');
+    git('restore', '--staged', '--', 'a', 'helper.cjs');
+    git('commit', '-qm', 'first part');
+    expect({ missing: list('helper.cjs') }, 0, 'Committed so far: 1 of 2', '0 of 1 files staged as approved');
+    git('add', 'helper.cjs');
+    expect({ ready: 1 }, 0, 'Committed so far: 1 of 2', 'Staged tree matches the approved tree.');
+  });
+
+  // A review of a branch can cover commits made before it. They count only while something still holds them.
+  for (const committed of ['part', 'all']) {
+    await scenario(`work committed before the approval is due again after a reset (${committed} of it)`, ({ git, head, raw, run, start, state, verify, write, text }) => {
+      git('restore', 'a');
+      git('checkout', '-qb', 'feature');
+      write('helper', 'approved');
+      git('add', 'helper');
+      git('commit', '-qm', 'before the review');
+      write('program', 'approved');
+      if (committed === 'all') {
+        git('add', 'program');
+        git('commit', '-qm', 'also before the review');
+      }
+      start('--base', 'main');
+      if (committed === 'part') {
+        assert.deepEqual(verify().files, unstaged('program'));
+        assert.equal(raw().files.rest, true, 'part of the review is on this branch already');
+      } else assert.equal(verify().commit.same, verify().commit.total);
+      git('reset', '-q', 'main');
+      assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('helper', 'program') });
+      assert.equal(state().approval.commit, undefined);
+      git('add', 'program');
+      assert.deepEqual(verify().files, { ...unstaged('helper'), ready: 1 });
+      assert.match(run(['verify']), /1 of 2 files staged as approved\.\n- not staged: "helper"/);
+      git('commit', '-qm', 'without the helper');
+      text('Committed so far: 1 of 2 approved files. Not committed: "helper".');
+      git('add', 'helper');
+      git('commit', '-q', '--amend', '--no-edit');
+      text(committed === 'part' ? exact(head()) : all);
+    });
+  }
+
+  await scenario('a commit kept by another branch does not complete this one', ({ git, head, start, state, verify, write, text }) => {
+    write('b', 'approved');
+    start();
+    git('checkout', '-qb', 'feature');
+    git('add', '-A');
+    git('commit', '-qm', 'approved');
+    text(exact(head()));
+    git('checkout', '-q', 'main');
+    const elsewhere = verify();
+    assert.deepEqual(elsewhere.commit.away, list('a', 'b'));
+    assert.deepEqual(elsewhere.files, { ...files, apart: list('a', 'b') }, 'nothing from the review is here');
+    text('All approved files were committed, but this branch differs in "a", "b".', 1);
+    write('a', 'not reviewed');
+    git('add', 'a');
+    assert.deepEqual(verify().files, { ...unstaged('b'), staged: list('a'), changed: list('a', 'b') });
+    git('reset', '-q', '--hard');
+    git('merge', '-q', '--squash', 'feature');
+    git('restore', '--staged', 'a');
+    assert.deepEqual(verify().files, { ...unstaged('a'), ready: 1 });
+    write('a', 'not reviewed');
+    git('add', 'a');
+    assert.deepEqual(verify().files, { ...files, ready: 1, staged: list('a'), changed: list('a') });
+    write('a', 'submitted\n');
+    git('add', 'a');
+    git('commit', '-qm', 'squashed');
+    assert.equal(verify().commit.away, undefined);
+    text(all);
+    assert.equal(state().approval.commit.away, undefined);
+  });
+
+  await scenario('a commit undone onto a branch that changed the same file counts as undone', ({ git, head, start, verify, write, text }) => {
+    git('checkout', '-qb', 'upstream');
+    write('a', 'changed upstream');
+    git('commit', '-qam', 'upstream');
+    git('checkout', '-q', 'main');
+    write('a', 'approved');
+    write('b', 'approved');
+    start();
+    git('add', '-A');
+    git('commit', '-qm', 'approved');
+    assert.equal(verify().commit.same, 2);
+    git('reset', '-q', '--soft', 'upstream');
+    assert.deepEqual(verify('--committed'), { commit: null, news: false });
+    assert.deepEqual(verify().files, { ...files, ready: 2 });
+    git('commit', '-qm', 'again');
+    text(exact(head()));
+  });
+
+  await scenario('an undone commit stays undone after a stash and somebody else’s edit', ({ git, start, verify, write }) => {
+    git('checkout', '-qb', 'upstream');
+    write('a', 'changed upstream');
+    git('commit', '-qam', 'upstream');
+    git('checkout', '-q', 'main');
+    write('a', 'approved');
+    start();
+    git('commit', '-qam', 'approved');
+    git('reset', '-q', 'HEAD~1');
+    git('stash', '-q');
+    git('merge', '-q', '--ff-only', 'upstream');
+    assert.equal(verify('--committed').commit, null);
+    assert.deepEqual(verify().files, { ...unstaged('a'), changed: list('a') });
+  });
+
+  await scenario('work left out of a squash merge is named, even when somebody else changed the same file', ({ git, start, verify, write, text }) => {
+    write('a', lines('top', 'end'));
+    git('commit', '-qam', 'longer');
+    git('checkout', '-qb', 'feature');
+    write('a', lines('top', 'approved'));
+    write('b', 'approved');
+    start();
+    git('add', '-A');
+    git('commit', '-qm', 'approved');
+    git('checkout', '-q', 'main');
+    write('a', lines('teammate', 'end'));
+    git('commit', '-qam', 'teammate');
+    git('merge', '-q', '--squash', 'feature');
+    git('restore', '--staged', '--worktree', 'a');
+    const result = verify();
+    assert.deepEqual(result.commit.away, list('a', 'b'));
+    assert.deepEqual(result.files, { ...files, ready: 1, apart: list('a') });
+    git('commit', '-qm', 'without a');
+    assert.deepEqual(verify('--committed').commit.away, list('a'));
+    text('All approved files were committed, but this branch differs in "a".', 1);
+  });
+
+  await scenario('an own commit to the same file on another branch does not replace the approved one', ({ git, start, verify, write }) => {
+    write('a', lines('top', 'end'));
+    git('commit', '-qam', 'longer');
+    git('checkout', '-qb', 'feature');
+    write('a', lines('top', 'approved'));
+    start();
+    git('commit', '-qam', 'approved');
+    git('checkout', '-q', 'main');
+    write('a', lines('other work', 'end'));
+    git('commit', '-qam', 'other work');
+    git('checkout', '-q', 'feature');
+    git('rebase', '-q', 'main');
+    const quiet = () => {
+      const { commit, news } = verify('--committed');
+      assert.deepEqual([news, commit.same, commit.other, commit.away], [false, 1, list(), list('a')]);
+    };
+    git('commit', '-q', '--amend', '-m', 'better words');
+    quiet();
+    git('reset', '-q', '--soft', 'main');
+    git('commit', '-qm', 'squashed');
+    quiet();
+  });
+
+  await scenario('Git’s own staging is no surprise during a rebase, but a finished rebase excuses nothing', ({ git, run, start, verify, write }) => {
+    write('a', 'before');
+    write('api', 'old');
+    git('add', '-A');
+    git('commit', '-qm', 'api');
+    git('checkout', '-qb', 'upstream');
+    write('a', 'upstream');
+    write('api', 'fixed');
+    git('commit', '-qam', 'upstream');
+    git('checkout', '-q', 'main');
+    write('a', 'approved');
+    write('b', 'approved');
+    start();
+    write('not reviewed', 'later');
+    git('add', '-A');
+    git('commit', '-qm', 'approved and more');
+    assert.throws(() => git('rebase', 'upstream'), err => err.status === 1);
+    write('a', 'a mix');
+    git('add', 'a');
+    assert.deepEqual(verify().files, { ...files, ready: 1, staged: list('a'), changed: list('a'), unreviewed: list('not reviewed') });
+    git('-c', 'core.editor=true', 'rebase', '--continue');
+    const result = verify();
+    assert.deepEqual(result.commit.away, list('a'));
+    assert.deepEqual(result.files, { ...files, apart: list('a') });
+    write('a', 'the next task');
+    git('add', 'a');
+    assert.deepEqual(verify().files, { ...files, extra: list('a'), apart: list('a') }, 'later work on the combined file');
+    git('reset', '-q', '--hard');
+    // Git can leave REBASE_HEAD behind. The old commit holds the version from before the fix.
+    write('api', 'old');
+    git('add', 'api');
+    assert.deepEqual(verify().files.extra, list('api'));
+    assert.match(run(['verify'], '', 1), /^- staged outside the review: "api"$/m);
+  });
+
+  await scenario('a conflict resolution approved before the merge commit counts once it is committed', ({ git, run, start, verify, write }) => {
+    git('commit', '-q', '--allow-empty', '-m', 'fork');
+    write('b', 'old');
+    git('add', 'b');
+    git('commit', '-qm', 'b');
+    git('checkout', '-qb', 'feature');
+    write('b', 'our fix');
+    git('commit', '-qam', 'mine');
+    git('checkout', '-q', 'main');
+    write('a', 'theirs');
+    git('commit', '-qam', 'theirs');
+    git('checkout', '-q', 'feature');
+    assert.throws(() => git('merge', '-q', 'main'), err => err.status === 1);
+    write('a', 'both');
+    git('add', 'a');
+    start();
+    // The other side never touched b, so Git did not stage its old version.
+    git('restore', '--staged', '--source', 'main', 'b');
+    assert.deepEqual(verify().files, { ...files, ready: 1, extra: list('b') });
+    assert.match(run(['verify'], '', 1), /^- unapproved staged content: "b"$/m);
+    git('commit', '-qam', 'merged');
+    write('a', 'later work');
+    git('commit', '-qam', 'later');
+    const { commit } = verify();
+    assert.deepEqual([commit.same, commit.total, commit.away], [1, 1, undefined]);
+    git('checkout', '-q', 'main');
+    write('a', 'their next step');
+    git('commit', '-qam', 'their next step');
+    git('checkout', '-q', 'feature');
+    git('merge', '-q', '--no-commit', '-X', 'theirs', 'main');
+    assert.deepEqual(verify().files.extra, list('a'), 'a reviewed file is named even if Git staged it');
+  });
+
+  await scenario('later work squashed with a commit made before the approval gives no warning', ({ git, start, verify, write }) => {
+    git('checkout', '-qb', 'feature');
+    git('commit', '-qam', 'work');
+    start('--base', 'main');
+    write('a', 'later');
+    git('commit', '-qam', 'later');
+    assert.equal(verify().commit.away, undefined);
+    git('reset', '-q', '--soft', 'main');
+    git('commit', '-qm', 'squashed');
+    const { commit, news } = verify('--committed');
+    assert.deepEqual([news, commit.total, commit.other, commit.away], [false, 0, list(), list('a')]);
+  });
+
+  await scenario('a change taken back before a --base review is still to be committed', ({ git, head, start, verify, write, text }) => {
+    git('checkout', '-qb', 'feature');
+    write('b', 'first');
+    git('add', '-A');
+    git('commit', '-qm', 'first try');
+    git('restore', '--source', 'main', 'a');
+    write('b', 'approved');
+    start('--base', 'main');
+    git('add', 'b');
+    assert.deepEqual(verify().files, { ...unstaged('a'), ready: 1 });
+    git('add', 'a');
+    assert.deepEqual(verify().files, { ...files, ready: 2 });
+    git('commit', '-qm', 'second try');
+    text(exact(head()));
+  });
+
+  for (const reset of [false, true]) {
+    await scenario(`an older commit with the same content does not prove that the approved work is here (after a reset: ${reset})`, ({ git, start, verify, write }) => {
+      git('checkout', '-qb', 'feature');
+      git('commit', '-qam', 'first');
+      write('a', 'second');
+      git('commit', '-qam', 'second');
+      write('a', 'submitted\n');
+      write('b', 'approved');
+      if (reset) {
+        git('add', '-A');
+        git('commit', '-qm', 'third');
+      }
+      start('--base', 'main');
+      if (reset) git('reset', '-q', '--hard', 'HEAD~1');
+      write('a', 'edited');
+      write('b', 'approved');
+      git('add', 'b');
+      assert.deepEqual(verify().files, { ...unstaged('a'), ready: 1, changed: list('a') });
+    });
+  }
+
+  await scenario('a file in place of an approved folder is a difference, not an error', ({ file, git, start, verify, write }) => {
+    fs.mkdirSync(file('folder'));
+    write('folder/b', 'approved');
+    start();
+    git('add', '-A');
+    fs.rmSync(file('folder'), { recursive: true });
+    write('folder', 'a file');
+    assert.deepEqual(verify().files, { ...files, ready: 2, changed: list('folder/b'), unreviewed: list('folder') });
+  });
+
+  await scenario('the command that unstages other files also works before the first commit', ({ git, run, start, verify, write }) => {
+    write('b', 'not part of the review');
+    git('add', 'b');
+    git('commit', '-qm', 'b');
+    start();
+    git('checkout', '-q', '--orphan', 'fresh');
+    git('add', 'a');
+    assert.deepEqual(verify().files.extra, list('b'));
+    const command = run(['verify'], '', 1).split('\n').find(line => line.startsWith('git ') && line.includes(' -- '));
+    const { status, stderr } = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(verify().files, { ...files, ready: 1, unreviewed: list('b') });
+  });
+
+  for (const way of ['pull', 'reset']) {
+    await scenario(`work squash-merged on the server stays committed once its branch is gone (${way})`, ({ dir, git, start, verify, write }) => {
+      const origin = path.join(dir, 'origin.git'), server = path.join(dir, 'server');
+      write('a', lines('top', 'end'));
+      git('commit', '-qam', 'longer');
+      git('clone', '-q', '--bare', '.', origin);
+      git('remote', 'add', 'origin', origin);
+      git('checkout', '-qb', 'feature');
+      write('a', lines('top', 'approved'));
+      write('b', 'approved');
+      start();
+      git('add', '-A');
+      git('commit', '-qm', 'approved');
+      git('push', '-q', 'origin', 'feature');
+      const there = (...args) => git('-C', server, ...args);
+      git('clone', '-q', '--branch', 'main', origin, server);
+      fs.writeFileSync(path.join(server, 'a'), lines('top by a teammate', 'end'));
+      there('commit', '-qam', 'teammate');
+      there('merge', '-q', '--squash', 'origin/feature');
+      there('commit', '-qm', 'squashed');
+      there('push', '-q', 'origin', 'main', ':feature');
+      if (way === 'pull') {
+        git('checkout', '-q', 'main');
+        git('pull', '-q', '--ff-only', 'origin', 'main');
+        git('branch', '-qD', 'feature');
+      }
+      git('fetch', '-q', '--prune', 'origin');
+      if (way === 'reset') git('reset', '-q', '--hard', 'origin/main');
+      const settled = ({ news, commit }) => assert.deepEqual([news, commit.same, commit.total, commit.away], [false, 2, 2, list('a')]);
+      settled(verify('--committed'));
+      write('a', lines('top by a teammate', 'edited later'));
+      const later = verify();
+      settled(later);
+      assert.deepEqual(later.files, { ...files, unreviewed: list('a'), apart: list('a') });
+    });
+  }
+
+  await scenario('a file left on another branch is missing here', ({ git, start, verify, write }) => {
+    write('b', 'approved');
+    start();
+    git('checkout', '-qb', 'other');
+    git('add', 'b');
+    git('commit', '-qm', 'only b');
+    git('checkout', '-q', 'main');
+    git('add', 'a');
+    const result = verify();
+    assert.deepEqual(result.commit.left, list('a'));
+    assert.deepEqual(result.files, { ...unstaged('b'), ready: 1, changed: list('b') });
+  });
+
+  await scenario('staged work outside the review is named even if it looks as it did at the approval', ({ git, repo, run, start, verify, write }) => {
+    git('restore', 'a');
+    git('checkout', '-qb', 'upstream');
+    write('a', 'fixed upstream');
+    write('added upstream', 'new');
+    git('add', '-A');
+    git('commit', '-qm', 'upstream');
+    git('checkout', '-q', 'main');
+    write('b', 'approved');
+    start();
+    git('add', 'b');
+    // The index still has the older a, so this commit would take the upstream fix back.
+    git('reset', '-q', '--soft', 'upstream');
+    assert.deepEqual(verify().files, { ...files, ready: 1, extra: list('a', 'added upstream') });
+    const output = run(['verify'], '', 1);
+    assert.ok(!output.includes('Staged tree matches the approved tree.'), output);
+    assert.match(output, /1 of 1 files staged as approved\.\n- staged outside the review: "a"\n/);
+    const unstage = output.split('\n').find(line => line.startsWith('git -C '));
+    assert.equal(spawnSync('sh', ['-c', unstage], { cwd: repo }).status, 0, unstage);
+    assert.deepEqual(verify().files, { ...files, ready: 1, unreviewed: list('a', 'added upstream') });
+    run(['verify']);
+  });
+
+  await scenario('a merge in progress is no alarm, but the commit is not only the approved version', ({ git, raw, start, verify, write }) => {
+    git('checkout', '-qb', 'side');
+    write('theirs', 'theirs');
+    git('add', 'theirs');
+    git('commit', '-qm', 'side');
+    git('checkout', '-q', 'main');
+    write('b', 'approved');
+    start();
+    git('stash', '-q');
+    git('merge', '-q', '--no-ff', '--no-commit', 'side');
+    git('stash', 'pop', '-q');
+    assert.deepEqual(verify().files, { ...unstaged('a', 'b'), unreviewed: list('theirs') });
+    assert.equal(raw().files.index, 1);
+    git('add', 'a', 'b');
+    const { index, ready } = raw().files;
+    assert.deepEqual([index, ready], [3, 2]);
+  });
+
+  await scenario('an undone commit stays undone after a pull changes the same file', ({ git, start, verify, write }) => {
+    const lines = (first, last) => [first, 1, 2, 3, 4, 5, last].join('\n') + '\n';
+    write('a', lines('top', 'end'));
+    git('commit', '-qam', 'longer');
+    git('checkout', '-qb', 'upstream');
+    write('a', lines('top by a teammate', 'end'));
+    git('commit', '-qam', 'teammate');
+    git('checkout', '-q', 'main');
+    write('a', lines('top', 'approved'));
+    write('b', 'approved');
+    start();
+    git('add', '-A');
+    git('commit', '-qm', 'undone');
+    assert.equal(verify().commit.same, 2);
+    git('reset', '-q', 'HEAD~1');
+    git('pull', '-q', '--rebase', '--autostash', '.', 'upstream');
+    git('add', 'b');
+    assert.deepEqual(verify(), { commit: null, news: false, files: { ...unstaged('a'), ready: 1, changed: list('a') } });
+  });
+
+  await scenario('approved files are read from disk even if Git hides or ignores them', ({ git, run, start, verify, write }) => {
+    write('.git/info/exclude', 'ignored\n');
+    write('ignored', 'approved');
+    git('add', '-f', 'ignored');
+    start();
+    git('reset', '-q');
+    git('update-index', '--assume-unchanged', 'a');
+    assert.deepEqual(verify().files, unstaged('a', 'ignored'), 'nothing on disk has changed');
+    assert.match(run(['verify']), /Working tree: matches the approved tree/);
+    git('update-index', '--no-assume-unchanged', 'a');
+    git('add', 'a');
+    git('update-index', '--assume-unchanged', 'a');
+    write('a', 'edited behind the mark');
+    assert.deepEqual(verify().files, { ...unstaged('ignored'), ready: 1, changed: list('a') });
+    assert.match(run(['verify'], '', 1), /edited-after-review: "a"/);
+  });
+
+  await scenario('a new worktree in the folder of the reviewed one is not compared', ({ dir, git, run }) => {
+    const folder = path.join(dir, 'linked');
+    git('worktree', 'add', '-q', '-b', 'first', folder);
+    fs.writeFileSync(path.join(folder, 'a'), 'approved in first');
+    run(['start', '--kind', 'code'], '', 0, folder);
+    run(['verify', '--json'], '', 0, folder);
+    git('worktree', 'remove', '--force', folder);
+    // File times can be coarser than the clock.
+    spawnSync('sleep', ['1.1']);
+    git('worktree', 'add', '-q', '-b', 'second', folder);
+    for (const args of [['verify'], ['verify', '--json'], ['verify', '--json', '--committed']]) {
+      assert.match(run(args, '', 2, folder), /The reviewed worktree is gone\./);
+    }
+  });
+
+  await scenario('a failed check is named beside matching files', ({ git, run, script, start }) => {
+    const check = { command: 'npm test', outcome: 'passed', issue: '', note: '' };
+    const failing = { reply: { ...approve.reply, checks: [check], gaps: [] }, commands: [{ command: 'npm test', exit_code: 1 }] };
+    fs.writeFileSync(script, JSON.stringify([failing]));
+    start();
+    git('add', 'a');
+    const output = run(['verify']);
+    assert.match(output, /^Verification: .* · 1 check failed: npm test \(reported as passed\)$/m);
+    assert.ok(output.includes('Staged tree matches the approved tree.'), output);
+  });
+
+  await scenario('edits Git hides are named, and an unreadable one never passes for none', ({ git, run, start, verify, write }) => {
+    write('b', 'original');
+    git('add', 'b');
+    git('commit', '-qm', 'before the review');
+    git('update-index', '--assume-unchanged', 'b');
+    write('b', 'hidden');
+    start();
+    assert.deepEqual(verify().files, { ...unstaged('a'), hidden: list('b') });
+    assert.ok(run(['verify']).includes('Git hides local changes in "b".'));
+    write('.git/info/attributes', 'b filter=reject\n');
+    git('config', 'filter.reject.required', 'true');
+    git('config', 'filter.reject.clean', 'exit 1');
+    assert.deepEqual(verify().files, { ...unstaged('a'), hidden: null });
+    assert.ok(run(['verify']).includes('Could not check for local changes hidden by Git.'));
+  });
+
   await scenario('an unrelated commit gives no record, a commit on another branch counts without naming it', ({ git, run, start, state, write, verify }) => {
     start();
     const { approval } = state();
     assert.equal(run(['verify']), [
       'Approved tree: ' + approval.tree, 'Working tree: ' + approval.tree, '- covered: "a"',
-      'Index compared with the approved tree:', '- not staged: "a"', 'Working tree: matches the approved tree', '',
+      'Index compared with the approved tree: 0 of 1 files staged as approved.', '- not staged: "a"', 'Working tree: matches the approved tree', '',
     ].join('\n'));
     assert.match(run(['verify', '--committed'], '', 2), /--json/);
-    assert.deepEqual(verify(), { commit: null, news: false, files });
+    assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
     write('b', 'unrelated');
     git('add', 'b');
     git('commit', '-qm', 'unrelated');
     assert.deepEqual(verify('--committed'), { commit: null, news: false });
-    assert.deepEqual(verify(), { commit: null, news: false, files });
+    assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
     assert.deepEqual(state().approval, approval);
     git('checkout', '-qb', 'other');
     git('commit', '-qam', 'not reachable');
@@ -166,7 +676,8 @@ export async function commitTests(test) {
     const result = verify();
     assert.equal(result.commit.single, false);
     assert.equal(result.commit.same, 1);
-    assert.deepEqual(result.files, files);
+    assert.deepEqual(result.commit.away, list('a'));
+    assert.deepEqual(result.files, { ...files, apart: list('a') });
   });
 
   await scenario('an older change brought in by a merge does not count as a new commit of the reviewed file', ({ git, start, verify, write }) => {
@@ -195,7 +706,7 @@ export async function commitTests(test) {
     write('b', 'outside');
     write('c', 'outside');
     git('add', '-A');
-    assert.deepEqual(verify().files, { ...files, unreviewed: list('b', 'c') });
+    assert.deepEqual(verify().files, { ...files, ready: 1, extra: list('b', 'c') });
     git('commit', '-qm', 'with extras');
     const result = verify();
     assert.equal(result.news, false);
@@ -222,7 +733,7 @@ export async function commitTests(test) {
     git('commit', '-qam', 'more work');
     write('a', 'new staged work');
     git('add', 'a');
-    assert.deepEqual(verify(), result);
+    assert.deepEqual(verify(), { ...result, files: { ...files, extra: list('a') } });
     write('a', 'submitted\n');
     git('commit', '-qam', 'another copy of the approved file');
     write('a', 'new work again');
@@ -337,7 +848,7 @@ export async function commitTests(test) {
     assert.deepEqual(repository(x), before);
     write('.git/info/attributes', '');
     const unfiltered = repository(x);
-    assert.deepEqual(verify().files, { changed: list('b'), staged: list('b'), unreviewed: list('local') });
+    assert.deepEqual(verify().files, { ...files, changed: list('b'), staged: list('b'), unreviewed: list('local') });
     assert.deepEqual(repository(x), unfiltered);
   });
 
@@ -415,7 +926,7 @@ export async function commitTests(test) {
     const original = repository(x);
     assert.deepEqual(verify('--committed'), { commit: null, news: false });
     assert.deepEqual(repository(x), original);
-    assert.deepEqual(verify().files, files);
+    assert.deepEqual(verify().files, unstaged('a', 'lib/b'));
     assert.deepEqual(repository(x), original);
     write('lib/b', 'changed');
     assert.deepEqual(verify().files.changed, list('lib/b'));
@@ -429,14 +940,14 @@ export async function commitTests(test) {
     write('.gitattributes', '*.txt text=auto\n');
     write('windows.txt', 'approved\r\n');
     start();
-    assert.deepEqual(verify().files, files);
+    assert.deepEqual(verify().files, unstaged('.gitattributes', 'a', 'windows.txt'));
   });
 
   await scenario('a split index is unchanged by verification', x => {
     x.start();
     x.git('update-index', '--split-index');
     const original = repository(x);
-    assert.deepEqual(x.verify().files, files);
+    assert.deepEqual(x.verify().files, unstaged('a'));
     assert.deepEqual(repository(x), original);
   });
 
@@ -451,7 +962,7 @@ export async function commitTests(test) {
     fs.writeFileSync(x.file('.git/hooks/post-index-change'), '#!/bin/sh\ntouch .git/touched\n', { mode: 0o755 });
     const original = repository(x);
     assert.deepEqual(x.verify('--committed').commit.stale, list('a'));
-    assert.deepEqual(x.verify().files, files);
+    assert.deepEqual(x.verify().files, unstaged('a'));
     x.run(['verify'], '', 1);
     assert.deepEqual(repository(x), original);
   });
@@ -473,7 +984,7 @@ export async function commitTests(test) {
     start();
     git('commit', '--amend', '-qm', 'better description');
     assert.notEqual(head(), before);
-    assert.deepEqual(verify(), { commit: null, news: false, files });
+    assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
   });
 
   await scenario('completing a merge by hand does not blame a file brought in by the other side', ({ git, start, write, verify }) => {
@@ -580,7 +1091,7 @@ export async function commitTests(test) {
     start();
     pull(git, '--rebase', '--autostash');
     assert.notEqual(head(), before);
-    assert.deepEqual(verify(), { commit: null, news: false, files });
+    assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
     git('commit', '-qam', 'approved');
     assert.equal(verify().commit.same, 1);
   });
@@ -607,7 +1118,9 @@ export async function commitTests(test) {
     assert.equal(result.commit.same, 1);
     assert.equal(result.commit.single, false);
     assert.deepEqual(result.commit.outside, list());
-    assert.deepEqual(result.files, files);
+    // The file now combines both edits, which nobody has reviewed together.
+    assert.deepEqual(result.commit.away, list('a'));
+    assert.deepEqual(result.files, { ...files, apart: list('a') });
   });
 
   await scenario('amending a rebased commit can replace the approved version', ({ git, head, start, write, verify }) => {
@@ -640,7 +1153,7 @@ export async function commitTests(test) {
     start();
     git('reset', '--soft', 'HEAD~2');
     git('commit', '-qm', 'squashed');
-    assert.deepEqual(verify(), { commit: null, news: false, files });
+    assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
   });
 
   for (const amend of [false, true]) {
@@ -760,7 +1273,7 @@ export async function commitTests(test) {
       const { approval } = state();
       assert.equal(approval.head, before);
       assert.equal(approval.since, snapshot.at);
-      assert.deepEqual(verify(), { commit: null, news: false, files });
+      assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
       git('commit', '-qam', 'approved');
       const { commit } = verify();
       assert.equal(commit.same, 1);
@@ -802,7 +1315,7 @@ export async function commitTests(test) {
     assert.equal(verify().commit.same, 1);
     git('restore', '--source=HEAD^', '--staged', '--worktree', 'a');
     git('commit', '--amend', '--allow-empty', '--no-edit', '-q');
-    assert.deepEqual(verify(), { commit: null, news: false, files: { ...files, changed: list('a') } });
+    assert.deepEqual(verify(), { commit: null, news: false, files: { ...unstaged('a'), changed: list('a') } });
   });
 
   await scenario('an amendment can remove one file from a complete commit without creating a warning', ({ git, start, write, verify }) => {
@@ -817,7 +1330,7 @@ export async function commitTests(test) {
     assert.equal(result.news, false);
     assert.equal(result.commit.same, 1);
     assert.deepEqual(result.commit.left, list('extra'));
-    assert.deepEqual(result.files, files);
+    assert.deepEqual(result.files, unstaged('extra'));
   });
 
   for (const amend of [false, true]) {
@@ -830,7 +1343,9 @@ export async function commitTests(test) {
       git('restore', '--source=HEAD^', '--staged', '--worktree', 'a');
       if (amend) git('commit', '-q', '--amend', '--no-edit', '--allow-empty');
       else git('commit', '-qm', 'restore');
-      assert.deepEqual(verify('--committed'), amend ? { commit: null, news: false } : deleted);
+      // The deletion was committed, but the branch is back at the old version.
+      assert.deepEqual(verify('--committed'), amend ? { commit: null, news: false }
+        : { ...deleted, commit: { ...deleted.commit, away: list('a') } });
     });
   }
 
@@ -848,7 +1363,7 @@ export async function commitTests(test) {
     assert.equal(commit.same, 1);
     assert.equal(commit.single, false);
     git('reset', '-q', 'HEAD~2');
-    assert.deepEqual(verify(), { commit: null, news: false, files });
+    assert.deepEqual(verify(), { commit: null, news: false, files: unstaged('a') });
     git('commit', '-qam', 'approved again');
     assert.equal(verify().commit.same, 1);
     write('a', 'amended');

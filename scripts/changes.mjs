@@ -135,7 +135,7 @@ function comparisonGit(signal) {
   });
 }
 
-function stat(file) {
+export function stat(file) {
   try { return fs.lstatSync(file, { throwIfNoEntry: false }); }
   catch (err) {
     if (err.code !== 'ENOTDIR') throw err;

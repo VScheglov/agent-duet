@@ -125,9 +125,77 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     assert.equal(calls.length, 1, 'reset itself does not trigger a comparison');
     assert.equal(saved().same, 2);
     const { text } = await engine.command('duet', 'verify');
-    assert.equal(text, 'The files are the approved ones. Ready to commit.');
+    assert.equal(text, '✓ The approved files are unchanged in the working folder\nNothing is staged for the commit yet');
     assert.equal(saved(), undefined);
     assert.equal(comparison()?.canVerify, true);
+  });
+
+  // Git, the runner and the pane together: a list the runner forgets to send must not end in a green answer.
+  await test('the command and the button name what the next commit would really take', async () => {
+    const { cwd, run, commit, edit, engine, calls } = await startReview();
+    const same = '✓ The approved files are unchanged in the working folder';
+    const answers = async (...expected) => {
+      const { text } = await engine.command('duet', 'verify');
+      assert.equal(text, expected.join('\n'));
+      await engine.press(await engine.render('Pane'), 'verify');
+      const pane = lines(await engine.render('Pane'));
+      for (const line of expected) assert.ok(pane.includes(line.replace('⚠️ ', '')), `${line} in ${pane.join('\n')}`);
+    };
+    await answers(same, 'Nothing is staged for the commit yet');
+    run('add', 'first');
+    await answers(same, '1 of 2 approved files is staged for the commit', 'Not staged yet: second');
+    run('add', 'second');
+    await answers(same, '✓ What is staged matches the approved version · 2 files');
+    edit('stray', 'not reviewed');
+    await answers(same, '✓ What is staged matches the approved version · 2 files', 'Other edits, not reviewed: stray');
+    run('add', 'stray');
+    const extra = ['2 of 2 approved files are staged for the commit', '⚠️ Staged without a review: stray'];
+    await answers(same, ...extra);
+    fs.rmSync(path.join(cwd, 'stray'));
+    await answers(same, ...extra); // only the index still holds it
+    run('rm', '-q', '--cached', 'stray');
+    edit('second', 'older');
+    run('add', 'second');
+    edit('second', 'approved');
+    await answers(same, '1 of 2 approved files is staged for the commit', '⚠️ Another version is staged for the commit: second');
+    run('reset', '-q', '--', 'second');
+    commit();
+    await answers('1 of 2 approved files is committed', 'Not committed yet: second',
+      '✓ The remaining files are unchanged in the working folder', 'Nothing is staged for the commit yet');
+    run('add', 'second');
+    await answers('1 of 2 approved files is committed', 'Not committed yet: second',
+      '✓ The remaining files are unchanged in the working folder', '✓ What is staged matches the approved version · 1 file');
+    assert.ok(calls.every(({ argv, code }) => argv.at(-1) === '--json' && code === 0));
+  });
+
+  await test('a linked worktree without its own approval names the reviewed one by branch and folder', async () => {
+    const { cwd, run, commit, engine, stateHome, calls, id, saved } = await startReview();
+    run('checkout', '-q', '-b', 'reviewed');
+    const topic = path.join(stateHome, '.topic');
+    run('worktree', 'add', '-q', '-b', 'topic', topic);
+    fs.writeFileSync(path.join(topic, 'first'), 'other code\n');
+    fs.mkdirSync(path.join(topic, 'sub'));
+    engine.setCwd(path.join(topic, 'sub'));
+    await engine.tick();
+    assert.equal((await engine.command('duet', 'verify')).text, ['No finished code review for topic',
+      `Another checkout has one: reviewed · ${cwd}`, 'To compare it, use the button in /duet'].join('\n'));
+    assert.equal(calls.length, 0);
+    await engine.press(await engine.render('Pane'), 'verify');
+    const pane = lines(await engine.render('Pane')).join('').replaceAll('\n', '');
+    assert.ok(pane.includes(`Review from another checkout: reviewed · ${cwd}✓ The approved files`), pane);
+    run('checkout', '-q', '--detach');
+    assert.ok((await engine.command('duet', 'verify')).text.includes(`checkout has one: ${cwd}\n`), 'a detached HEAD has only a folder');
+    // With reftable the HEAD file names no real branch.
+    const headFile = path.join(cwd, '.git/HEAD'), detached = fs.readFileSync(headFile);
+    fs.writeFileSync(headFile, 'ref: refs/heads/.invalid\n');
+    assert.ok((await engine.command('duet', 'verify')).text.includes(`checkout has one: ${cwd}\n`));
+    fs.writeFileSync(headFile, detached);
+    engine.setCwd(cwd);
+    run('add', 'first', 'second');
+    commit();
+    const { text } = await engine.command('duet', 'verify');
+    assert.equal(text, `✓ Commit ${saved().head.slice(0, 7)} holds exactly what was approved`);
+    assert.ok(calls.every(({ argv }) => argv[4] === id));
   });
 
   await test('a hidden warning stays hidden across another wrong copy and a button press until a new file differs', async () => {
@@ -274,14 +342,13 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     assert.deepEqual(ids.splice(0).sort(), [sid, 'foreign'].sort());
   });
 
-  await test('each commit checks the latest recent approval unless everything was committed before review', async () => {
+  await test('each commit checks the latest recent approval, also one with everything committed before the review', async () => {
     const { engine, write, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
       onProcess(argv) { if (argv[2] === 'verify') return output(null); },
     });
     const before = engine.procs.length;
     for (const overrides of [
       { approval: { ...approval, at: ago(13 * 3600_000) } }, { approval: { ...approval, head: undefined } },
-      { approval: { ...approval, commit: { ...complete, single: false, total: 0, same: 0 } } },
       { kind: 'build', subject: { repo, branch: 'test' } },
       { kind: 'file' }, { kind: 'plan' }, { kind: 'audit' }, { phase: 'discarded' },
     ]) {
@@ -306,10 +373,13 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     await engine.bash('git commit');
     assert.equal(engine.procs.length, before + 2);
     assert.match(engine.procs.at(-1), / verify /);
-    write({ ...done, approval: { ...approval, commit: complete } });
-    await engine.bash('git commit');
-    assert.equal(engine.procs.length, before + 3);
-    assert.match(engine.procs.at(-1), / verify /);
+    // A reset can take back even what was committed before the review.
+    for (const [i, commit] of [complete, { ...complete, single: false, total: 0, same: 0 }].entries()) {
+      write({ ...done, approval: { ...approval, commit } });
+      await engine.bash('git commit');
+      assert.equal(engine.procs.length, before + 3 + i);
+      assert.match(engine.procs.at(-1), / verify /);
+    }
   });
 
   await test('the write guard never trusts an earlier folder when the host stops reporting cwd', async () => {

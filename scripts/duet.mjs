@@ -10,7 +10,7 @@ import { buildAccess, codexFailure, codexSetup, codexWarning, needsUpdate, profi
 import { ignoredFiles, ignoredLines, keepIgnored } from './ignored.mjs';
 import { checkSecrets, gitPath, quote as shellQuote } from './secrets.mjs';
 import { changeFields, changeLines, changePrompt, changeReport, cleanupComparisons, fillIndex, finishComparison, forgetComparison,
-  gitEnv, hiddenChanges, obstruction, revealChanges, reviewPaths, snapshotBase, stageFiles, startComparison } from './changes.mjs';
+  gitEnv, hiddenChanges, obstruction, revealChanges, reviewPaths, snapshotBase, stageFiles, startComparison, stat } from './changes.mjs';
 import { reserve } from './reservation.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1338,6 +1338,10 @@ function divergentStagedPaths(cwd, tree) {
   return [...diffPaths(cwd, '--cached', tree)].filter((file) => staged.has(file));
 }
 
+// Staged is what a plain git commit would take now: the index against HEAD, or against the empty
+// tree on an unborn branch. Differs is everything in the index that is not the approved version.
+const indexState = (cwd, tree) => ({ staged: diffPaths(cwd, '--cached'), differs: diffPaths(cwd, '--cached', tree) });
+
 const quotedPaths = (paths) => paths.map((file) => JSON.stringify(file)).join(', ');
 
 // Submodules of the index or of a tree: path -> commit.
@@ -1380,6 +1384,23 @@ function compareApproval(st, tree, approval = st.approval, options) {
   return { tree, approval, paths, matches: Boolean(approval && approval.tree === tree) };
 }
 
+// The owner's index can ignore an approved file or treat it as unchanged. Read such files from disk
+// in the private index, and return the hidden files that remain unread.
+function readApproved(st, opts, hidden) {
+  const covered = diffPaths(opts, st.subject.base, st.approval.tree);
+  const marked = (hidden ?? []).filter(file => covered.has(file));
+  const missing = [...diffPaths(opts, '--cached', '--diff-filter=D', st.approval.tree)].filter(file => covered.has(file));
+  const files = [...marked, ...missing].filter(file => {
+    const found = stat(path.join(st.cwd, file));
+    return found ? found.isFile() || found.isSymbolicLink() : marked.includes(file);
+  });
+  if (!files.length) return hidden;
+  const update = (flags, paths) => !paths.length
+    || comparisonGit(['update-index', ...flags, '-z', '--stdin'], { ...opts, input: paths.join('\0') + '\0', allowFail: true }).status === 0;
+  const isRead = ['--no-assume-unchanged', '--no-skip-worktree'].every(flag => update([flag], marked)) && update(['--add', '--remove'], files);
+  return isRead ? hidden?.filter(file => !files.includes(file)) ?? null : hidden;
+}
+
 function currentApprovalCheck(st, includeUncommitted = false) {
   if (st.kind === 'build') {
     const { branch, repo } = st.subject;
@@ -1394,9 +1415,11 @@ function currentApprovalCheck(st, includeUncommitted = false) {
     checkBuildWorktree(st);
   }
   requireSnapshot(st, st.approval?.tree);
+  const hidden = st.kind === 'code' ? hiddenPaths(st) : [];
   return withComparisonIndex(st, opts => {
+    const unread = st.kind === 'code' && st.approval ? readApproved(st, opts, hidden) : hidden;
     const tree = comparisonGit(['write-tree'], opts).stdout.trim();
-    const check = { ...compareApproval(st, tree, st.approval, opts), source: 'Working tree' };
+    const check = { ...compareApproval(st, tree, st.approval, opts), source: 'Working tree', hidden: unread };
     if (includeUncommitted) check.uncommitted = diffPaths(opts, '--cached');
     return check;
   });
@@ -1448,7 +1471,9 @@ function rawChanges(output, visit, commit = () => {}) {
   const fields = output.split('\0');
   for (let i = 0; i < fields.length; i++) {
     const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) /.exec(fields[i]);
+    const merged = !m && /^::+(?:(\d{6}) )+(?:([0-9a-f]{40,}) )+/.exec(fields[i]);
     if (m) visit(fields[++i], `${m[2]} ${m[4]}`, `${m[1]} ${m[3]}`);
+    else if (merged) visit(fields[++i], `${merged[1]} ${merged[2]}`);
     else if (fields[i]) commit(fields[i]);
   }
 }
@@ -1468,14 +1493,15 @@ function headJournal(cwd) {
 
 // Compare each commit with HEAD immediately before it. Pulls, rebases,
 // resets and checkouts move HEAD but don't themselves commit reviewed work.
+// Resets are the steps that can take a commit back on purpose.
 function commitsSince(cwd, { head, at, since = at, reflog }) {
-  const steps = headJournal(cwd);
+  const steps = headJournal(cwd), commits = [], resets = [];
   const start = Math.floor(Date.parse(since) / 1000);
   let end;
   if (reflog) {
     const matches = steps.filter(s => s.id === head && s.at === reflog.stamp);
     end = steps.indexOf(matches.at(-reflog.count));
-    if (end < 0) return []; // The snapshot's entry expired. Don't guess what was committed.
+    if (end < 0) return { commits, resets }; // The snapshot's entry expired. Don't guess what was committed.
   } else {
     end = steps.findIndex(step => step.at < start || (step.id === head && step.at === start));
     if (end < 0) end = steps.length;
@@ -1486,7 +1512,6 @@ function commitsSince(cwd, { head, at, since = at, reflog }) {
       if (root >= 0) end = Math.min(end, root + 1);
     }
   }
-  const commits = [];
   let rebasing = false;
   for (let i = steps.length - 1; i >= 0; i--) {
     const { id, action } = steps[i];
@@ -1495,13 +1520,14 @@ function commitsSince(cwd, { head, at, since = at, reflog }) {
     const move = /^(?:rebase|pull)\b.*\((start|finish|abort)\)$/.exec(action.split(': ', 1)[0]);
     if (move) rebasing = move[1] === 'start';
     if (i >= end) continue;
+    if (action.startsWith('reset: ')) resets.push({ from: steps[i + 1]?.id ?? head, to: id });
     const m = /^commit(?: \(([a-z-]+)\))?:(?: |$)/.exec(action);
     if (!m) continue;
     // A journal that began after the snapshot starts from the HEAD we saw.
     const before = m[1] === 'initial' ? null : steps[i + 1]?.id ?? head;
     commits.push({ id, before, kind: m[1], quiet: rebasing || m[1] === 'merge', files: new Map() });
   }
-  if (!commits.length) return commits;
+  if (!commits.length) return { commits, resets };
   const input = commits.map(c => [c.id, c.before].filter(Boolean).join(' ') + '\n').join('');
   const output = git(['diff-tree', '--stdin', '--root', '-r', ...rawDiff], { cwd, input }).stdout;
   let next = 0, commit; // Git prints no section for a commit without changes.
@@ -1509,8 +1535,47 @@ function commitsSince(cwd, { head, at, since = at, reflog }) {
     while (commits[next].id !== id) next++;
     commit = commits[next++];
   });
-  return commits;
+  return { commits, resets };
 }
+
+// Reset, amend and rebase leave a commit behind. It still counts on another branch, remote or tag.
+function branchHistory(cwd, approval) {
+  const head = headCommit(cwd), { commits: steps, resets } = commitsSince(cwd, approval);
+  const ancestors = new Map(), refs = new Map();
+  const holds = (id, tip = head) => {
+    const key = `${id} ${tip}`;
+    if (!ancestors.has(key)) ancestors.set(key, git(['merge-base', '--is-ancestor', id, tip], { cwd, allowFail: true }).status === 0);
+    return ancestors.get(key);
+  };
+  const kept = id => {
+    if (!refs.has(id)) refs.set(id, (head && holds(id)) || !!git(['for-each-ref', '--count=1', `--contains=${id}`,
+      'refs/heads', 'refs/remotes', 'refs/tags'], { cwd, allowFail: true }).stdout.trim());
+    return refs.get(id);
+  };
+  const commits = new Map(), last = new Map();
+  for (const step of steps) {
+    // An amend replaces the old commit unless another ref still keeps it.
+    const amended = step.kind === 'amend' && commits.get(step.before);
+    step.commit = amended && !kept(step.before) ? amended : { start: step.before };
+    step.commit.id = step.id;
+    commits.set(step.id, step.commit);
+    for (const file of step.files.keys()) last.set(file, step.commit);
+  }
+  const takenOut = (id, { from, to }) => from && holds(id, from) && !holds(id, to);
+  return { head, steps, resets, last, holds, kept, takenOut };
+}
+
+// The versions that the commits after one point gave each file. Plumbing ignores the owner's log settings.
+function versionsSince(cwd, from, to = 'HEAD') {
+  const versions = new Map();
+  const { status, stdout: input } = git(['rev-list', to, `^${from}`], { cwd, allowFail: true });
+  if (status || !input) return versions; // Without the old commit nothing can be proven.
+  rawChanges(git(['diff-tree', '--stdin', '--root', '-r', '-c', ...rawDiff], { cwd, input }).stdout,
+    (file, version) => versions.set(file, (versions.get(file) ?? new Set()).add(version)));
+  return versions;
+}
+
+const parentOf = (cwd, id) => git(['rev-parse', '-q', '--verify', `${id}^`], { cwd, allowFail: true }).stdout.trim() || emptyTree(cwd);
 
 function changedFiles(cwd, before, after) {
   const files = new Map();
@@ -1521,32 +1586,12 @@ function changedFiles(cwd, before, after) {
 
 // Undefined means there is no evidence. Null means no commit changed a
 // reviewed file, or those changes were taken back.
-function compareCommits(st, start, due, same, reported, edited) {
-  const { cwd, approval } = st, head = headCommit(cwd);
+function compareCommits(st, { head, steps, resets, holds: isAncestor, kept, takenOut }, start, due, covered, isTakenBack, same, reported, edited) {
+  const { cwd, approval } = st;
   if (!head) return undefined;
   if (!due.size) return alreadyCommitted(head);
-  const steps = commitsSince(cwd, approval);
-  const commits = new Map(), found = new Map(), later = new Map(), reachable = new Map();
-  const parentOf = id => git(['rev-parse', '-q', '--verify', `${id}^`], { cwd, allowFail: true }).stdout.trim() || emptyTree(cwd);
+  const found = new Map(), later = new Map();
   const isMerge = id => git(['rev-parse', '-q', '--verify', `${id}^2`], { cwd, allowFail: true }).status === 0;
-  const ancestors = new Map([[head, true]]);
-  const isAncestor = id => {
-    if (!ancestors.has(id)) ancestors.set(id, git(['merge-base', '--is-ancestor', id, head], { cwd, allowFail: true }).status === 0);
-    return ancestors.get(id);
-  };
-  // Reset, amend and rebase leave a commit behind. It still counts on another branch, remote or tag.
-  const kept = id => {
-    if (!reachable.has(id)) reachable.set(id, isAncestor(id) || !!git(['for-each-ref', '--count=1', `--contains=${id}`,
-      'refs/heads', 'refs/remotes', 'refs/tags'], { cwd, allowFail: true }).stdout.trim());
-    return reachable.get(id);
-  };
-  for (const step of steps) {
-    // An amend replaces the old commit unless another ref still keeps it.
-    const amended = step.kind === 'amend' && commits.get(step.before);
-    step.commit = amended && !kept(step.before) ? amended : { start: step.before };
-    step.commit.id = step.id;
-    commits.set(step.id, step.commit);
-  }
   for (const { id, kind, quiet, files, commit } of steps) {
     const amend = kind === 'amend';
     const replay = quiet || (amend && isMerge(id));
@@ -1566,9 +1611,9 @@ function compareCommits(st, start, due, same, reported, edited) {
         const known = later.get(file) ?? new Set();
         later.set(file, known);
         const replaces = (version === wanted.original || !known.has(version))
-          && (previous.commit === commit || !kept(previous.commit.id))
+          && (previous.commit === commit || (!kept(previous.commit.id) && (amend || resets.some(step => takenOut(previous.commit.id, step)))))
           && (amend
-            ? was === wanted.approved && (parentChanges ??= changedFiles(cwd, approval.tree, parentOf(id))).has(file)
+            ? was === wanted.approved && (parentChanges ??= changedFiles(cwd, approval.tree, parentOf(cwd, id))).has(file)
             : was === wanted.original || commit.start === previous.commit.start);
         if (!replaces) { known.add(version); continue; }
       }
@@ -1585,12 +1630,13 @@ function compareCommits(st, start, due, same, reported, edited) {
     const current = held.get(file);
     if (current === approved) {
       if (!result?.matches) found.set(file, { matches: true });
-    } else if (result && !current && !(result.matches && kept(result.commit.id))) {
-      found.delete(file);
     } else if (corrected && current === corrected.version && !later.get(file)?.has(current)
       && !kept(result.commit.id) && isAncestor(corrected.commit.id)) {
       // Resetting just the fix can expose an earlier mismatch still on this branch.
       found.set(file, corrected);
+    } else if (result && (current ? isTakenBack(file) : !(result.matches && kept(result.commit.id)))) {
+      // An undone commit stays undone after a pull brings another version of the file. A squash commits it again.
+      found.delete(file);
     }
   }
   if (!found.size) {
@@ -1616,7 +1662,9 @@ function compareCommits(st, start, due, same, reported, edited) {
   let outside = [];
   if (single && same.size === due.size) {
     const changes = only.id === head && only.start === approval.head ? held : changedFiles(cwd, only.start ?? emptyTree(cwd), only.id);
-    outside = [...changes.keys()].filter(file => !due.has(file));
+    // A squash also repeats reviewed work that was committed before the approval.
+    const other = [...changes.keys()].filter(file => !due.has(file)), differs = other.some(file => covered.has(file)) && changedFiles(cwd, approval.tree, only.id);
+    outside = other.filter(file => !covered.has(file) || differs.has(file));
   }
   return {
     head: single ? only.id : head, at: now(), single, total: due.size, same: same.size,
@@ -1630,17 +1678,72 @@ function compareCommits(st, start, due, same, reported, edited) {
 const settledCommit = c => Boolean(c) && c.same === c.total;
 const wrongCommit = c => Boolean(c?.stale.count || c?.other.count);
 
-function verifyCode(st, check, json) {
+// Git itself stages the other side of a merge, and the rest of a commit it replays after a conflict.
+// Null means that neither is in progress.
+function stagedByGit(cwd) {
+  const commit = ref => git(['rev-parse', '-q', '--verify', ref], { cwd, allowFail: true }).stdout.trim();
+  // REBASE_HEAD can outlive its rebase.
+  const isRebase = () => ['rebase-merge', 'rebase-apply'].some(name =>
+    fs.existsSync(path.resolve(cwd, git(['rev-parse', '--git-path', name], { cwd }).stdout.trimEnd())));
+  const merged = commit('MERGE_HEAD'), id = merged || commit('CHERRY_PICK_HEAD') || (isRebase() && commit('REBASE_HEAD'));
+  if (!id) return null;
+  const from = merged ? git(['merge-base', 'HEAD', id], { cwd, allowFail: true }).stdout.trim() || emptyTree(cwd) : parentOf(cwd, id);
+  const own = changedFiles(cwd, from, id), other = diffPaths(cwd, '--cached', id);
+  return file => own.has(file) && !other.has(file);
+}
+
+function verifyCode(st, check, index, json) {
   const { tree, head } = st.approval;
   const previous = recordedCommit(st);
   if (head === undefined && (!json || !check)) return { commit: null, news: false };
   const { cwd } = st;
-  const start = head === undefined ? st.subject.base : head ?? emptyTree(cwd);
-  const due = new Map(), same = new Set(), reported = new Set();
-  rawChanges(git(['diff-tree', '-r', ...rawDiff, start, tree, '--'], { cwd }).stdout,
-    (file, approved, original) => due.set(file, { approved, original }));
+  const history = head === undefined ? { head: headCommit(cwd) } : branchHistory(cwd, st.approval);
+  const { base } = st.subject, same = new Set(), reported = new Set();
+  const changesFrom = from => {
+    const files = new Map();
+    rawChanges(git(['diff-tree', '-r', ...rawDiff, from, tree, '--'], { cwd }).stdout,
+      (file, approved, original) => files.set(file, { approved, original }));
+    return files;
+  };
+  let start = head === undefined ? base : head ?? emptyTree(cwd), due = changesFrom(start);
+  // The branch as it is now: files of the review that HEAD does not hold as approved.
+  const covered = changesFrom(base), lacks = changesFrom(history.head ?? emptyTree(cwd));
+  const all = new Set([...covered.keys(), ...due.keys()]), reviewed = [...all].filter(file => lacks.has(file));
+  // Only the branch itself can prove that it held the approved version at some point: it has the commit
+  // from the approval, or a commit made since then gave the file that version. Somebody else's edit proves nothing.
+  const recent = reviewed.length && history.head ? versionsSince(cwd, start) : new Map();
+  const wasCommitted = head && history.holds(head) ? new Set(reviewed.filter(file => !due.has(file))) : new Set();
+  const held = file => wasCommitted.has(file) || Boolean(recent.get(file)?.has(lacks.get(file).approved));
+  // The versions from before the approval. A branch that is back at one of them no longer has the approved work.
+  const older = reviewed.length && head ? versionsSince(cwd, base, head) : new Map();
+  const isOld = (file, version) => Boolean(version) && (version === covered.get(file)?.original || Boolean(older.get(file)?.has(version)));
   const edited = check && new Set(check.paths.filter(p => p.state !== 'covered').map(p => p.path));
-  let commit = head === undefined ? null : compareCommits(st, start, due, same, reported, edited);
+  // Is the approved content staged or on disk? The automatic check asks about single files only.
+  const matches = (file, ...from) => git(['diff', '--quiet', '--no-ext-diff', ...from, '--', `:(top,literal)${file}`], { cwd, allowFail: true }).status === 0;
+  const isHere = file => check ? !index.differs.has(file) || !edited.has(file) : matches(file, tree) || matches(file, '--cached', tree);
+  // A reset takes a file back only to an older version. A rebase or a squash merge also leaves the old commit behind,
+  // but brings its work under another id.
+  const targets = new Map();
+  const wasReset = (id, file) => history.resets.some(step => {
+    if (!history.takenOut(id, step)) return false;
+    if (!targets.has(step.to)) targets.set(step.to, changesFrom(step.to));
+    return isOld(file, targets.get(step.to).get(file)?.original);
+  });
+  // For a file that HEAD holds in another version: is its last commit here gone, and the work with it?
+  const isTakenBack = file => {
+    const { id } = history.last.get(file) ?? { id: head };
+    return !history.kept(id) && !held(file) && (isHere(file) || isOld(file, lacks.get(file).original) || wasReset(id, file));
+  };
+  // Work committed before the approval is due again once its commit is gone and nothing brought the work here since.
+  if (head && !history.kept(head)) {
+    const lost = file => !due.has(file) && !held(file) && (!recent.has(file) || isTakenBack(file));
+    if (reviewed.some(lost)) {
+      const again = new Map([...covered].filter(([file]) => !lacks.has(file) || due.has(file) || lost(file)));
+      start = base;
+      due = again;
+    }
+  }
+  let commit = head === undefined ? null : compareCommits(st, history, start, due, covered, isTakenBack, same, reported, edited);
   if (commit === undefined) {
     commit = previous;
     if (commit) {
@@ -1651,18 +1754,46 @@ function verifyCode(st, check, json) {
     }
   }
   if (settledCommit(previous) && settledCommit(commit) && (!previous.single || previous.head === commit.head)) commit = previous;
+  // Everything was committed, but this branch never held some of it as approved, or is back at an older version.
+  const unproven = reviewed.filter(file => !held(file) || isOld(file, lacks.get(file).original));
+  const away = settledCommit(commit) && unproven.length ? listed(unproven) : undefined;
+  if (commit && JSON.stringify(commit.away) !== JSON.stringify(away)) {
+    const { away: _, ...rest } = commit;
+    commit = away ? { ...rest, away } : rest;
+  }
   const news = ['stale', 'other'].some(key => commit?.[key].count && (
     commit[key].count > (previous?.[key]?.count ?? 0)
     || commit[key].paths.some(file => !previous?.[key]?.paths?.includes(file))));
   // A repeated warning must not bring back a dismissed line above the prompt.
   if (!news && wrongCommit(commit) && commit !== previous) commit.at = previous.at;
   const result = { commit, news };
-  if (json && check) {
-    const pending = file => due.has(file) && !settledCommit(commit) && !same.has(file);
-    result.files = {
-      changed: listed([...edited].filter(file => pending(file) && !reported.has(file))),
-      staged: listed(divergentStagedPaths(cwd, tree).filter(pending)),
-      unreviewed: listed([...edited].filter(file => !due.has(file) && check.uncommitted.has(file))),
+  if (check) {
+    const { staged, differs } = index, { uncommitted } = check;
+    const automatic = stagedByGit(cwd);
+    // The branch is still at an old version, or Git is replaying the work and another version is about to take its place.
+    const isBehind = file => isOld(file, lacks.get(file).original) || (staged.has(file) && Boolean(automatic));
+    // Still to be committed: approved content that is staged or on disk, work this branch never got, and a file never
+    // committed as approved, unless another version was committed and nothing has changed since.
+    // The rest is later work, or work combined with somebody else's edits.
+    const pending = new Set(reviewed.filter(file => isHere(file) || (!held(file) && (isBehind(file)
+      || (due.has(file) && !same.has(file) && (uncommitted.has(file) || !reported.has(file)))))));
+    // Everything is committed on another branch, and nothing from the review is being committed here.
+    if (settledCommit(commit) && ![...pending].some(file => isHere(file) || staged.has(file))) pending.clear();
+    const extra = new Set([...staged].filter(file => !pending.has(file) && (all.has(file) || !automatic?.(file))));
+    const ready = [...pending].filter(file => !differs.has(file));
+    result.next = {
+      index: staged.size,
+      changed: [...pending].filter(file => edited.has(file) && !reported.has(file)),
+      ready,
+      // The next commit takes exactly the rest of the approved work, and the branch will then hold all of it.
+      exact: ready.length > 0 && ready.length === pending.size && ready.length === staged.size && unproven.every(file => pending.has(file)),
+      // A later edit that was committed needs another review. There is nothing approved to stage.
+      missing: [...pending].filter(file => differs.has(file) && !staged.has(file) && !(reported.has(file) && edited.has(file))),
+      staged: [...pending].filter(file => differs.has(file) && staged.has(file)),
+      extra: [...extra],
+      unreviewed: [...uncommitted].filter(file => !pending.has(file) && !extra.has(file)),
+      apart: unproven.filter(file => !pending.has(file) && !reported.has(file)),
+      rest: pending.size < all.size,
     };
   }
   if (commit !== previous) saveCommit(st, commit);
@@ -1694,7 +1825,7 @@ function recordedCommit(st) {
     || typeof c.head !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(c.head)
     || typeof c.single !== 'boolean' || typeof c.at !== 'string' || !Number.isFinite(Date.parse(c.at))
     || ![c.stale, c.other, c.left, c.outside].every(list) || (!c.single && c.outside.count)
-    || (c.total ? c.left.count === c.total : c.single)
+    || (c.total ? c.left.count === c.total : c.single) || (c.away !== undefined && !(list(c.away) && c.away.count))
     || c.same + c.left.count + c.stale.count + c.other.count !== c.total) return null;
   return c;
 }
@@ -1709,6 +1840,7 @@ function commitLines(st) {
   const subject = single ? `Commit ${c.head.slice(0, 7)}` : `The commits since ${accepted ? 'your decision' : 'the approval'}`;
   const holds = subject + (single ? ' holds' : ' hold');
   if (same === total) {
+    if (c.away) return [`All ${word} files were committed, but this branch differs in ${files(c.away)}.`];
     if (!single) return [`All ${word} files are committed.`];
     if (!outside.count) return [`${holds} exactly the ${word} files.`];
     return [`${holds} all ${word} files, and ${outside.count} more that ${outside.count === 1 ? 'was' : 'were'} not reviewed: ${files(outside)}.`];
@@ -4843,16 +4975,17 @@ function pathList(paths, name = p => JSON.stringify(p)) {
   return paths.slice(0, 10).map(name).join(', ') + (paths.length > 10 ? ' and ' + (paths.length - 10) + ' more' : '');
 }
 
-// Only the owner sees this warning. The reviewer gets the submitted diff.
-function hiddenLines(st, refused = false) {
-  if (st.kind !== 'code') return [];
-  let hidden;
+// Null when Git could not tell.
+function hiddenPaths(st) {
   try {
-    if (!fs.statSync(st.cwd, { throwIfNoEntry: false })) return [];
-    hidden = hiddenChanges(st.cwd, sessionDir(st.id), comparisonGit);
-  } catch {
-    return ['WARNING: Could not check for local changes hidden by Git.'];
-  }
+    return fs.statSync(st.cwd, { throwIfNoEntry: false }) ? hiddenChanges(st.cwd, sessionDir(st.id), comparisonGit) : [];
+  } catch { return null; }
+}
+
+// Only the owner sees this warning. The reviewer gets the submitted diff.
+function hiddenLines(st, refused = false, hidden = hiddenPaths(st)) {
+  if (st.kind !== 'code') return [];
+  if (!hidden) return ['WARNING: Could not check for local changes hidden by Git.'];
   if (!hidden.length) return [];
   const lines = [`Git hides local changes in ${pathList(hidden)}. The verdict does not cover them.`];
   if (refused) {
@@ -4877,6 +5010,12 @@ function stagedAdvice(st, staged, matches) {
       'git -C ' + shellQuote(st.cwd) + ' add ' + (all ? '-A' : '-- ' + paths.map(gitPath).join(' ')));
   }
   return lines;
+}
+
+function outsideAdvice(st, files) {
+  if (!files.length) return [];
+  return [`The next commit would also change files outside the review: ${pathList(files)}. If the owner did not ask for that, unstage them, then run verify again.`,
+    ...(files.length > 10 ? [] : [`git -C ${shellQuote(st.cwd)} ${hasHead(st.cwd) ? 'restore --staged' : 'rm --cached'} -- ${files.map(gitPath).join(' ')}`])];
 }
 
 function interruptionLines(round) {
@@ -5626,10 +5765,18 @@ function cmdStatus(o) {
   if (!st.rounds.length) {
     console.log([modelLine(st), ...engineWarnings(st), ...hiddenLines(st)].join('\n'));
   } else {
-    console.log(st.kind === 'build' ? renderBuildSummary(st) : st.kind === 'audit' ? renderAuditSummary(st) : renderSummary(st, { check }));
+    console.log(st.kind === 'build' ? renderBuildSummary(st) : st.kind === 'audit' ? renderAuditSummary(st)
+      : renderSummary(st, check ? { check, hidden: hiddenLines(st, false, check.hidden) } : {}));
   }
   if (checkError) throw checkError;
   if (check) console.log(approvalVerdict(check));
+}
+
+// Another worktree can take the folder of the reviewed one. Git writes commondir once, when it creates a worktree.
+function guardWorktree(st) {
+  const dir = git(['rev-parse', '--absolute-git-dir'], { cwd: st.cwd, allowFail: true }).stdout.trimEnd();
+  const made = dir && fs.statSync(path.join(dir, 'commondir'), { throwIfNoEntry: false })?.mtimeMs;
+  if (made > Date.parse(st.approval?.at)) throw new UsageError(`The reviewed worktree is gone. The one in ${st.cwd} was created after the approval.`);
 }
 
 function cmdVerify(o) {
@@ -5641,45 +5788,60 @@ function cmdVerify(o) {
     if (!['code', 'build'].includes(st.kind)) throw new UsageError('verify applies to code and build sessions');
     if (o.json && (st.kind !== 'code' || !st.approval)) throw new UsageError('verify --json requires a code review with an approval');
     guardStateHome(snapshotRepo(st));
-    const check = o.committed ? null : currentApprovalCheck(st, o.json);
+    if (st.kind === 'code') guardWorktree(st);
+    const check = o.committed ? null : currentApprovalCheck(st, true);
+    const index = st.approval && check?.source === 'Working tree' ? indexState(st.cwd, st.approval.tree) : null;
     let comparison = null, failure = '';
     if (o.json || (st.kind === 'code' && st.approval?.head !== undefined)) {
-      try { comparison = verifyCode(st, check, o.json); } catch (err) {
+      try { comparison = verifyCode(st, check, index, o.json); } catch (err) {
         if (o.json) throw err;
         const reason = err.message.replace(/^git .*?: (?=fatal|error)/s, '').replace(/\s+/g, ' ').trim();
         failure = `The commits could not be compared: ${reason}`;
       }
     }
-    if (o.json) return console.log(JSON.stringify(comparison));
-    const { commit } = comparison ?? {};
+    const { commit, news, next } = comparison ?? {};
+    if (o.json) {
+      const files = next && Object.fromEntries(Object.entries(next).map(([key, value]) =>
+        [key, key === 'ready' ? value.length : Array.isArray(value) ? listed(value) : value]));
+      return console.log(JSON.stringify({ commit, news, ...(files && { files: { ...files, hidden: check.hidden && listed(check.hidden) } }) }));
+    }
+    const receipt = codexVerification(st), checks = verificationSummary(receipt);
     const L = [
       `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}${acceptedNote(st)}`,
       ...(st.decision?.cause === 'as-is' ? [st.decision.reason] : []),
       ...(failure ? [failure] : commitLines(st)),
       `${check.source}: ${check.tree}`,
-      ...hiddenLines(st),
+      ...hiddenLines(st, false, check.hidden),
+      // Matching files say nothing about the checks. An owner who ended the review as is has accepted them.
+      ...(st.kind === 'code' && checks !== receipt.label && st.decision?.cause !== 'as-is' ? [`Verification: ${checks}`] : []),
       ...pathStateLines(check.paths),
     ];
     let indexMismatch = false;
-    const unapproved = [];
-    if (st.approval && check.source === 'Working tree') {
-      const paths = diffPaths(st.cwd, '--cached', st.approval.tree);
-      if (paths.size) {
-        // Without an explicit tree Git compares the index to HEAD, or to the empty tree on an unborn branch.
-        const staged = diffPaths(st.cwd, '--cached');
-        L.push(st.kind === 'build' ? 'Staged tree differs from the approved tree:' : 'Index compared with the approved tree:');
-        for (const file of paths) {
-          const included = staged.has(file);
-          L.push(`- ${included ? 'unapproved staged content' : 'not staged'}: ${JSON.stringify(file)}`);
-          if (included) { indexMismatch = true; unapproved.push(file); }
+    const unapproved = [], outside = [];
+    if (index) {
+      const { staged, differs } = index;
+      // The same lists as in the pane. Builds and older approvals compare the whole index.
+      const missing = new Set(next?.missing ?? [...differs].filter(file => !staged.has(file)));
+      const wrong = new Set(next ? [...next.staged, ...next.extra] : [...differs].filter(file => staged.has(file)));
+      const due = next ? next.ready.length + missing.size + next.staged.length : 0;
+      if (!differs.size && !wrong.size) L.push('Staged tree matches the approved tree.');
+      else {
+        L.push(st.kind === 'build' ? 'Staged tree differs from the approved tree:' : 'Index compared with the approved tree:'
+          + (due ? ` ${next.ready.length} of ${due} files staged as approved.` : missing.size || wrong.size ? '' : ' nothing from this review is left to stage.'));
+        for (const file of new Set([...staged, ...differs])) {
+          if (missing.has(file)) L.push(`- not staged: ${JSON.stringify(file)}`);
+          if (!wrong.has(file)) continue;
+          // Staged content can equal the approved snapshot and still undo or repeat work outside the review.
+          (differs.has(file) ? unapproved : outside).push(file);
+          L.push(`- ${differs.has(file) ? 'unapproved staged content' : 'staged outside the review'}: ${JSON.stringify(file)}`);
         }
         if (st.kind === 'build') {
           indexMismatch = staged.size > 0;
           if (!indexMismatch) L.push('Nothing is staged. Build finish will stage the approved worktree.');
-        }
-      } else L.push('Staged tree matches the approved tree.');
+        } else indexMismatch = wrong.size > 0;
+      }
     }
-    if (st.kind === 'code') L.push(...stagedAdvice(st, unapproved, check.matches));
+    if (st.kind === 'code') L.push(...stagedAdvice(st, unapproved, check.matches), ...outsideAdvice(st, outside));
     if (st.phase === 'discarded') L.push(closedSessionHint(st));
     else if (check.matches && st.kind === 'code') {
       const approved = st.rounds.find(r => r.n === st.approval.round);
@@ -5698,7 +5860,8 @@ function cmdVerify(o) {
         ...answerCommand(st, { changes: '<what changed after the approval>', responses }, more), ANSWER_HINT);
     }
     L.push(`${check.source}: ${approvalVerdict(check)}`);
-    if (indexMismatch) L.push('Verification failed: the staged tree differs from the approval.');
+    if (indexMismatch) L.push(unapproved.length || !outside.length ? 'Verification failed: the staged tree differs from the approval.'
+      : 'Verification failed: the index holds changes outside the review.');
     console.log(L.join('\n'));
     if (!check.matches || indexMismatch || commit?.stale.count || commit?.other.count) process.exitCode = 1;
   } finally {
