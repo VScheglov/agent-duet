@@ -5,7 +5,7 @@
 <p align="center">
 Codex or agy reviews your changes inside Claude Code. Claude fixes each finding or disputes it
 with evidence, and the reviewer checks every fix. If they can't agree, two buttons show what
-each choice does. Medium and Low findings can stay open after approval.
+each choice does.
 </p>
 
 <p align="center">
@@ -35,9 +35,9 @@ Choose a phone number in the demo. No second account or tokens needed.
 /duet demo
 ```
 
-<p align="center"><img src="assets/decision-card.svg" alt="Which phone should win: the CSV number or the saved one?" width="560"></p>
+<p align="center"><img src="assets/decision-card.svg" alt="The demo asks which phone number to keep." width="560"></p>
 
-Click a choice or press `1` or `2`. `/duet` leaves the demo.
+Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/duet` leaves the demo.
 
 For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy.
 
@@ -67,7 +67,7 @@ During a code review, for up to 12 hours after its last update, Claude can't com
 
 | Mode | What happens |
 |---|---|
-| [Review](docs/guide.md#usage) | Check changes (`code`), a plan (`plan`) or files (`file`) issue by issue. |
+| [Review](docs/guide.md#usage) | Check changes (`code`), a plan (`plan`) or files (`file`) issue by issue. Medium and Low findings can stay open after approval. |
 | [Build](docs/guide.md#build-mode-the-delegate-writes-claude-reviews) | The delegate implements the spec in its own worktree. Claude reviews. |
 | [Audit](docs/guide.md#audit-mode-the-delegate-checks-without-changing-anything) | Get a one-off read-only report with evidence. |
 
@@ -77,7 +77,7 @@ During a code review, for up to 12 hours after its last update, Claude can't com
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
 - **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. Without them, a build asks for write access. agy has no enforced read-only mode. Only the prompt restricts MCP writes. The commit guard is not a sandbox. See [Security](docs/security.md).
 - **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use the MCP servers you set up there and web search, on by default in Codex. The plugin itself makes no network calls and has no telemetry. Sessions are plain files on your disk.
-- **Tested and audited.** Over 2,000 automated tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records the author's audits with Codex and agy.
+- **Tested and audited.** Over 2,000 tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records the author's audits with Codex and agy.
 
 ## Learn more
 

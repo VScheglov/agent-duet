@@ -1,12 +1,11 @@
 <p align="center"><img src="assets/banner.svg" alt="agent-duet：第二个模型逐条检查 Claude 的工作" width="830"></p>
 
-<h3 align="center">Claude 修复，Codex 复核。只有双方无法达成一致时，才需要你来决定。</h3>
+<h3 align="center">Claude 修复，Codex 复核。无法达成一致时，由你决定。</h3>
 
 <p align="center">
 Codex 或 agy 直接在 Claude Code 里审查你的改动。
-Claude 会修复每个问题，或在有异议时给出依据。审查方会对照最初的意见复核修复结果。
-双方无法达成一致时由你决定，两个按钮会分别说明每种选择的结果。
-即使审查通过，Medium 和 Low 级别的问题也可能尚未解决。报告会列出这些问题。
+Claude 会修复每个问题，或在有异议时给出依据。审查方会复核每一处修复。
+双方无法达成一致时，两个按钮会分别说明每种选择的结果。
 </p>
 
 <p align="center">
@@ -38,7 +37,7 @@ Claude 会修复每个问题，或在有异议时给出依据。审查方会对�
 
 <p align="center"><img src="assets/decision-card.zh.svg" alt="anna@example.com 应保留哪个电话？使用 CSV 中的号码或保留已保存的号码。" width="560"></p>
 
-点击选项或按 `1` 或 `2`，输入 `/duet` 退出演示。
+点击选项或按 `1` 或 `2`，然后展开 C1：测试先失败，修复后通过。输入 `/duet` 退出演示。
 
 要在 macOS 或 Linux 上进行实际审查，需要 Claude Code 2.1.300+、Node.js 22+ 和 git。请先登录 Codex CLI 或 agy。
 
@@ -68,7 +67,7 @@ Claude 会修复每个问题，或在有异议时给出依据。审查方会对�
 
 | 模式 | 工作方式 |
 |---|---|
-| [审查](docs/guide.zh-CN.md#使用) | 逐条讨论改动（`code`）、计划（`plan`）或文件（`file`）中的问题。 |
+| [审查](docs/guide.zh-CN.md#使用) | 逐条讨论改动（`code`）、计划（`plan`）或文件（`file`）中的问题。即使审查通过，Medium 和 Low 级别的问题也可能尚未解决，报告会列出它们。 |
 | [构建](docs/guide.zh-CN.md#build-模式引擎编写claude-审查) | 引擎在独立的 worktree 中实现规格，Claude 负责审查。 |
 | [审计](docs/guide.zh-CN.md#audit-模式引擎只检查不修改) | 进行一次只读检查，生成附有证据的报告。 |
 

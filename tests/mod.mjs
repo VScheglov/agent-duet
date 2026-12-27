@@ -13,7 +13,7 @@ import { testCommitHook } from './commit-hook.mjs';
 import { testCommitPane } from './commit-pane.mjs';
 import { failureCases, rerunCases, reviewReceipt } from './verification.mjs';
 import { assertRunnerCommands } from './answers.mjs';
-import { layout as captureLayout } from '../assets/capture/pane.mjs';
+import { decisionCard, layout as captureLayout } from '../assets/capture/pane.mjs';
 
 // Check every tree this suite draws, including the band, footer and open folds.
 const themeKeys = new Set(['text', 'inverseText', 'inactive', 'subtle', 'suggestion', 'remember', 'success', 'error',
@@ -2343,6 +2343,14 @@ for (const [language, names, details] of [
     await waitFor(() => engine.sounds.length === 3);
     assert.deepEqual(engine.sounds, SYNTH_SOUNDS);
     assert.equal(engine.stored.get('prefs').sound, false, 'preview preserves the muted state');
+  });
+}
+
+for (const language of ['en', 'ru', 'zh']) {
+  await test(`${language}: the decision card in the README shows the current demo`, async () => {
+    const file = `assets/decision-card${language === 'en' ? '' : `.${language}`}.svg`;
+    assert.ok(fs.readFileSync(path.join(HERE, '..', file), 'utf8') === await decisionCard(compiled, tmp, language),
+      `${file} is out of date, run node assets/capture/pane.mjs --cards`);
   });
 }
 

@@ -449,7 +449,8 @@ ${frames.join('\n')}
 
 // ---------------------------------------------------------------- main
 
-async function decisionCard(compiled, tmp, language) {
+const cardFile = (language) => TEXT[language].file.replace('duet-pane', 'decision-card');
+export async function decisionCard(compiled, tmp, language) {
   const columns = 64;
   const engine = await boot(compiled, {
     options: { language }, cwd: tmp, root: ROOT,
@@ -473,12 +474,11 @@ async function decisionCard(compiled, tmp, language) {
   const body = layout({ ...pane, children }, columns * CELL);
   const width = Math.ceil(columns * CELL + 2 * PAD);
   const height = Math.ceil(body.h + 2 * PAD);
-  const file = TEXT[language].file.replace('duet-pane', 'decision-card');
-  fs.writeFileSync(path.join(HERE, '..', file), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="700" height="${Math.round(700 * height / width)}" xml:space="preserve" font-family="Menlo, Consolas, monospace">
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="700" height="${Math.round(700 * height / width)}" xml:space="preserve" font-family="Menlo, Consolas, monospace">
 ${rect(width, height, '#0d1117', '#30363d', 12)}
 ${place(body, PAD, PAD)}
 </svg>
-`);
+`;
 }
 
 async function capture(language) {
@@ -530,7 +530,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const tmp = fs.mkdtempSync(path.join(HERE, '.cards-'));
     try {
       const compiled = compile(path.join(ROOT, 'hooks', 'register.tsx'), tmp);
-      for (const language of Object.keys(TEXT)) await decisionCard(compiled, tmp, language);
+      for (const language of Object.keys(TEXT)) fs.writeFileSync(path.join(HERE, '..', cardFile(language)), await decisionCard(compiled, tmp, language));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

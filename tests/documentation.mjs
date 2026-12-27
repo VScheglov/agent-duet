@@ -96,7 +96,7 @@ export function documentation() {
   for (const file of readmes) {
     assert.deepEqual(headings(file).map(h => h[1]), ['##', '##', '##', '##'], file);
     const [intro, start, modes, trust, more] = read(file).split(/^## .+$/m);
-    assert.match(intro, /Medium.*Low/);
+    assert.match(modes, /Medium.*Low/);
     assert.match(start, /\/plugin install[^]*\/duet demo[^]*`1`.*`2`.*`\/duet`[^]*\/duet doctor[^]*\/agent-duet code/);
     const animation = read(/src="(assets\/duet-review[^"]*\.svg)"/.exec(intro)[1]);
     assert.match(animation, /exit 1<[^]*exit 0<[^]*\/duet verify<[^]*Cannot find module/, file);
