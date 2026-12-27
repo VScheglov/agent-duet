@@ -38,7 +38,7 @@ The pane images in the [pane guide](pane.md) are generated, not screenshots: `ES
 node tests/run.mjs
 node tests/mod.mjs
 claude plugin test .
-claude plugin validate .
+claude plugin validate . --strict
 ```
 
 Run these from the plugin directory. All four also run in GitHub Actions (`.github/workflows/tests.yml`) on Linux. The author runs them on macOS before every release.

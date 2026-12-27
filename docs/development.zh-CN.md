@@ -38,7 +38,7 @@ Claude Code 会自动加载 `~/.claude/skills/agent-duet` 中的克隆，无需�
 node tests/run.mjs
 node tests/mod.mjs
 claude plugin test .
-claude plugin validate .
+claude plugin validate . --strict
 ```
 
 在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 Linux 上运行这四条命令。每次发布前，作者会在 macOS 上运行它们。

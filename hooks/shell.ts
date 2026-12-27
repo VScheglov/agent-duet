@@ -18,7 +18,7 @@ export type GitWrite = { action: 'commit' | 'push' | 'stash'; cwd: Dir; dirs: Di
 const redirects = (): Redirects => ({ substitutions: [], docs: [], stdout: false })
 const simple = (): Simple => ({ ...redirects(), kind: 'simple', words: [], end: '' })
 const group = (body: Node[], isolated: boolean, end = ''): Group => ({ ...redirects(), kind: 'group', body, isolated, end })
-const space = (c: string) => c === ' ' || c === '\t' || c === '\r'
+const space = (c: string | undefined) => c === ' ' || c === '\t' || c === '\r'
 const boundary = (c: string) => '; &|\n()<>'.includes(c)
 const shells = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 const reserved = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!'])
@@ -57,7 +57,7 @@ class Reader {
 
   private trivia(pending: Heredoc[]) {
     while (this.at < this.text.length) {
-      const c = this.text[this.at]
+      const c = this.text[this.at]!
       if (c === '\n') {
         this.at++
         for (const doc of pending) this.heredoc(doc)
@@ -163,7 +163,7 @@ class Reader {
         cmd.end = end
         nodes.push(cmd)
         cmd = simple()
-      } else if (nodes.length && end) nodes[nodes.length - 1].end = end
+      } else if (nodes.length && end) nodes[nodes.length - 1]!.end = end
     }
     const prefix = () => cmd.words.every((w) => !w.quoted && (reserved.has(w.value) || w.value === 'time' || w.value === '-p'))
     const compound = (node: Choice | Group) => {
@@ -178,10 +178,10 @@ class Reader {
       nodes.push(node)
     }
     while (this.at < this.text.length) {
-      const c = this.text[this.at]
+      const c = this.text[this.at]!
       if (caseBody && (this.text.startsWith(';;', this.at) || this.text.startsWith(';&', this.at))) break
       if (!cmd.words.length && keywords.some((word) => this.atWord(word))) break
-      const braceEnd = this.at + 1 === this.text.length || space(this.text[this.at + 1]) || boundary(this.text[this.at + 1])
+      const braceEnd = this.at + 1 === this.text.length || space(this.text[this.at + 1]) || boundary(this.text[this.at + 1]!)
       if (stop && c === stop && (stop !== '}' || (braceEnd && !cmd.words.length))) {
         this.at++
         break
@@ -238,7 +238,7 @@ class Reader {
       } else {
         // An IO number is part of a redirection, not an argument (2>file, 3<<EOF).
         let io = this.at
-        while (io < this.text.length && /[0-9]/.test(this.text[io])) io++
+        while (io < this.text.length && /[0-9]/.test(this.text[io]!)) io++
         if (this.text[io] === '<' || this.text[io] === '>') {
           const fd = io > this.at ? Number(this.text.slice(this.at, io)) : this.text[io] === '<' ? 0 : 1
           this.at = io
@@ -278,7 +278,7 @@ class Reader {
     }
     while ('<>&|'.includes(this.text[this.at] ?? '\0')) this.at++
     while (space(this.text[this.at])) this.at++
-    if (this.at < this.text.length && !boundary(this.text[this.at])) this.word(cmd.substitutions)
+    if (this.at < this.text.length && !boundary(this.text[this.at]!)) this.word(cmd.substitutions)
   }
 
   private heredoc(doc: Heredoc) {
@@ -381,7 +381,7 @@ class Reader {
     let tilde = false
     let assignmentKey: string | undefined
     while (this.at < this.text.length) {
-      const c = this.text[this.at]
+      const c = this.text[this.at]!
       if (space(c) || boundary(c)) break
       if (c === '\\') {
         quoted = true
@@ -418,8 +418,8 @@ class Reader {
           // A quoted or escaped tilde is a literal directory name, including in assignments.
           let end = this.at + 1
           tilde = true
-          while (end < this.text.length && this.text[end] !== '/' && !space(this.text[end]) && !boundary(this.text[end])) {
-            if ('\'"\\'.includes(this.text[end++])) tilde = false
+          while (end < this.text.length && this.text[end] !== '/' && !space(this.text[end]) && !boundary(this.text[end]!)) {
+            if ('\'"\\'.includes(this.text[end++]!)) tilde = false
           }
         }
         value += c
@@ -500,14 +500,14 @@ function executable(words: Word[], ctx: Context, home: string): number {
   let leading = true
   let envAssignments = false
   while (i < words.length) {
-    const arg = words[i].value
-    const assigned = ((leading && words[i].assignment) || envAssignments) ? assignment.exec(arg) : null
+    const arg = words[i]!.value
+    const assigned = ((leading && words[i]!.assignment) || envAssignments) ? assignment.exec(arg) : null
     if (assigned) {
-      if (envKey(assigned[1])) ctx.env[assigned[1]] = { ...words[i], value: assigned[2] }
+      if (envKey(assigned[1]!)) ctx.env[assigned[1]!] = { ...words[i]!, value: assigned[2]! }
       i++
       continue
     }
-    if (!words[i].quoted && reserved.has(arg)) {
+    if (!words[i]!.quoted && reserved.has(arg)) {
       i++
       continue
     }
@@ -516,8 +516,8 @@ function executable(words: Word[], ctx: Context, home: string): number {
     if (name !== 'time') leading = false
     envAssignments = name === 'env' || name === 'sudo'
     i++
-    while (i < words.length && words[i].value.startsWith('-') && (words[i].value !== '-' || name === 'env')) {
-      const optionWord = words[i++]
+    while (i < words.length && words[i]!.value.startsWith('-') && (words[i]!.value !== '-' || name === 'env')) {
+      const optionWord = words[i++]!
       const option = optionWord.value
       if (option === '--') break
       let key = option
@@ -560,7 +560,7 @@ function gitWrite(words: Word[], at: number, ctx: Context, home: string): GitWri
   let workTree = ctx.env.GIT_WORK_TREE
   let i = at
   while (i < words.length) {
-    const word = words[i++]
+    const word = words[i++]!
     const arg = word.value
     if (arg === '--') break
     if (!arg.startsWith('-') || arg === '-') {
@@ -583,7 +583,7 @@ function gitWrite(words: Word[], at: number, ctx: Context, home: string): GitWri
   }
   const action = words[i]?.value
   if (action !== 'commit' && action !== 'push' && action !== 'stash') return null
-  if (action === 'stash' && ['list', 'show'].includes(words[i + 1]?.value)) return null
+  if (action === 'stash' && ['list', 'show'].includes(words[i + 1]?.value as string)) return null
   const repoDir = gitDir === undefined ? undefined : resolveDir(cwd, gitDir, home, true)
   const invocationDir = cwd
   if (workTree !== undefined) cwd = resolveDir(cwd, workTree, home, true)
@@ -608,17 +608,17 @@ function inspect(nodes: Node[], ctx: Context, home: string, writes: GitWrite[], 
   let exits: Exits = { success: ctx, failure: ctx }
   let previous = ''
   for (let i = 0; i < nodes.length; i++) {
-    let node = nodes[i]
+    let node = nodes[i]!
     const entry = previous === '&&' ? exits.success : previous === '||' ? exits.failure : ctx
     const pipeline = node.end === '|'
     // Each leading unquoted ! inverts the exit again (! ! cd x succeeds when cd does).
     let bangs = 0
-    if (node.kind === 'simple') while (bangs < node.words.length && !node.words[bangs].quoted && node.words[bangs].value === '!') bangs++
+    if (node.kind === 'simple') while (bangs < node.words.length && !node.words[bangs]!.quoted && node.words[bangs]!.value === '!') bangs++
     const negated = node.negated || bangs % 2 === 1
     let local = fork(entry)
     let result = inspectNode(node, local, home, writes, input)
     while (node.end === '|' && i + 1 < nodes.length) {
-      node = nodes[++i]
+      node = nodes[++i]!
       result = inspectNode(node, fork(entry), home, writes, result.output)
     }
     // All stages run in separate shells. Only their data passes from one to the next.
@@ -697,7 +697,7 @@ function inspectSimple(node: Simple, local: Context, exits: Exits, home: string,
     if (node.words.every((w) => w.assignment)) local.env = invocation.env
     return
   }
-  const name = program(words[at].value)
+  const name = program(words[at]!.value)
   const args = words.slice(at + 1)
   if (name === 'git') {
     const write = gitWrite(words, at + 1, invocation, home)
@@ -705,7 +705,7 @@ function inspectSimple(node: Simple, local: Context, exits: Exits, home: string,
   } else if (name === 'export') {
     for (const word of args) {
       const match = assignment.exec(word.value)
-      if (match && envKey(match[1])) local.env[match[1]] = { ...word, value: match[2] }
+      if (match && envKey(match[1]!)) local.env[match[1]!] = { ...word, value: match[2]! }
     }
   } else if (name === 'unset') {
     for (const word of args) if (envKey(word.value)) delete local.env[word.value]
@@ -725,9 +725,9 @@ function inspectSimple(node: Simple, local: Context, exits: Exits, home: string,
       } else if (from) {
         const rotated = [...dirs.slice(from), ...dirs.slice(0, from)]
         local.previous = local.cwd
-        local.cwd = rotated[0]
+        local.cwd = rotated[0] as Dir
         local.stack = null
-        for (let i = rotated.length - 1; i > 0; i--) local.stack = { cwd: rotated[i], next: local.stack }
+        for (let i = rotated.length - 1; i > 0; i--) local.stack = { cwd: rotated[i] as Dir, next: local.stack }
       }
       return
     }
@@ -759,7 +759,7 @@ function inspectSimple(node: Simple, local: Context, exits: Exits, home: string,
     // Prefix assignments apply while eval runs; directory changes and assignments made by the
     // evaluated code stay in this shell. Restore any temporarily shadowed environment values.
     for (let i = 0; i < at; i++) {
-      const key = words[i].assignment
+      const key = words[i]!.assignment
       if (key && envKey(key)) {
         for (const frame of [evaluated, result.success, result.failure]) {
           if (local.env[key] === undefined) delete frame.env[key]
@@ -774,8 +774,8 @@ function inspectSimple(node: Simple, local: Context, exits: Exits, home: string,
     let i = 0
     let inline = false
     let readsStdin = false
-    while (i < args.length && /^[-+]./.test(args[i].value)) {
-      const option = args[i++].value
+    while (i < args.length && /^[-+]./.test(args[i]!.value)) {
+      const option = args[i++]!.value
       if (option === '--') break
       if (/^-[^-]*c/.test(option)) {
         inline = true
@@ -785,8 +785,8 @@ function inspectSimple(node: Simple, local: Context, exits: Exits, home: string,
       if (/^-[^-]*s/.test(option)) readsStdin = true
       if (/^[-+][^-]*[oO]$/.test(option) || ['--rcfile', '--init-file'].includes(option)) i++
     }
-    if (inline && args[i]) return inspect(new Reader(args[i].value).read(), fork(invocation), home, writes, stdinScript).output
-    if (!inline && (readsStdin || i === args.length || args[i].value === '-') && stdinScript !== undefined) {
+    if (inline && args[i]) return inspect(new Reader(args[i]!.value).read(), fork(invocation), home, writes, stdinScript).output
+    if (!inline && (readsStdin || i === args.length || args[i]!.value === '-') && stdinScript !== undefined) {
       return inspect(new Reader(stdinScript).read(), fork(invocation), home, writes).output
     }
   } else if (name === 'cat' && args.every((w) => ['-', '--', '-u'].includes(w.value))) {

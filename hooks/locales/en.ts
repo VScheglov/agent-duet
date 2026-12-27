@@ -355,7 +355,7 @@ export const en = {
     toasts: 'Pop up when a round starts, you need to decide, a task finishes, or a turn fails.',
     sound: 'Play a short sound when you need to decide, a task finishes, or a turn fails.',
   },
-  prefState: (enabled: boolean) => enabled ? 'On' : 'Off',
+  prefState: (enabled: boolean): string => enabled ? 'On' : 'Off',
   soundsButton: '▶ Preview',
   noSessions: 'No agent-duet sessions found.',
   lookingIn: (root: string) => `Looking in ${root}`,

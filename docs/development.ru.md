@@ -38,7 +38,7 @@
 node tests/run.mjs
 node tests/mod.mjs
 claude plugin test .
-claude plugin validate .
+claude plugin validate . --strict
 ```
 
 Запускать из папки плагина. Все четыре команды идут и в GitHub Actions (`.github/workflows/tests.yml`) на Linux. На macOS автор запускает их перед каждым выпуском.

@@ -143,7 +143,7 @@ const unansweredByClaude = (view: DuetView) => view.kind !== 'build'
   && view.issues.some(i => i.status === 'open' && !i.parked && i.answerRound !== view.round)
 
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
-const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high
+const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high!
 
 type VerificationCheck = DuetVerification['checks'][number]
 const failedCheck = ({ outcome, confirmation }: VerificationCheck) =>
@@ -319,11 +319,11 @@ function describeCommand(raw: string) {
   // the file comes after the options (`tail -2`, `head -n 40`); a head or tail on a pipe reads no file
   const file = /git show [^\s:]+:(\S+)/.exec(cmd)?.[1]
     ?? /(?:sed -n '?[\d,;p]+'?|\bcat|\bnl -ba|\b(?:head|tail)(?:\s+-(?:[nc]\s*)?\d+)?)\s+(?!-)([^\s|;&<>]+)/.exec(cmd)?.[1]
-  if (file && lines) return locale.readsLines(tail(file), lines[1], lines[2])
+  if (file && lines) return locale.readsLines(tail(file), lines[1]!, lines[2]!)
   if (file) return locale.readsFile(tail(file))
   // rg or grep as the command it runs, not an option of another one (`npm run e2e -- --grep slow`)
   const search = /(?:^|[\s;&|(])(?:\S*\/)?(?:rg|grep)\b(?:\s+-[\w-]+)*\s+(?:'([^']+)'|"([^"]+)"|(\S+))/.exec(cmd)
-  if (search && !/--files/.test(cmd)) return locale.searches(clip(search[1] ?? search[2] ?? search[3], 40))
+  if (search && !/--files/.test(cmd)) return locale.searches(clip(search[1] ?? search[2] ?? search[3]!, 40))
   if (/\bcodex\b[\s\S]*--help/.test(cmd)) return locale.checksHelp
   const gitCmd = /\bgit (diff|log|status|blame|ls-files|rev-parse|show)\b/.exec(cmd)
   if (gitCmd) return `git ${gitCmd[1]}`
@@ -3214,9 +3214,9 @@ async function preferredLanguage($: EngineInterface) {
     if (exitCode !== 0) return ''
     const list = /^\s*\(([\s\S]*)\)\s*$/.exec(stdout)
     if (!list) return ''
-    const languages = list[1].split(',').map((entry) => entry.trim())
+    const languages = list[1]!.split(',').map((entry) => entry.trim())
     if (!languages.every((entry) => /^(?:"[a-zA-Z][a-zA-Z0-9_-]*"|[a-zA-Z][a-zA-Z0-9_-]*)$/.test(entry))) return ''
-    return languages[0].replace(/"/g, '')
+    return languages[0]!.replace(/"/g, '')
   } catch {
     // Missing commands and unreadable preferences leave English as the default.
     return ''
