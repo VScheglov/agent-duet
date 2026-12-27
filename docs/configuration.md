@@ -18,7 +18,7 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 
 ### Requirements
 
-- Claude Code 2.1.300 or newer.
+- Claude Code 2.1.326 or newer. Older versions draw the pane plainly or leave it empty.
 - An installed, signed-in engine: [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or agy (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `DIFFTWICE_CODEX_BIN` or `DIFFTWICE_AGY_BIN`.
 - To build in a project Codex does not know yet, use Codex CLI 0.169 or newer.
 - Node.js 22 or newer: the runner is a Node script.
@@ -77,7 +77,7 @@ If Git can see `DIFFTWICE_HOME` in the project’s worktree (the source reposito
 
 ## Upgrading from agent-duet
 
-The plugin was called codex-duet until 0.13.0 and agent-duet until 0.25.0. Two commands move an installed plugin to the new name and keep its settings:
+The plugin was called codex-duet until 0.13.0 and agent-duet until 0.25.0. DiffTwice needs Claude Code 2.1.326 or newer, so run `claude update` first if yours is older. Then two commands move an installed plugin to the new name and keep its settings:
 
 ```bash
 claude plugin marketplace update agent-duet

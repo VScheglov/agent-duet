@@ -90,6 +90,11 @@ export function documentation() {
   for (const title of reference) assert.equal(inventory.filter(t => t === title).length, 1, title);
 
   const readmes = ['README.md', 'README.ru.md', 'README.zh-CN.md'];
+  // One minimum Claude Code: the manifest, the README before its install command, the requirements and CI.
+  const oldest = /^>=(\d+\.\d+\.\d+)$/.exec(JSON.parse(read('.claude-plugin/plugin.json')).engines['claude-code'])[1];
+  for (const file of readmes) assert.ok(read(file).split('/plugin install')[0].includes(`Claude Code ${oldest} `), file);
+  for (const suffix of ['', '.ru', '.zh-CN']) assert.ok(read(`docs/configuration${suffix}.md`).includes(`\n- Claude Code ${oldest} `), suffix);
+  assert.ok(read('.github/workflows/tests.yml').includes(`npm install -g @anthropic-ai/claude-code@${oldest}\n`));
   assert.ok(read('README.md').trim().split(/\s+/).length < 600);
   assert.deepEqual(headings('README.md').map(h => h[2]),
     ['Try it', 'Three ways to use it', 'Why you can trust the result', 'Learn more']);

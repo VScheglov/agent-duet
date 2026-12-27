@@ -23,7 +23,7 @@ If they can't agree, two buttons show what each choice does.
 
 ## Try it
 
-Install it in Claude Code.
+Install it in Claude Code 2.1.326 or newer.
 
 ```
 /plugin install difftwice --marketplace VScheglov/difftwice
@@ -39,7 +39,7 @@ Choose a phone number in the demo. No second account or tokens needed. If the co
 
 Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/difftwice` leaves the demo.
 
-A real review needs macOS or Linux, Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex or agy.
+A real review needs macOS or Linux, Node.js 22+, git and a signed-in Codex or agy.
 
 Check your setup.
 

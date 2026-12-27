@@ -2,7 +2,7 @@
 
 Notable changes to DiffTwice, newest first. It was called agent-duet before 0.25.0 and codex-duet before 0.13.0; older entries keep the names of their time. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
-## 0.25.0 (unreleased)
+## 0.25.0 (2026-12-28)
 
 The plugin has a new name. Claude Duet is Anthropic's own agent, and several repositories are called agent-duet too. Your sessions, settings and builds [carry over](docs/configuration.md#upgrading-from-agent-duet).
 
@@ -11,6 +11,7 @@ The plugin has a new name. Claude Duet is Anthropic's own agent, and several rep
 - **agent-duet is now DiffTwice.** If you have agent-duet, [two commands](docs/configuration.md#upgrading-from-agent-duet) move it to the new name with its settings. New installations come from `VScheglov/difftwice`.
 - **Commands.** `/difftwice` opens the pane and takes `demo`, `doctor` and `verify`, like `/duet` before. `/difftwice:run` starts a review, a build or an audit, like `/agent-duet` before. If you type `/difftwice code`, you get the right command back and no turn starts.
 - **Settings** are called `DIFFTWICE_*`. The `AGENT_DUET_*` and `CODEX_DUET_*` names still work.
+- **Claude Code 2.1.326 or newer is required.** Older versions draw the pane plainly or leave it empty. On 2.1.300, the minimum until now, it stayed empty in 0.24.1 too.
 - **Saved sessions stay in their folder.** Versions 0.13.0 to 0.24.1 moved the older one on the first run. Nothing moves now.
 - **Rounds that run during the upgrade go on.** The pane shows and stops them. Commands with the old file name, `scripts/duet.mjs`, still work, and an open window keeps its tasks and the choices you made in the pane.
 

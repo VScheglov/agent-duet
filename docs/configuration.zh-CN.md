@@ -18,7 +18,7 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 
 ### 要求
 
-- Claude Code 2.1.300 或更新版本。
+- Claude Code 2.1.326 或更新版本。更早的版本只能显示简化的面板，或者完全空白。
 - 已安装并登录的引擎：[Codex CLI](https://github.com/openai/codex)，且 `codex` 在 `PATH` 中；或 agy（Antigravity CLI，已用 1.5.10 测试），且 `agy` 在 `PATH` 中。如需使用其他可执行文件，设置 `DIFFTWICE_CODEX_BIN` 或 `DIFFTWICE_AGY_BIN`。
 - 在 Codex 尚不认识的项目中构建时，需要 Codex CLI 0.169 或更高版本。
 - Node.js 22 或更新版本：运行器是一个 Node 脚本。
@@ -77,7 +77,7 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 
 ## 从 agent-duet 升级
 
-本插件在 0.13.0 之前名为 codex-duet，在 0.25.0 之前名为 agent-duet。两条命令即可把已安装的插件连同设置改为新名称：
+本插件在 0.13.0 之前名为 codex-duet，在 0.25.0 之前名为 agent-duet。DiffTwice 需要 Claude Code 2.1.326 或更新版本；如果你的版本较旧，请先运行 `claude update`。随后两条命令即可把已安装的插件连同设置改为新名称：
 
 ```bash
 claude plugin marketplace update agent-duet

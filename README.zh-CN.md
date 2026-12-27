@@ -23,7 +23,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 
 ## 试一试
 
-在 Claude Code 中安装插件。
+在 Claude Code 2.1.326 或更新版本中安装插件。
 
 ```
 /plugin install difftwice --marketplace VScheglov/difftwice
@@ -39,7 +39,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 
 点击选项或按 `1` 或 `2`，然后展开 C1：测试先失败，修复后通过。输入 `/difftwice` 退出演示。
 
-实际审查需要 macOS 或 Linux、Claude Code 2.1.300+、Node.js 22+、git，以及已登录的 Codex 或 agy。
+实际审查需要 macOS 或 Linux、Node.js 22+、git，以及已登录的 Codex 或 agy。
 
 检查配置。
 

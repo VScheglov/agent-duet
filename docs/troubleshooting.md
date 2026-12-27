@@ -4,6 +4,7 @@
 
 ## Troubleshooting
 
+- **The pane opens empty.** Your Claude Code is older than 2.1.326. Run `claude update` and start a new session. Versions before 2.1.323 install the plugin without a warning; 2.1.323 to 2.1.325 refuse it.
 - **Claude Code asks before every runner command.** Choose “don't ask again” for the command that starts with the path to `scripts/difftwice.mjs`. Avoid granting `node *`, which would allow other scripts too. See [What runs in your sessions](security.md#what-runs-in-your-sessions) for the rule covering all runner commands and its limits.
 - **`permission denied` or `env: node: No such file or directory`.** The runner may have lost its execute bit, or `node` may be available only as a shell function. Ask Claude to retry with `node` before the quoted path. To restore direct calls, make the script executable and ensure the Node.js executable is on `PATH`.
 - **Claude says it can't commit.** A code review is open for that folder. Let it finish, close it with `/difftwice close <id>` (the report is kept), or run Git yourself. If a round is running, stop it in the pane before closing. A failed or stopped review does not block commits.

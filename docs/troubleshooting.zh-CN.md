@@ -4,6 +4,7 @@
 
 ## 故障排查
 
+- **面板打开后是空白的。** Claude Code 版本低于 2.1.326。请运行 `claude update`，然后开始新会话。2.1.323 之前的版本安装插件时不会给出警告；2.1.323 至 2.1.325 会拒绝安装。
 - **每次调用运行器时 Claude Code 都会询问。** 对以 `scripts/difftwice.mjs` 的完整路径开头的命令选择“don't ask again”。请勿授权 `node *`，因为这也会允许运行其他脚本。适用于所有运行器命令的规则及其限制见[会话中运行的程序](security.zh-CN.md#会话中运行的程序)。
 - **出现 `permission denied` 或 `env: node: No such file or directory`。** 运行器可能没有执行权限，或者 `node` 仅作为 shell 函数可用。请让 Claude 在带引号的路径前加上 `node` 重试。要恢复直接调用，请为脚本添加执行权限，并确保能通过 `PATH` 找到 Node.js 可执行文件。
 - **Claude 提示无法提交。** 该目录有尚未结束的代码审查。可以等审查结束，用 `/difftwice close <id>` 关闭审查（保留报告），或自行运行 Git。如果仍有一轮在运行，请先在面板中停止。失败或已停止的审查不会阻止提交。

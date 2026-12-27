@@ -4,7 +4,7 @@
   "displayName": "DiffTwice",
   "version": "0.25.0",
   "engines": {
-    "claude-code": ">=2.1.300"
+    "claude-code": ">=2.1.326"
   },
   "description": "DiffTwice: Claude ↔ Codex or agy review, build and audit loop with per-issue negotiation and a live pane",
   "types": "./types/index.d.ts",
