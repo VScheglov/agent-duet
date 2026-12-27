@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assertRunnerCommands } from './answers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
+const TWICE = path.join(HERE, '..', 'scripts', 'difftwice.mjs');
 const matching = { status: 'matches', notes: 'checked', require: '', accept: '' };
 const review = (extra = {}) => ({ verdict: 'revise', summary: 'agy reviewed', issues: [{ id: 'C1', status: 'open', severity: 'high', title: 'Check input', body: 'Evidence', location: 'a.js:1', recommendation: 'Guard it', choice: 'Validate the input', confidence: 0.9, reply: '', path: 'a.js', line: 1, quote: 'export const a = 2;' }], request_check: matching, checks: [], gaps: [], ...extra });
 const build = { summary: 'agy implemented', request_check: matching, responses: [], questions: [], checks: [{ command: 'node --test', outcome: 'passed', note: '' }], gaps: [] };
@@ -30,9 +30,9 @@ export async function agyTests(test, parent) {
     fs.mkdirSync(agyHome);
     fs.writeFileSync(path.join(agyHome, 'settings.json'), JSON.stringify({ model: 'Gemini 3.8 Flash (High)' }));
     fs.writeFileSync(script, JSON.stringify(steps));
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT|CODEX)_DUET_/.test(key))), AGENT_DUET_HOME: home, AGENT_DUET_ENGINE: 'codex', AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGENT_DUET_AGY_HOME: agyHome, FAKE_AGY_SCRIPT: script, FAKE_AGY_STATE: callsFile, FAKE_CODEX_SCRIPT: script, FAKE_CODEX_STATE: callsFile, AGENT_DUET_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'), CODEX_HOME: path.join(dir, 'codex-home'), AGENT_DUET_MODEL: '', AGENT_DUET_EFFORT: '', AGENT_DUET_SANDBOX: 'inherit', AGENT_DUET_TIMEOUT_MIN: '', AGENT_DUET_TIMEOUT_MS: '', AGENT_DUET_KILL_GRACE_MS: '150', AGENT_DUET_POLICY: path.join(HERE, 'fixture-policy.mjs'), FIXTURE_DECISIONS: '{"1":"continue","2":"done"}', CLAUDE_CODE_SESSION_ID: '' };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:DIFFTWICE|AGENT_DUET|CODEX_DUET)_/.test(key))), DIFFTWICE_HOME: home, DIFFTWICE_ENGINE: 'codex', DIFFTWICE_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), DIFFTWICE_AGY_HOME: agyHome, FAKE_AGY_SCRIPT: script, FAKE_AGY_STATE: callsFile, FAKE_CODEX_SCRIPT: script, FAKE_CODEX_STATE: callsFile, DIFFTWICE_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'), CODEX_HOME: path.join(dir, 'codex-home'), DIFFTWICE_MODEL: '', DIFFTWICE_EFFORT: '', DIFFTWICE_SANDBOX: 'inherit', DIFFTWICE_TIMEOUT_MIN: '', DIFFTWICE_TIMEOUT_MS: '', DIFFTWICE_KILL_GRACE_MS: '150', DIFFTWICE_POLICY: path.join(HERE, 'fixture-policy.mjs'), FIXTURE_DECISIONS: '{"1":"continue","2":"done"}', CLAUDE_CODE_SESSION_ID: '' };
     const run = (args, input = '', more = {}) => {
-      const r = spawnSync(process.execPath, [DUET, ...args], { cwd, env: { ...env, ...more }, input, encoding: 'utf8' });
+      const r = spawnSync(process.execPath, [TWICE, ...args], { cwd, env: { ...env, ...more }, input, encoding: 'utf8' });
       assertRunnerCommands(r.stdout);
       return { code: r.status, out: r.stdout, err: r.stderr };
     };
@@ -336,23 +336,23 @@ export async function agyTests(test, parent) {
     }
   });
 
-  await test('AGENT_DUET_MODEL and AGENT_DUET_EFFORT apply to the default engine only', () => {
-    const codexModel = { AGENT_DUET_MODEL: 'gpt-6-luna', AGENT_DUET_EFFORT: 'ultra' };
+  await test('DIFFTWICE_MODEL and DIFFTWICE_EFFORT apply to the default engine only', () => {
+    const codexModel = { DIFFTWICE_MODEL: 'gpt-6-luna', DIFFTWICE_EFFORT: 'ultra' };
     const x = setup([{ reply: review() }]);
     const r = x.run(start('plan'), '', codexModel);
     assert.equal(r.code, 0, r.err);
-    assert.match(r.err, /AGENT_DUET_MODEL and AGENT_DUET_EFFORT set the default for codex, not for agy/);
+    assert.match(r.err, /DIFFTWICE_MODEL and DIFFTWICE_EFFORT set the default for codex, not for agy/);
     assert.match(r.out, /^Model: gemini-3\.8-flash-high \(config\)/m);
     // The same variables still choose the model once agy is the default engine.
     const y = setup([{ reply: review() }]);
-    const chosen = y.run(start('plan'), '', { AGENT_DUET_ENGINE: 'agy', AGENT_DUET_MODEL: 'gemini-4-carbon-high' });
+    const chosen = y.run(start('plan'), '', { DIFFTWICE_ENGINE: 'agy', DIFFTWICE_MODEL: 'gemini-4-carbon-high' });
     assert.equal(chosen.code, 0, chosen.err);
     assert.doesNotMatch(chosen.err, /set the default|sets the default/);
     assert.match(chosen.out, /^Model: gemini-4-carbon-high · high/m);
     // And the other way round: an agy model does not stop Codex.
     const z = setup([{ reply: review() }]);
     const codex = z.run(['start', '--engine', 'codex', '--kind', 'plan', '--subject', 'plan.md'], '',
-      { AGENT_DUET_ENGINE: 'agy', CODEX_DUET_MODEL: 'gemini-4-carbon-high', AGENT_DUET_MODEL: undefined });
+      { DIFFTWICE_ENGINE: 'agy', CODEX_DUET_MODEL: 'gemini-4-carbon-high', DIFFTWICE_MODEL: undefined });
     assert.equal(codex.code, 0, codex.err);
     assert.match(codex.err, /CODEX_DUET_MODEL sets the default for agy, not for codex/);
     assert.ok(!z.calls()[0].args.includes('gemini-4-carbon-high'));
@@ -610,7 +610,7 @@ export async function agyTests(test, parent) {
       const x = setup([{ reply: review() }, { reply: review({ verdict: 'approve', issues: [] }) }]);
       const external = path.join(root, `external-${serial}.md`);
       fs.writeFileSync(external, 'outside document');
-      const r = x.run(['start', '--kind', 'file', '--subject', external, '--sandbox', sandbox], '', { AGENT_DUET_ENGINE: 'agy' });
+      const r = x.run(['start', '--kind', 'file', '--subject', external, '--sandbox', sandbox], '', { DIFFTWICE_ENGINE: 'agy' });
       assert.equal(r.code, 0, r.err);
       const a = x.calls()[0].args;
       assert.equal(a[a.indexOf('--add-dir') + 1], root);
@@ -724,9 +724,9 @@ export async function agyTests(test, parent) {
     const rerun = { command: 'node repro.mjs', outcome: 'passed', issue: 'C1', note: '' };
     const issues = [{ ...review().issues[0], status: 'resolved' }];
     const x = setup([
-      { reply: review({ checks }), commands: checks.map(({ command }) => ({ command, exit_code: 1, cwd: '/tmp/duet-review.abc12345/tree' })) },
+      { reply: review({ checks }), commands: checks.map(({ command }) => ({ command, exit_code: 1, cwd: '/tmp/difftwice-review.abc12345/tree' })) },
       { reply: review({ verdict: 'approve', issues, checks: [rerun] }),
-        commands: [{ command: rerun.command, exit_code: 0, cwd: '/tmp/duet-review.def67890/tree' }] },
+        commands: [{ command: rerun.command, exit_code: 0, cwd: '/tmp/difftwice-review.def67890/tree' }] },
     ]);
     const result = x.run(start('code'));
     assert.equal(result.code, 0, result.err);
@@ -769,9 +769,9 @@ export async function agyTests(test, parent) {
     for (const cancel of [false, true]) {
       const x = setup([{ hang: true }, { reply: review() }]);
       let r;
-      if (!cancel) r = x.run(start('plan'), '', { AGENT_DUET_TIMEOUT_MS: '500' });
+      if (!cancel) r = x.run(start('plan'), '', { DIFFTWICE_TIMEOUT_MS: '500' });
       else r = await new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [DUET, ...start('plan')], { cwd: x.cwd, env: x.env });
+        const child = spawn(process.execPath, [TWICE, ...start('plan')], { cwd: x.cwd, env: x.env });
         let out = '', err = '';
         child.stdout.on('data', (d) => { out += d; });
         child.stderr.on('data', (d) => { err += d; });
@@ -833,7 +833,7 @@ export async function agyTests(test, parent) {
     const exited = new Promise(resolve => writer.once('exit', resolve));
     try {
       const line = new RegExp(`^  ${writer.pid} node(?:js)?$`, 'm');
-      const failed = x.run(['review', '--session', id, '--issues', '-'], JSON.stringify(review()), { AGENT_DUET_TIMEOUT_MS: '500' });
+      const failed = x.run(['review', '--session', id, '--issues', '-'], JSON.stringify(review()), { DIFFTWICE_TIMEOUT_MS: '500' });
       assert.equal(failed.code, 1, failed.err);
       assert.match(failed.err, line);
       assert.match(x.state().pending.error, /500 ms/);
@@ -854,7 +854,7 @@ export async function agyTests(test, parent) {
     const original = x.state().codex.threadId;
     const sid = x.state().id;
     const input = JSON.stringify({ changes: 'fixed', responses: [{ id: 'C1', action: 'fixed', note: 'fixed' }] });
-    const interrupted = x.run(['reply', '--session', sid, '--responses', '-'], input, { AGENT_DUET_TIMEOUT_MS: '500' });
+    const interrupted = x.run(['reply', '--session', sid, '--responses', '-'], input, { DIFFTWICE_TIMEOUT_MS: '500' });
     assert.equal(interrupted.code, 1);
     const retry = x.run(['retry', '--session', sid, '--fresh']);
     assert.equal(retry.code, 0, retry.err);
@@ -894,7 +894,7 @@ export async function agyTests(test, parent) {
       const x = setup([{ reply: build }, { hang: true }, { reply: build }]);
       assert.equal(x.run(start('build'), "# Implement\n## Owner's request\n> Preserve all rows\n").code, 0);
       const sid = x.state().id;
-      assert.equal(x.run(['review', '--session', sid, '--issues', '-'], JSON.stringify(review()), { AGENT_DUET_TIMEOUT_MS: '500' }).code, 1);
+      assert.equal(x.run(['review', '--session', sid, '--issues', '-'], JSON.stringify(review()), { DIFFTWICE_TIMEOUT_MS: '500' }).code, 1);
       if (!fresh) fs.rmSync(path.join(x.agyHome, 'conversations', `${x.state().pending.threadId}.db`));
       const r = x.run(['retry', '--session', sid, ...(fresh ? ['--fresh'] : [])]);
       assert.equal(r.code, 0, r.err);
@@ -925,7 +925,7 @@ export async function agyTests(test, parent) {
     fs.writeFileSync(path.join(x.cwd, 'a.js'), 'export const a = 1;\n');
     fs.rmSync(path.join(x.cwd, 'plan.md'));
     const sid = x.state().id;
-    const r = x.run(['reply', '--session', sid, '--responses', '-'], JSON.stringify({ responses: [{ id: 'C1', action: 'fixed', note: 'reverted everything' }] }), { AGENT_DUET_TIMEOUT_MS: '500' });
+    const r = x.run(['reply', '--session', sid, '--responses', '-'], JSON.stringify({ responses: [{ id: 'C1', action: 'fixed', note: 'reverted everything' }] }), { DIFFTWICE_TIMEOUT_MS: '500' });
     assert.equal(r.code, 1);
     const retry = x.run(['retry', '--session', sid, '--fresh']);
     assert.equal(retry.code, 0, retry.err);
@@ -947,21 +947,21 @@ export async function agyTests(test, parent) {
   await test('agy: spawn failure is retryable and process cleanup also reaps descendants', () => {
     const x = setup([{ reply: review() }]);
     const bin = path.join(x.cwd, 'no-agy');
-    const missing = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: bin });
+    const missing = x.run(start('plan'), '', { DIFFTWICE_AGY_BIN: bin });
     assert.equal(missing.code, 2);
     assert.match(missing.err, /no-agy.*--engine codex.*doctor/);
-    assert.ok(missing.err.includes(`Run "${DUET}" doctor.`));
+    assert.ok(missing.err.includes(`Run "${TWICE}" doctor.`));
     assert.deepEqual(x.ids(), []);
     // An executable with a missing interpreter passes preflight but fails at spawn.
     fs.writeFileSync(bin, '#!/no-such-agy-interpreter\n', { mode: 0o755 });
-    const failed = x.run(start('plan'), '', { AGENT_DUET_AGY_BIN: bin });
+    const failed = x.run(start('plan'), '', { DIFFTWICE_AGY_BIN: bin });
     assert.equal(failed.code, 1);
     assert.match(x.state().pending.error, /cannot run.*no-agy.*ENOENT.*doctor/);
-    assert.ok(failed.err.includes(`Run "${DUET}" doctor.`), failed.err);
+    assert.ok(failed.err.includes(`Run "${TWICE}" doctor.`), failed.err);
     assert.equal(x.run(['retry', '--session', x.state().id]).code, 0);
     for (const [hang, descendant] of [[true, 'stdout'], [true, 'quiet'], [false, 'stdout'], [false, 'quiet']]) {
       const y = setup([{ reply: review(), hang, descendant, ignoreTerm: true, commands: [{ command: 'node --test', completed: false }] }]);
-      const r = y.run(start('plan'), '', { AGENT_DUET_TIMEOUT_MS: '500' });
+      const r = y.run(start('plan'), '', { DIFFTWICE_TIMEOUT_MS: '500' });
       assert.equal(r.code, hang ? 1 : 0, r.err);
       if (hang) assert.doesNotMatch(y.state().pending.error, /MCP servers/);
       const pids = fs.readFileSync(`${y.callsFile}.pids`, 'utf8').trim().split('\n').map(Number);
@@ -979,7 +979,7 @@ export async function agyTests(test, parent) {
     const refused = x.run(['retry', '--session', s.id, '--engine', 'agy']);
     assert.equal(refused.code, 2);
     assert.match(refused.err, /engine codex/);
-    const rr = x.run(['reply', '--session', s.id, '--responses', '-'], JSON.stringify({ responses: [{ id: 'C1', action: 'fixed', note: 'fixed' }] }), { AGENT_DUET_ENGINE: 'agy' });
+    const rr = x.run(['reply', '--session', s.id, '--responses', '-'], JSON.stringify({ responses: [{ id: 'C1', action: 'fixed', note: 'fixed' }] }), { DIFFTWICE_ENGINE: 'agy' });
     assert.equal(rr.code, 0, rr.err);
     assert.match(rr.out, /Codex verdict/);
     assert.deepEqual(x.calls()[1].args.slice(0, 3), ['exec', 'resume', s.codex.threadId]);
@@ -988,9 +988,9 @@ export async function agyTests(test, parent) {
   await test('agy: Codex and agy turns use the same queue slots', async () => {
     const x = setup([{ hang: true }]);
     const y = setup([{ reply: review() }]);
-    const shared = { AGENT_DUET_HOME: x.home, AGENT_DUET_MAX_PARALLEL: '1', AGENT_DUET_QUEUE_POLL_MS: '25' };
+    const shared = { DIFFTWICE_HOME: x.home, DIFFTWICE_MAX_PARALLEL: '1', DIFFTWICE_QUEUE_POLL_MS: '25' };
     const launch = (fixture, args, extra) => {
-      const child = spawn(process.execPath, [DUET, ...args], { cwd: fixture.cwd, env: { ...fixture.env, ...shared, ...extra } });
+      const child = spawn(process.execPath, [TWICE, ...args], { cwd: fixture.cwd, env: { ...fixture.env, ...shared, ...extra } });
       let err = '';
       child.stderr.on('data', (data) => { err += data; });
       child.stdout.resume();
@@ -1027,7 +1027,7 @@ export async function agyTests(test, parent) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-agy-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'difftwice-agy-'));
   try {
     await agyTests(async (name, fn) => { await fn(); console.log(`ok - ${name}`); }, tmp);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

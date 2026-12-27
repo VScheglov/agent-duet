@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    you(["You"]) -->|"/agent-duet code"| review["Delegate reviews:<br/>issues C1…Cn"]
+    you(["You"]) -->|"/difftwice:run code"| review["Delegate reviews:<br/>issues C1…Cn"]
     review --> answer["Claude answers each issue:<br/>fixed · disputed · needs you"]
     answer --> recheck{"Delegate<br/>re-checks"}
     recheck -->|"another round needed"| answer
@@ -17,11 +17,11 @@ flowchart LR
 
 A script, not a model, owns the mechanics: the delegate's turns, the issue ledger, the snapshots and the [stop rules](#stop-policy-scriptspolicymjs). The models supply the judgment. In build mode the roles swap: the delegate writes, Claude raises the issues.
 
-The plugin has two parts. The **runner** (`scripts/duet.mjs`) runs the delegate's turns and keeps each session's record; Claude runs it for you. A Claude Code **module** (`hooks/register.tsx`) draws the pane, the status band and the notifications, and adds the loop and commit hooks.
+The plugin has two parts. The **runner** (`scripts/difftwice.mjs`) runs the delegate's turns and keeps each session's record; Claude runs it for you. A Claude Code **module** (`hooks/register.tsx`) draws the pane, the status band and the notifications, and adds the loop and commit hooks.
 
 ## Why
 
-Another model catches what the first one missed. Getting that second opinion usually means copying a diff into another chat, pasting the answer back, and refereeing the argument yourself. agent-duet runs the whole loop inside Claude Code:
+Another model catches what the first one missed. Getting that second opinion usually means copying a diff into another chat, pasting the answer back, and refereeing the argument yourself. DiffTwice runs the whole loop inside Claude Code:
 
 - **No copy-paste.** Claude hands your plan, diff or files to the delegate (Codex or agy) and gets structured issues back.
 - **Every issue is tracked.** Claude can fix it, dispute it with evidence or leave it for you to decide. The report includes issues that stay open.
@@ -30,26 +30,26 @@ Another model catches what the first one missed. Getting that second opinion usu
 
 ## First run in a minute
 
-Run `/duet demo` to try a review at the end of round 3. Choose the phone number from the CSV or keep the saved one. The example needs no second account, uses no tokens and leaves your project untouched. Run `/duet doctor` to check your setup.
+Run `/difftwice demo` to try a review at the end of round 3. Choose the phone number from the CSV or keep the saved one. The example needs no second account, uses no tokens and leaves your project untouched. Run `/difftwice doctor` to check your setup.
 
 1. Change something in a git repository, then tell Claude Code:
 
    ```
-   /agent-duet code
+   /difftwice:run code
    ```
 
    Plain language works too: “have Codex review this”.
-2. Claude says what goes to the delegate and starts the round in the background. `/duet` opens the live pane.
+2. Claude says what goes to the delegate and starts the round in the background. `/difftwice` opens the live pane.
 3. If another round is needed, Claude answers the open issues and sends the replies back for review. A deadlock comes to you with both positions and two buttons.
 4. The report lists what changed, what the delegate withdrew and any Medium or Low findings still open after approval.
 
 More to try:
 
 ```
-/agent-duet plan     review the plan before any code is written
-/agent-duet build    the delegate implements a task in its own worktree, Claude reviews
-/agent-duet audit    a read-only audit with a report of findings
-/agent-duet code --engine agy    the same with agy instead of Codex
+/difftwice:run plan     review the plan before any code is written
+/difftwice:run build    the delegate implements a task in its own worktree, Claude reviews
+/difftwice:run audit    a read-only audit with a report of findings
+/difftwice:run code --engine agy    the same with agy instead of Codex
 ```
 
 Every command and option is in [Usage](#usage).
@@ -62,41 +62,41 @@ Every command and option is in [Usage](#usage).
 | **Build**: the delegate implements Claude's specification in its own worktree and branch | [Build mode](#build-mode-the-delegate-writes-claude-reviews) |
 | **Audit**: a one-off read-only report with evidence | [Audit mode](#audit-mode-the-delegate-checks-without-changing-anything) |
 | **Two engines**, Codex or agy, chosen per session | [Engine differences](engines.md#engine-differences) |
-| **A live pane**, a line above the prompt, notifications and sounds | [The `/duet` pane](pane.md#the-duet-pane-and-safeguards) |
+| **A live pane**, a line above the prompt, notifications and sounds | [The `/difftwice` pane](pane.md#the-difftwice-pane-and-safeguards) |
 | **Long turns**: hours per round, resume after an interruption, several tasks in a queue | [Long turns, retries and parallel tasks](#long-turns-retries-and-parallel-tasks) |
 | **Checks on what both sides claim**: your request, the approved content, quotes, test runs | [Verification and integrity checks](verification.md#verification-and-integrity-checks) |
 | **A commit guard** during code review, for up to 12 hours after the last update | [Git write guard](pane.md#git-write-guard) |
 | **Three interface languages**: English, Russian, Simplified Chinese | [Language](pane.md#language) |
 
-**Token counts.** Open **Details** in `/duet` for task totals and the delegate's usage in each round. In `227k tokens + 5.1M cached`, the first number counts uncached input plus output. The second counts cache reads. Continuing the same conversation includes earlier attempts in that round. An attempt abandoned with `retry --fresh` is excluded. These counts do not measure the cost.
+**Token counts.** Open **Details** in `/difftwice` for task totals and the delegate's usage in each round. In `227k tokens + 5.1M cached`, the first number counts uncached input plus output. The second counts cache reads. Continuing the same conversation includes earlier attempts in that round. An attempt abandoned with `retry --fresh` is excluded. These counts do not measure the cost.
 
 Claude's total includes only turns that began while the task was waiting for Claude, including subagent turns. After 12 hours without a task update, the pane considers the task inactive and stops counting new turns until it resumes. Writing the specification and turns triggered by your decision are excluded. An unrelated question asked during a counted turn is included. `≥` means the count is incomplete, for example when several tasks were waiting for Claude at once.
 
 ## Usage
 
 ```
-/agent-duet plan                      review the plan from plan mode or the conversation
-/agent-duet code                      review uncommitted changes, including untracked files
-/agent-duet code --base main          review the whole branch since its merge-base with main
-/agent-duet file docs/spec.md         review any files: test cases, SQL, specs, configuration
-/agent-duet build                     have the delegate implement a task in its own worktree
-/agent-duet audit                     one-off read-only audit with a report of findings
-/agent-duet code -- check migrations  text after `--` sets the review focus
-/agent-duet code --engine agy         choose agy when starting a session
-/agent-duet status                    current progress, also after context compaction
-/duet                                 # Open the live pane
-/duet verify                          # Compare files and commits with the approved version
-/duet demo                            # Try the built-in example
-/duet doctor                          # Check your setup
+/difftwice:run plan                      review the plan from plan mode or the conversation
+/difftwice:run code                      review uncommitted changes, including untracked files
+/difftwice:run code --base main          review the whole branch since its merge-base with main
+/difftwice:run file docs/spec.md         review any files: test cases, SQL, specs, configuration
+/difftwice:run build                     have the delegate implement a task in its own worktree
+/difftwice:run audit                     one-off read-only audit with a report of findings
+/difftwice:run code -- check migrations  text after `--` sets the review focus
+/difftwice:run code --engine agy         choose agy when starting a session
+/difftwice:run status                    current progress, also after context compaction
+/difftwice                                 # Open the live pane
+/difftwice verify                          # Compare files and commits with the approved version
+/difftwice demo                            # Try the built-in example
+/difftwice doctor                          # Check your setup
 ```
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.
 
-`"<base>/scripts/duet.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
+`"<base>/scripts/difftwice.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
 
 The engine check includes the sandbox mode and its source. The timeout check includes the per-turn limit and its source. Invalid settings and conflicting Codex permissions fail the check. A missing default engine fails its installation check. A missing optional engine gets `info` and leaves the exit code unchanged. For agy, `doctor` checks effort levels and conflicts with a fixed model level offline.
 
-`doctor` shows the model and effort and their sources. The default engine uses `AGENT_DUET_*` before `CODEX_DUET_*`, then its own settings. For Codex, these include the `.codex/config.toml` of a project you trust. With a populated Codex cache, an unknown model selected through the environment or an incompatible effort fails the check when Codex is the default. When agy is the default, Codex model problems only give warnings. If a model from `config.toml` is missing from the cache, `doctor` warns that it cannot verify the model. You can still start a turn with your provider. Explicit selections through `--model` or the environment must be in the cache when it is populated. `doctor` never runs agy to validate its model. If only the index differs from HEAD, the working files have nothing to review and `doctor` explains how to review the staged version.
+`doctor` shows the model and effort and their sources. The default engine uses `DIFFTWICE_*`, then the [older names](configuration.md#environment-variables), then its own settings. For Codex, these include the `.codex/config.toml` of a project you trust. With a populated Codex cache, an unknown model selected through the environment or an incompatible effort fails the check when Codex is the default. When agy is the default, Codex model problems only give warnings. If a model from `config.toml` is missing from the cache, `doctor` warns that it cannot verify the model. You can still start a turn with your provider. Explicit selections through `--model` or the environment must be in the cache when it is populated. `doctor` never runs agy to validate its model. If only the index differs from HEAD, the working files have nothing to review and `doctor` explains how to review the staged version.
 
 **Who runs what.** You talk to Claude, and Claude drives each session through the runner's subcommands: `start`, `reply`, `review`, `retry`, `verify`, `finish`, `discard` and `status`. Where this guide mentions one of them, Claude runs it for you: just ask, for example “retry the interrupted turn” or “finish the build”.
 
@@ -104,7 +104,7 @@ Run `list` from the source repository or the build worktree to find a build. If 
 
 In `plan`, `code` and `file`, Claude passes the text after `--` as `--focus`. For a build, put the focus in the specification. For an audit, put it in the task. Both modes refuse `--focus`.
 
-**Engine.** It is chosen when a session starts, with `--engine codex|agy`. Without the option, `AGENT_DUET_ENGINE` applies, then `codex`. A session keeps its engine: `reply`, `review` and `retry` cannot change it, so start a new session to use the other one. Sessions from before 0.12.0 have no engine field and stay Codex sessions.
+**Engine.** It is chosen when a session starts, with `--engine codex|agy`. Without the option, `DIFFTWICE_ENGINE` applies, then `codex`. A session keeps its engine: `reply`, `review` and `retry` cannot change it, so start a new session to use the other one. Sessions from before 0.12.0 have no engine field and stay Codex sessions.
 
 **Start options for both engines.** Every mode accepts `--engine`, `--language`, `--model`, `--effort` and `--timeout-min` (per turn, unlimited by default). Reviews and builds also accept `--max-rounds N` (default 10) and `--sandbox` (default `inherit`). An audit takes one turn, rejects `--max-rounds` and allows only `read-only` for `--sandbox`. To change the sandbox mode, start a new session. Model, effort and timeout can change on `reply`, `review` or `retry`. How each engine reads them is in [Engine differences](engines.md#engine-differences).
 
@@ -155,15 +155,15 @@ The thresholds are the `MAX_DISPUTES`, `MAX_FAILED_FIXES` and `STALL_ROUNDS` con
 ## Build mode: the delegate writes, Claude reviews
 
 ```
-/agent-duet build                     “delegate to Codex …”, “have Codex implement …”
-/agent-duet build --engine agy        “delegate to agy …”, “have agy implement …”
+/difftwice:run build                     “delegate to Codex …”, “have Codex implement …”
+/difftwice:run build --engine agy        “delegate to agy …”, “have agy implement …”
 ```
 
 1. Claude writes a specification: goal, scope, constraints, acceptance criteria and how to test.
-2. The runner creates an `agent-duet/<id>` branch in a separate worktree from HEAD. Your working tree is untouched, and the delegate does not see uncommitted changes.
+2. The runner creates an `difftwice/<id>` branch in a separate worktree from HEAD. Your working tree is untouched, and the delegate does not see uncommitted changes.
 3. The delegate implements, runs tests, and reports what it did, what it checked and what remains uncertain.
-4. Claude reviews the round's diff, runs the tests in the worktree itself, and raises issues C1…Cn. The delegate fixes or disputes them. The [stop policy](#stop-policy-scriptspolicymjs) is the same as in a review; deadlocks come to you (and to the `/duet` pane).
-5. When everything is agreed and you approve, `finish` commits the work on the branch and removes the worktree; you merge the branch yourself. A title in Conventional Commits form (`feat: …`, `fix(scope)!: …`) becomes the commit subject as written; any other title gets the `agent-duet: ` prefix unless it already has it. The commit body names the engine that implemented the work and credits Claude's review. `discard` deletes both the worktree and the branch.
+4. Claude reviews the round's diff, runs the tests in the worktree itself, and raises issues C1…Cn. The delegate fixes or disputes them. The [stop policy](#stop-policy-scriptspolicymjs) is the same as in a review; deadlocks come to you (and to the `/difftwice` pane).
+5. When everything is agreed and you approve, `finish` commits the work on the branch and removes the worktree; you merge the branch yourself. A title in Conventional Commits form (`feat: …`, `fix(scope)!: …`) becomes the commit subject as written; any other title gets the `difftwice: ` prefix unless it already has it. The commit body names the engine that implemented the work and credits Claude's review. `discard` deletes both the worktree and the branch.
 
 The runner checks that the registered worktree is on the build branch at the expected commit before recording a review, starting a delegate turn, finishing or discarding. If this check fails after the turn gets its queue slot, restore the checkout and run `retry`. After a stopped or failed turn, you can also end as is if the worktree matches the last reviewed snapshot and no saved answer is waiting. If files differ, the runner lists them. Choose `retry`, `finish --unreviewed` or `discard`. Discard refuses finished and previously discarded builds.
 
@@ -187,15 +187,15 @@ The comparison between a commit and the approved version, new in [0.24.0](../CHA
 
 Claude wrote down how to reproduce it and proposed another rule: look at what each `git commit` itself changed. In round 2 Codex fixed the issue and found more cases on its own, such as a branch switch within the same second. Claude called one of its choices better than the proposal, checked all the cases again and closed the issue. [Tests](../tests/commits.mjs) cover them now.
 
-The approved files match [the commit](https://github.com/VScheglov/agent-duet/commit/c934b86bf35c60de9db72b4b48c4dca62bc1d917) exactly.
+The approved files match [the commit](https://github.com/VScheglov/difftwice/commit/c934b86bf35c60de9db72b4b48c4dca62bc1d917) exactly.
 
 **What the loop missed.** The verification label stayed `partial`, because the command log could not confirm every check. After the release a separate Codex audit found that the pane said “Ready to commit” when only some of the approved files were staged. That is fixed in 0.24.1.
 
 ## Audit mode: the delegate checks without changing anything
 
 ```
-/agent-duet audit                     “audit this with Codex …”, “have Codex check … and report back”
-/agent-duet audit --engine agy        “audit this with agy …”
+/difftwice:run audit                     “audit this with Codex …”, “have Codex check … and report back”
+/difftwice:run audit --engine agy        “audit this with agy …”
 ```
 
 A one-off report without negotiation: audit code, data, a reference document or a policy, without Claude spending tokens on answering every finding. Review mode fits poorly when Claude may not change the subject on its own, such as a reference document that changes only with your approval: almost every finding would come back to you. Build mode does not fit either, because an audit must not change anything.
@@ -205,7 +205,7 @@ A one-off report without negotiation: audit code, data, a reference document or 
 3. One turn produces a summary, findings A1…An (severity, location, evidence, recommendation, confidence), and what was and was not checked. Claude's summary gives one line per finding; everything else is in the session's `report.md`.
 4. There is nothing to answer: `reply` and `review` refuse an audit. For another angle, start a new audit with a sharper task. Findings remain the delegate's claims: before relying on one, Claude checks it or tells you it is unverified.
 
-The queue, the `/duet` pane (summary and findings), per-turn limits and `retry` work as in the other modes.
+The queue, the `/difftwice` pane (summary and findings), per-turn limits and `retry` work as in the other modes.
 
 ## Long turns, retries and parallel tasks
 
@@ -215,4 +215,4 @@ The queue, the `/duet` pane (summary and findings), per-turn limits and `retry` 
 
 If a turn fails, stops, is cancelled in the queue or loses its runner, check `status`. After at least one completed round you can ask Claude to **End as is** when that option appears. Earlier answers stand and the report lists unchecked fixes. For code, review any files changed during the attempt before accepting them. If a build answer was saved, `retry` records it without another paid turn.
 
-**Several tasks at once.** You can delegate several tasks; every build gets its own worktree and branch. At most ten delegate turns run at once on the machine (`AGENT_DUET_MAX_PARALLEL`); the rest wait in order in the queue (phase `queued`) and start by themselves when a slot frees up. Each running turn starts every MCP server in its engine's configuration, so ten tasks without a queue can mean hundreds of processes. A slot is held only while the delegate works, not while Claude reviews. In unattended sessions, queue time counts toward the background command limit.
+**Several tasks at once.** You can delegate several tasks; every build gets its own worktree and branch. At most ten delegate turns run at once on the machine (`DIFFTWICE_MAX_PARALLEL`); the rest wait in order in the queue (phase `queued`) and start by themselves when a slot frees up. Each running turn starts every MCP server in its engine's configuration, so ten tasks without a queue can mean hundreds of processes. A slot is held only while the delegate works, not while Claude reviews. In unattended sessions, queue time counts toward the background command limit.

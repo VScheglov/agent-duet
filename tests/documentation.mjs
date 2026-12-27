@@ -35,7 +35,7 @@ const reference = [
   'Audit mode: the delegate checks without changing anything',
   'Long turns, retries and parallel tasks',
   'Verification and integrity checks',
-  'The `/duet` pane and safeguards',
+  'The `/difftwice` pane and safeguards',
   'Keeping the loop going',
   'Git write guard',
   'Context after compaction',
@@ -48,7 +48,7 @@ const reference = [
   'Security',
   'File layout',
   'Environment variables',
-  'Upgrading from codex-duet',
+  'Upgrading from agent-duet',
   'Troubleshooting',
   'agy (tested with 1.5.10)',
   'Codex CLI pitfalls (0.159)',
@@ -59,20 +59,20 @@ const reference = [
 ];
 
 export function documentation() {
-  const skill = read('SKILL.md');
-  const runner = '"${CLAUDE_SKILL_DIR}/scripts/duet.mjs"';
+  const skill = read('skills/run/SKILL.md');
+  const runner = '"${CLAUDE_PLUGIN_ROOT}/scripts/difftwice.mjs"';
   assert.deepEqual(skill.match(/^allowed-tools:.+$/gm), [`allowed-tools: Bash(${runner} *) Bash(node ${runner} *)`]);
   const files = dir => fs.readdirSync(path.join(root, dir), { recursive: true })
     .filter(name => name.endsWith('.md')).map(name => path.join(dir, name));
   const docs = files('docs');
-  for (const file of ['SKILL.md', ...files('references'), ...docs]) {
+  for (const file of ['skills/run/SKILL.md', ...files('references'), ...docs]) {
     const text = read(file).replace(/^allowed-tools:.*$/m, '');
-    assert.doesNotMatch(text, /node "[^"\n]*\/scripts\/duet\.mjs"|DUET_JSON|"(?:responses|issues|owner)":/, file);
+    assert.doesNotMatch(text, /node "[^"\n]*\/scripts\/difftwice\.mjs"|TWICE_JSON|"(?:responses|issues|owner)":/, file);
   }
   for (const suffix of ['', '.ru', '.zh-CN']) {
     const settings = /^```json\n([^]*?)\n```$/m.exec(read(`docs/security${suffix}.md`));
     assert.deepEqual(JSON.parse(settings[1]), { permissions: {
-      allow: ['Bash("/Users/you/.claude/plugins/cache/agent-duet/agent-duet/*/scripts/duet.mjs" *)'],
+      allow: ['Bash("/Users/you/.claude/plugins/cache/difftwice/difftwice/*/scripts/difftwice.mjs" *)'],
     } });
   }
   const pages = new Set(['guide', 'pane', 'verification', 'engines', 'configuration', 'security', 'troubleshooting', 'development']);
@@ -97,25 +97,25 @@ export function documentation() {
     assert.deepEqual(headings(file).map(h => h[1]), ['##', '##', '##', '##'], file);
     const [intro, start, modes, trust, more] = read(file).split(/^## .+$/m);
     assert.match(modes, /Medium.*Low/);
-    assert.match(start, /\/plugin install[^]*\/duet demo[^]*`1`.*`2`.*`\/duet`[^]*\/duet doctor[^]*\/agent-duet code/);
-    const animation = read(/src="(assets\/duet-review[^"]*\.svg)"/.exec(intro)[1]);
-    assert.match(animation, /exit 1<[^]*exit 0<[^]*\/duet verify<[^]*Cannot find module/, file);
+    assert.match(start, /\/plugin install[^]*\/difftwice demo[^]*`1`.*`2`.*`\/difftwice`[^]*\/difftwice doctor[^]*\/difftwice:run code/);
+    const animation = read(/src="(assets\/review[^"]*\.svg)"/.exec(intro)[1]);
+    assert.match(animation, /exit 1<[^]*exit 0<[^]*\/difftwice verify<[^]*Cannot find module/, file);
     assert.equal(animation.match(/<g class="scene /g).length, 5, file);
     assert.match(animation, /prefers-reduced-motion/, file);
     assert.match(intro, /\]\(docs\/guide[^)]*#/, 'the real build comes before the installation');
     const card = read(/src="(assets\/decision-card[^"]*\.svg)"/.exec(start)[1]);
     assert.match(card, /C3 · [^]*>1:<[^]*>2:<[^]*C1 · Claude[^]*C2 · Codex/);
-    assert.doesNotMatch(card, /\/duet/);
+    assert.doesNotMatch(card, /\/difftwice/);
     assert.deepEqual([...start.matchAll(/^```[^\n]*\n([^]*?)\n^```/gm)].map(([, block]) => block), [
-      '/plugin install agent-duet --marketplace VScheglov/agent-duet',
-      '/duet demo', '/duet doctor', '/agent-duet code', '/duet verify',
+      '/plugin install difftwice --marketplace VScheglov/difftwice',
+      '/difftwice demo', '/difftwice doctor', '/difftwice:run code', '/difftwice verify',
     ], file);
     assert.equal(modes.match(/\]\(docs\/guide[^)]*#/g)?.length, 3, file);
     assert.equal(trust.match(/^- /gm)?.length, 5, file);
     for (const page of pages) assert.ok(more.includes(`(docs/${page}${file.slice(6)})`), file);
   }
 
-  for (const file of [...readmes, ...docs, ...files('references'), 'SKILL.md', 'SECURITY.md', 'CHANGELOG.md']) {
+  for (const file of [...readmes, ...docs, ...files('references'), 'skills/run/SKILL.md', 'SECURITY.md', 'CHANGELOG.md']) {
     const links = /\]\(<?([^\s)>]+)|\b(?:src|href)=["']([^"']+)["']|^ *\[[^\]]+\]: +<?([^\s>]+)/gmi;
     for (const [, inline, html, definition] of markdown(file).matchAll(links)) {
       const url = inline ?? html ?? definition;

@@ -1,6 +1,7 @@
-// Exercise the rename through the CLI with disposable state roots and fake engines only.
+// The plugin was codex-duet until 0.13.0 and agent-duet until 0.25.0. Exercise both older names
+// through the CLI with disposable state roots and fake engines only.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +9,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertRunnerCommands } from './answers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
+const TWICE = path.join(HERE, '..', 'scripts', 'difftwice.mjs');
+const PREFIXES = ['DIFFTWICE', 'AGENT_DUET', 'CODEX_DUET']; // newest first
+const OLDER = ['agent-duet', 'codex-duet'];
 const matching = { status: 'matches', notes: 'Implemented as requested.' };
 const spec = "# fix(core)!: preserve old builds\n\n## Owner's request\n> Keep existing sessions working.\n";
 const reviewAnswer = { verdict: 'approve', summary: 'checked', issues: [], request_check: { status: 'no-brief', notes: 'No owner brief supplied.' }, checks: [], gaps: [] };
@@ -16,11 +19,11 @@ const reviewAnswer = { verdict: 'approve', summary: 'checked', issues: [], reque
 export async function compatibilityTests(test, parent) {
   const root = fs.mkdtempSync(path.join(parent, 'compatibility-'));
   // An owner's defaults must never choose a real engine or real state directory.
-  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT|CODEX)_DUET_/.test(key)));
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:DIFFTWICE|AGENT_DUET|CODEX_DUET)_/.test(key)));
   const env = {
     ...cleanEnv, CODEX_HOME: path.join(root, 'codex'), CLAUDE_CODE_SESSION_ID: '',
     XDG_STATE_HOME: path.join(root, 'xdg-state'),
-    AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGENT_DUET_AGY_HOME: path.join(root, 'agy-home'),
+    DIFFTWICE_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), DIFFTWICE_AGY_HOME: path.join(root, 'agy-home'),
     FAKE_AGY_SCRIPT: path.join(root, 'script.json'), FAKE_AGY_STATE: path.join(root, 'calls.json'),
     FAKE_CODEX_SCRIPT: path.join(root, 'script.json'), FAKE_CODEX_STATE: path.join(root, 'calls.json'),
     FIXTURE_DECISIONS: '{"1":"done"}',
@@ -32,7 +35,7 @@ export async function compatibilityTests(test, parent) {
     fs.rmSync(env.FAKE_CODEX_STATE, { force: true });
   };
   const run = (args, more, cwd = root, input = '') => {
-    const r = spawnSync(process.execPath, [DUET, ...args], { cwd, input, env: { ...env, ...more }, encoding: 'utf8', timeout: 20_000 });
+    const r = spawnSync(process.execPath, [TWICE, ...args], { cwd, input, env: { ...env, ...more }, encoding: 'utf8', timeout: 20_000 });
     assertRunnerCommands(r.stdout);
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
@@ -41,41 +44,40 @@ export async function compatibilityTests(test, parent) {
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
-  const idOf = (out) => /(?:agent-duet|codex-duet) (\d{8}-\d{6}-[0-9a-f]{4})/.exec(out)?.[1];
+  const idOf = (out) => /difftwice (\d{8}-\d{6}-[0-9a-f]{4})/.exec(out)?.[1];
   const listState = (base, id) => {
     fs.mkdirSync(path.join(base, id), { recursive: true });
     fs.writeFileSync(path.join(base, id, 'state.json'), JSON.stringify({ id, kind: 'plan', round: 1, maxRounds: 10, phase: 'done', cwd: root, updatedAt: '2026-11-14' }));
   };
 
-  await test('rename: legacy environment names still work and new names win over every conflicting default', () => {
-    for (const useNew of [false, true]) {
-      const home = path.join(root, useNew ? 'new-env' : 'legacy-env');
+  // Every setting under one prefix, with junk under each older one.
+  const settings = (values, chosen, junk) => Object.fromEntries(PREFIXES.flatMap((prefix, i) => i < chosen ? []
+    : Object.entries(values).map(([key, value]) => [`${prefix}_${key}`, i === chosen ? value : key === 'HOME' ? path.join(root, 'unused-home') : junk])));
+
+  await test('rename: settings under each older name still work, and the newest name that is set wins', () => {
+    for (const [chosen, prefix] of PREFIXES.entries()) {
+      const home = path.join(root, `env-${prefix}`);
       const values = { HOME: home, ENGINE: 'codex', CODEX_BIN: fakeEngine, POLICY: path.join(HERE, 'fixture-policy.mjs'), MODEL: 'fixture-model', EFFORT: 'high', SANDBOX: 'read-only', TIMEOUT_MIN: '2', TIMEOUT_MS: '20000', KILL_GRACE_MS: '100', MAX_PARALLEL: '1', QUEUE_POLL_MS: '10' };
-      const more = Object.fromEntries(Object.entries(values).flatMap(([key, value]) => useNew
-        ? [[`CODEX_DUET_${key}`, key === 'HOME' ? path.join(root, 'unused-home') : 'invalid'], [`AGENT_DUET_${key}`, value]]
-        : [[`CODEX_DUET_${key}`, value]]));
       script([{ reply: reviewAnswer }]);
-      const r = run(['start', '--kind', 'plan', '--subject', '-'], more, root, '# Plan');
+      const r = run(['start', '--kind', 'plan', '--subject', '-'], settings(values, chosen, 'invalid'), root, '# Plan');
       assert.equal(r.code, 0, r.err);
       const st = JSON.parse(fs.readFileSync(path.join(home, idOf(r.out), 'state.json'), 'utf8'));
-      assert.deepEqual([st.engine, st.codex.model, st.codex.effort, st.codex.sandbox, st.codex.timeoutMin], ['codex', 'fixture-model', 'high', 'read-only', 2]);
+      assert.deepEqual([st.engine, st.codex.model, st.codex.effort, st.codex.sandbox, st.codex.timeoutMin], ['codex', 'fixture-model', 'high', 'read-only', 2], prefix);
       assert.equal(st.phase, 'done', 'the selected policy ran');
-      if (useNew) assert.equal(fs.existsSync(path.join(root, 'unused-home')), false);
+      assert.equal(fs.existsSync(path.join(root, 'unused-home')), false);
     }
   });
 
-  await test('rename: agy binary and settings support both prefixes, with the new values winning', () => {
-    for (const useNew of [false, true]) {
-      const home = path.join(root, useNew ? 'agy-new' : 'agy-old');
+  await test('rename: agy binary and settings support every prefix, with the newest value winning', () => {
+    for (const [chosen, prefix] of PREFIXES.entries()) {
+      const home = path.join(root, `agy-${prefix}`);
       const agyHome = path.join(home, 'agy-settings');
       fs.mkdirSync(agyHome, { recursive: true });
       fs.writeFileSync(path.join(agyHome, 'settings.json'), '{"model":"gemini-4-carbon-high"}');
       const values = { HOME: home, ENGINE: 'agy', AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGY_HOME: agyHome };
-      const more = Object.fromEntries(Object.entries(values).flatMap(([key, value]) => useNew
-        ? [[`CODEX_DUET_${key}`, path.join(root, 'invalid-agy')], [`AGENT_DUET_${key}`, value]]
-        : [[`CODEX_DUET_${key}`, value]]));
-      // Only this legacy-prefix fixture omits the new defaults. Its legacy binary is the same fake.
-      if (!useNew) Object.assign(more, { AGENT_DUET_AGY_HOME: undefined, AGENT_DUET_AGY_BIN: undefined });
+      const more = settings(values, chosen, path.join(root, 'invalid-agy'));
+      // The shared environment sets the newest agy names. Only a fixture for an older prefix drops them.
+      if (chosen) Object.assign(more, { DIFFTWICE_AGY_HOME: undefined, DIFFTWICE_AGY_BIN: undefined });
       script([{ reply: reviewAnswer }]);
       const r = run(['start', '--kind', 'plan', '--subject', '-'], { ...more, FAKE_AGY_SCRIPT: env.FAKE_CODEX_SCRIPT, FAKE_AGY_STATE: env.FAKE_CODEX_STATE }, root, '# Plan');
       assert.equal(r.code, 0, r.err);
@@ -86,24 +88,24 @@ export async function compatibilityTests(test, parent) {
     }
   });
 
-  await test('rename: empty new settings clear old defaults, while legacy timeout and grace values still apply', () => {
+  await test('rename: empty new settings clear older defaults, while older timeout and grace values still apply', () => {
     const more = {
-      AGENT_DUET_HOME: path.join(root, 'empty-values'), AGENT_DUET_CODEX_BIN: fakeEngine,
-      CODEX_DUET_MODEL: 'invalid model', CODEX_DUET_EFFORT: 'invalid effort',
-      AGENT_DUET_MODEL: '', AGENT_DUET_EFFORT: '',
-      CODEX_DUET_ENGINE: 'agy', CODEX_DUET_SANDBOX: 'read-only',
-      AGENT_DUET_ENGINE: '', AGENT_DUET_SANDBOX: '',
+      DIFFTWICE_HOME: path.join(root, 'empty-values'), DIFFTWICE_CODEX_BIN: fakeEngine,
+      AGENT_DUET_MODEL: 'invalid model', CODEX_DUET_EFFORT: 'invalid effort',
+      DIFFTWICE_MODEL: '', DIFFTWICE_EFFORT: '',
+      AGENT_DUET_ENGINE: 'agy', CODEX_DUET_SANDBOX: 'read-only',
+      DIFFTWICE_ENGINE: '', DIFFTWICE_SANDBOX: '',
     };
     script([{ reply: reviewAnswer }]);
     const cleared = run(['start', '--kind', 'plan', '--subject', '-'], more, root, '# Plan');
     assert.equal(cleared.code, 0, cleared.err);
-    const st = JSON.parse(fs.readFileSync(path.join(more.AGENT_DUET_HOME, idOf(cleared.out), 'state.json'), 'utf8'));
+    const st = JSON.parse(fs.readFileSync(path.join(more.DIFFTWICE_HOME, idOf(cleared.out), 'state.json'), 'utf8'));
     assert.deepEqual([st.codex.model, st.codex.effort], [null, null]);
     assert.deepEqual([st.engine, st.codex.sandbox], ['codex', 'inherit']);
-    for (const useNew of [false, true]) {
+    for (const [chosen, prefix] of PREFIXES.entries()) {
       script([{ hang: true, ignoreTerm: true }]);
-      const timing = { ...more, AGENT_DUET_HOME: path.join(root, useNew ? 'new-timeout' : 'old-timeout'), CODEX_DUET_TIMEOUT_MS: '250', CODEX_DUET_KILL_GRACE_MS: '100' };
-      if (useNew) Object.assign(timing, { CODEX_DUET_TIMEOUT_MS: '20000', CODEX_DUET_KILL_GRACE_MS: '10000', AGENT_DUET_TIMEOUT_MS: '250', AGENT_DUET_KILL_GRACE_MS: '100' });
+      const slow = Object.fromEntries(PREFIXES.slice(chosen + 1).flatMap((older) => [[`${older}_TIMEOUT_MS`, '20000'], [`${older}_KILL_GRACE_MS`, '10000']]));
+      const timing = { ...more, DIFFTWICE_HOME: path.join(root, `timeout-${prefix}`), ...slow, [`${prefix}_TIMEOUT_MS`]: '250', [`${prefix}_KILL_GRACE_MS`]: '100' };
       const began = Date.now();
       const r = run(['start', '--kind', 'plan', '--subject', '-'], timing, root, '# Plan');
       assert.equal(r.code, 1, r.err);
@@ -112,194 +114,130 @@ export async function compatibilityTests(test, parent) {
     }
   });
 
-  await test('rename: the next call repairs a missing compatibility link after the directory move', () => {
-    const xdg = path.join(root, 'interrupted');
-    const legacy = path.join(xdg, 'codex-duet');
-    const current = path.join(xdg, 'agent-duet');
-    listState(legacy, 'migrated');
-    // A runner that died between rename() and symlink() leaves its marker inside the moved directory.
-    fs.writeFileSync(path.join(legacy, '.agent-duet-migrating'), 'interrupted');
-    fs.renameSync(legacy, current);
-    const listed = run(['list', '--all'], { XDG_STATE_HOME: xdg });
-    assert.equal(listed.code, 0, listed.err);
-    assert.match(listed.out, /migrated/);
-    assert.equal(fs.realpathSync(legacy), current);
-    assert.equal(fs.existsSync(path.join(current, '.agent-duet-migrating')), false, 'the marker goes once the link exists');
-    fs.unlinkSync(legacy);
-    const unrelated = path.join(xdg, 'absent-target');
-    fs.symlinkSync(unrelated, legacy);
-    assert.equal(run(['list', '--all'], { XDG_STATE_HOME: xdg }).code, 0);
-    assert.equal(fs.readlinkSync(legacy), unrelated, 'an existing dangling link is also an independent entry');
-
-    // A move made before the marker existed is recognised by sessions that still name the old path.
-    const early = path.join(root, 'interrupted-unmarked');
-    const earlyLegacy = path.join(early, 'codex-duet');
-    const earlyCurrent = path.join(early, 'agent-duet');
-    fs.mkdirSync(path.join(earlyLegacy, 'old-build'), { recursive: true });
-    const worktree = path.join(earlyLegacy, 'old-build', 'worktree');
-    fs.writeFileSync(path.join(earlyLegacy, 'old-build', 'state.json'), JSON.stringify({
-      id: 'old-build', kind: 'build', round: 1, maxRounds: 10, phase: 'done', cwd: worktree, updatedAt: '2026-11-13',
-      subject: { repo: root, worktree, branch: 'codex-duet/old-build', base: 'HEAD' },
-    }));
-    fs.renameSync(earlyLegacy, earlyCurrent);
-    assert.equal(run(['list', '--all'], { XDG_STATE_HOME: early }).code, 0);
-    assert.equal(fs.realpathSync(earlyLegacy), earlyCurrent);
+  await test('rename: sessions saved under an older name stay in their folder, and new ones join them', () => {
+    for (const name of OLDER) {
+      const xdg = path.join(root, `stays-${name}`);
+      listState(path.join(xdg, name), 'saved-earlier');
+      const more = { XDG_STATE_HOME: xdg, DIFFTWICE_CODEX_BIN: fakeEngine };
+      assert.match(run(['list', '--all'], more).out, /saved-earlier/);
+      script([{ reply: reviewAnswer }]);
+      const started = run(['start', '--kind', 'plan', '--subject', '-'], more, root, '# Plan');
+      assert.equal(started.code, 0, started.err);
+      assert.ok(fs.existsSync(path.join(xdg, name, idOf(started.out), 'state.json')));
+      assert.deepEqual(fs.readdirSync(xdg), [name], 'no second folder and no link');
+    }
   });
 
-  await test('rename: a fresh installation never creates the old name, and a read-only state home still runs', () => {
-    const xdg = path.join(root, 'fresh');
-    const legacy = path.join(xdg, 'codex-duet');
-    listState(path.join(xdg, 'agent-duet'), 'new-session');
-    for (let i = 0; i < 2; i++) {
+  await test('rename: a fresh installation uses only the new name, and the newest folder wins', () => {
+    const fresh = path.join(root, 'fresh');
+    fs.mkdirSync(fresh);
+    script([{ reply: reviewAnswer }]);
+    const started = run(['start', '--kind', 'plan', '--subject', '-'], { XDG_STATE_HOME: fresh, DIFFTWICE_CODEX_BIN: fakeEngine }, root, '# Plan');
+    assert.equal(started.code, 0, started.err);
+    assert.deepEqual(fs.readdirSync(fresh), ['difftwice']);
+
+    const xdg = path.join(root, 'all-three');
+    for (const name of ['difftwice', ...OLDER]) listState(path.join(xdg, name), `in-${name}`);
+    for (const name of ['difftwice', ...OLDER]) {
       const listed = run(['list', '--all'], { XDG_STATE_HOME: xdg });
       assert.equal(listed.code, 0, listed.err);
-      assert.match(listed.out, /new-session/);
-      assert.equal(fs.existsSync(legacy), false, 'no codex-duet link without an interrupted move');
-    }
-    // An owner who removed the old link on a moved directory without old paths keeps it removed too.
-    // Read-only: the state home cannot take a link, yet read-only commands keep working.
-    const locked = path.join(root, 'locked');
-    const lockedCurrent = path.join(locked, 'agent-duet');
-    listState(lockedCurrent, 'kept');
-    fs.writeFileSync(path.join(lockedCurrent, '.agent-duet-migrating'), 'interrupted');
-    fs.chmodSync(locked, 0o555);
-    try {
-      for (const args of [['help'], ['list', '--all']]) {
-        const r = run(args, { XDG_STATE_HOME: locked });
-        assert.equal(r.code, 0, `${args.join(' ')}: ${r.err}`);
-      }
-      assert.equal(fs.existsSync(path.join(locked, 'codex-duet')), false);
-    } finally {
-      fs.chmodSync(locked, 0o755);
+      assert.deepEqual([...listed.out.matchAll(/in-[a-z-]+/g)].map(String), [`in-${name}`]);
+      fs.rmSync(path.join(xdg, name), { recursive: true });
     }
   });
 
-  await test('rename: the default state directory moves once, retaining old build paths and branches through a symlink', () => {
-    const xdg = path.join(root, 'move');
-    const legacy = path.join(xdg, 'codex-duet');
-    const current = path.join(xdg, 'agent-duet');
+  await test('rename: the link that 0.13.0 to 0.24.1 left for codex-duet keeps working', () => {
+    const xdg = path.join(root, 'linked');
+    listState(path.join(xdg, 'agent-duet'), 'moved-once');
+    fs.symlinkSync(path.join(xdg, 'agent-duet'), path.join(xdg, 'codex-duet'));
+    assert.match(run(['list', '--all'], { XDG_STATE_HOME: xdg }).out, /moved-once/);
+    assert.deepEqual(fs.readdirSync(xdg).sort(), OLDER);
+    assert.equal(fs.lstatSync(path.join(xdg, 'codex-duet')).isSymbolicLink(), true);
+    // A link that leads nowhere is not a folder with sessions.
+    const dangling = path.join(root, 'dangling');
+    fs.mkdirSync(dangling);
+    fs.symlinkSync(path.join(root, 'absent-target'), path.join(dangling, 'agent-duet'));
+    const listed = run(['list', '--all'], { XDG_STATE_HOME: dangling });
+    assert.equal(listed.code, 0, listed.err);
+    assert.equal(fs.existsSync(path.join(root, 'absent-target')), false);
+  });
+
+  await test('rename: builds started under the older name can still be finished and discarded', () => {
+    const xdg = path.join(root, 'builds');
+    const home = path.join(xdg, 'agent-duet');
     const repo = path.join(root, 'repo');
     fs.mkdirSync(repo);
+    fs.mkdirSync(home, { recursive: true });
     git(['init', '-q'], repo);
     fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n');
     git(['add', '-A'], repo);
     git(['commit', '-qm', 'base'], repo);
-    const before = { AGENT_DUET_HOME: legacy, AGENT_DUET_CODEX_BIN: fakeEngine };
-    script([{ reply: { summary: 'implemented', responses: [], questions: [], request_check: matching }, write: { 'added.txt': 'added\n' } }]);
-    const started = run(['start', '--kind', 'build', '--subject', '-', '--branch', 'codex-duet/legacy'], before, repo, spec);
-    assert.equal(started.code, 0, started.err);
-    const id = idOf(started.out);
-    const approved = run(['review', '--session', id, '--issues', '-'], before, repo, JSON.stringify({ verdict: 'approve', summary: 'approved', issues: [], request_check: matching }));
-    assert.equal(approved.code, 0, approved.err);
-    const stateFile = path.join(legacy, id, 'state.json');
-    const saved = fs.readFileSync(stateFile, 'utf8');
-    const st = JSON.parse(saved);
-    script([{ reply: { summary: 'implemented', responses: [], questions: [], request_check: matching }, write: { 'finish.txt': 'added\n' } }]);
-    const toFinish = run(['start', '--kind', 'build', '--subject', '-', '--branch', 'codex-duet/finish-legacy'], before, repo, spec);
-    assert.equal(toFinish.code, 0, toFinish.err);
-    const finishId = idOf(toFinish.out);
-    const finishApproved = run(['review', '--session', finishId, '--issues', '-'], before, repo, JSON.stringify({ verdict: 'approve', summary: 'approved', issues: [], request_check: matching }));
-    assert.equal(finishApproved.code, 0, finishApproved.err);
-    const after = { XDG_STATE_HOME: xdg, AGENT_DUET_CODEX_BIN: fakeEngine };
-    const listed = run(['list', '--all'], after);
-    assert.equal(listed.code, 0, listed.err);
-    assert.ok(listed.out.includes(id), listed.out);
-    assert.equal(fs.lstatSync(legacy).isSymbolicLink(), true);
-    assert.equal(fs.realpathSync(legacy), current);
-    assert.equal(fs.readFileSync(stateFile, 'utf8'), saved, 'internal state and absolute paths are untouched');
-    assert.equal(git(['branch', '--show-current'], st.cwd), 'codex-duet/legacy');
-    const link = fs.lstatSync(legacy).ino;
-    for (const args of [['list', '--all'], ['status', '--session', id], ['verify', '--session', id]]) {
-      const r = run(args, after);
+    const more = { XDG_STATE_HOME: xdg, DIFFTWICE_CODEX_BIN: fakeEngine };
+    const build = (branch, file) => {
+      script([{ reply: { summary: 'implemented', responses: [], questions: [], request_check: matching }, write: { [file]: 'added\n' } }]);
+      const started = run(['start', '--kind', 'build', '--subject', '-', '--branch', branch], more, repo, spec);
+      assert.equal(started.code, 0, started.err);
+      const id = idOf(started.out);
+      const approved = run(['review', '--session', id, '--issues', '-'], more, repo, JSON.stringify({ verdict: 'approve', summary: 'approved', issues: [], request_check: matching }));
+      assert.equal(approved.code, 0, approved.err);
+      return { id, st: JSON.parse(fs.readFileSync(path.join(home, id, 'state.json'), 'utf8')) };
+    };
+    const refs = (where) => git(['for-each-ref', '--format=%(refname) %(objectname)', where], repo).split('\n').filter(Boolean);
+    const kept = build('agent-duet/legacy', 'added.txt');
+    const finishing = build('agent-duet/finish-legacy', 'finish.txt');
+    // Earlier versions kept their snapshots under refs/agent-duet.
+    const snapshots = refs('refs/difftwice/');
+    assert.ok(snapshots.length);
+    for (const line of snapshots) {
+      const [name, object] = line.split(' ');
+      git(['update-ref', name.replace('refs/difftwice/', 'refs/agent-duet/'), object], repo);
+      git(['update-ref', '-d', name], repo);
+    }
+    assert.equal(git(['branch', '--show-current'], kept.st.cwd), 'agent-duet/legacy');
+    for (const args of [['list', '--all'], ['status', '--session', kept.id], ['verify', '--session', kept.id]]) {
+      const r = run(args, more);
       assert.equal(r.code, 0, r.err + r.out);
     }
-    for (const command of ['status', 'verify']) {
-      const r = run([command], after, st.cwd);
-      assert.equal(r.code, 0, r.err + r.out);
-    }
-    assert.equal(fs.lstatSync(legacy).ino, link, 'subsequent calls leave the compatibility link alone');
-    const finished = run(['finish', '--session', finishId], after);
+    assert.equal(refs('refs/agent-duet/').length, snapshots.length, 'reading a session leaves its snapshots alone');
+    const finished = run(['finish', '--session', finishing.id], more);
     assert.equal(finished.code, 0, finished.err);
-    assert.equal(git(['log', '-1', '--format=%s', 'codex-duet/finish-legacy'], repo), 'fix(core)!: preserve old builds');
-    assert.match(git(['log', '-1', '--format=%b', 'codex-duet/finish-legacy'], repo), /Implemented by Codex, reviewed by Claude/);
-    const discarded = run(['discard', '--session', id], after);
+    assert.equal(git(['log', '-1', '--format=%s', 'agent-duet/finish-legacy'], repo), 'fix(core)!: preserve old builds');
+    assert.match(git(['log', '-1', '--format=%b', 'agent-duet/finish-legacy'], repo), /Implemented by Codex, reviewed by Claude/);
+    const discarded = run(['discard', '--session', kept.id], more);
     assert.equal(discarded.code, 0, discarded.err);
-    assert.equal(fs.existsSync(st.subject.worktree), false);
+    assert.equal(fs.existsSync(kept.st.subject.worktree), false);
     // The test root itself may be inside a directory named "worktree".
     const remaining = git(['worktree', 'list', '--porcelain'], repo).split('\n').filter(line => line.startsWith('worktree '));
     assert.deepEqual(remaining, [`worktree ${repo}`]);
-    assert.equal(git(['branch', '--list', 'codex-duet/legacy'], repo), '');
-    assert.equal(git(['for-each-ref', '--format=%(refname)', 'refs/agent-duet/'], repo), '', 'finish and discard release snapshots created before the migration');
-    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).phase, 'discarded');
+    assert.equal(git(['branch', '--list', 'agent-duet/legacy'], repo), '');
+    assert.deepEqual([...refs('refs/agent-duet/'), ...refs('refs/difftwice/')], [], 'finish and discard release the older snapshots');
   });
 
-  await test('rename: both default roots use only the new sessions; explicit homes are never moved', () => {
-    const xdg = path.join(root, 'both');
-    const legacy = path.join(xdg, 'codex-duet');
-    const current = path.join(xdg, 'agent-duet');
-    listState(legacy, 'legacy-only');
-    listState(current, 'new-only');
-    const result = run(['list', '--all'], { XDG_STATE_HOME: xdg });
-    assert.equal(result.code, 0, result.err);
-    assert.match(result.out, /new-only/);
-    assert.doesNotMatch(result.out, /legacy-only/);
-    assert.equal(fs.lstatSync(legacy).isSymbolicLink(), false);
-    for (const name of ['AGENT_DUET_HOME', 'CODEX_DUET_HOME']) {
-      const base = path.join(root, name);
-      const old = path.join(base, 'codex-duet');
-      listState(old, 'explicit');
-      const r = run(['list', '--all'], { [name]: old, XDG_STATE_HOME: base });
+  await test('rename: an explicit home and the home directory fallback are used as they are', () => {
+    for (const prefix of PREFIXES) {
+      const base = path.join(root, `explicit-${prefix}`);
+      const home = path.join(base, 'codex-duet');
+      listState(home, 'explicit');
+      const r = run(['list', '--all'], { [`${prefix}_HOME`]: home, XDG_STATE_HOME: base });
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /explicit/);
-      assert.equal(fs.lstatSync(old).isSymbolicLink(), false);
-      assert.equal(fs.existsSync(path.join(base, 'agent-duet')), false);
+      assert.deepEqual(fs.readdirSync(base), ['codex-duet']);
     }
-  });
-
-  await test('rename: HOME fallback is isolated and a legacy symlink is never moved', () => {
     const fakeHome = path.join(root, 'fake-home');
     const base = path.join(fakeHome, '.local', 'state');
-    const old = path.join(base, 'codex-duet');
-    listState(old, 'home-fallback');
+    listState(path.join(base, 'agent-duet'), 'home-fallback');
     // Exercise os.homedir() fallback without changing HOME for any process.
     const stub = path.join(root, 'homedir.mjs');
     fs.writeFileSync(stub, `import os from 'node:os'; os.homedir = () => ${JSON.stringify(fakeHome)};`);
     const r = run(['list', '--all'], { NODE_OPTIONS: '--import=' + pathToFileURL(stub).href, XDG_STATE_HOME: '' });
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /home-fallback/);
-    assert.equal(fs.lstatSync(old).isSymbolicLink(), true);
-    const xdg = path.join(root, 'linked');
-    fs.mkdirSync(xdg);
-    fs.symlinkSync(path.join(base, 'agent-duet'), path.join(xdg, 'codex-duet'));
-    const linked = run(['list', '--all'], { XDG_STATE_HOME: xdg });
-    assert.equal(linked.code, 0, linked.err);
-    assert.doesNotMatch(linked.out, /home-fallback/);
-    assert.equal(fs.existsSync(path.join(xdg, 'agent-duet')), false);
-  });
-
-  await test('rename: concurrent runners share one migrated directory without losing sessions', async () => {
-    const xdg = path.join(root, 'race');
-    const legacy = path.join(xdg, 'codex-duet');
-    listState(legacy, 'raced');
-    const results = await Promise.all(Array.from({ length: 12 }, () => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [DUET, 'list', '--all'], { cwd: root, env: { ...env, XDG_STATE_HOME: xdg } });
-      let out = '', err = '';
-      child.on('error', reject);
-      child.stdout.on('data', (chunk) => { out += chunk; });
-      child.stderr.on('data', (chunk) => { err += chunk; });
-      child.on('close', (code) => resolve({ code, out, err }));
-    })));
-    for (const r of results) {
-      assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /raced/);
-    }
-    assert.equal(fs.lstatSync(legacy).isSymbolicLink(), true);
-    assert.equal(fs.realpathSync(legacy), path.join(xdg, 'agent-duet'));
+    assert.deepEqual(fs.readdirSync(base), ['agent-duet']);
   });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-duet-compat-')));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'difftwice-compat-')));
   try {
     await compatibilityTests(async (name, fn) => { await fn(); console.log(`ok - ${name}`); }, tmp);
   } finally {

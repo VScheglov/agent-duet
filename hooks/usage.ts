@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import type { DuetRound, DuetSessions, DuetView } from '../types'
+import type { TwiceRound, TwiceSessions, TwiceView } from '../types'
 import { owns, related } from './sessions.ts'
 
 type Totals = { input: number; output: number; cached: number | null }
@@ -8,12 +8,12 @@ const counter = (n: unknown): n is number => typeof n === 'number' && Number.isS
 
 // Both engines report the whole conversation. Codex includes reads in input,
 // agy excludes them. Neither needs a separate reasoning/thinking allowance.
-export function delegateRounds(st: any): DuetRound[] {
+export function delegateRounds(st: any): TwiceRound[] {
   const agy = st.engine === 'agy'
   const last = new Map<string, Totals>()
   let thread = ''
   return (st.rounds ?? []).map((r: any) => {
-    const round: DuetRound = {
+    const round: TwiceRound = {
       n: r.n, verdict: r.verdict, open: r.open ?? 0,
       seconds: Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000) || 0,
       tokens: null, cached: null,
@@ -84,7 +84,7 @@ async function readUsage($: EngineInterface, path: string, round: number): Promi
   return file
 }
 
-export async function claudeTotal($: EngineInterface, root: string, st: any): Promise<DuetView['claudeTokens']> {
+export async function claudeTotal($: EngineInterface, root: string, st: any): Promise<TwiceView['claudeTokens']> {
   const file = await usageFile($, root, st.id)
   if (!file?.exists) return
   const data = await readUsage($, file.path, st.round)
@@ -109,7 +109,7 @@ export async function claudeTotal($: EngineInterface, root: string, st: any): Pr
   return total
 }
 
-async function addTurn($: EngineInterface, task: WaitingTask, sessions: DuetSessions, usage?: Partial<Counters>) {
+async function addTurn($: EngineInterface, task: WaitingTask, sessions: TwiceSessions, usage?: Partial<Counters>) {
   const { root, id, owner, round } = task
   if (!related(sessions, owner)) return
   const file = await usageFile($, root, id)
@@ -139,7 +139,7 @@ async function addTurn($: EngineInterface, task: WaitingTask, sessions: DuetSess
 // One writer per task. Keep read/modify/write serialized even when a
 // subagent's completion has already returned to the host.
 const writes = new Map<string, Promise<void>>()
-export function recordTurn($: EngineInterface, tasks: WaitingTask[], sessions: DuetSessions, usage?: Partial<Counters>) {
+export function recordTurn($: EngineInterface, tasks: WaitingTask[], sessions: TwiceSessions, usage?: Partial<Counters>) {
   return Promise.all(tasks.map(task => {
     const key = `${task.root}/${task.id}`
     const previous = writes.get(key) ?? Promise.resolve()

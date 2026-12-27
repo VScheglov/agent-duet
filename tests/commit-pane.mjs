@@ -1,4 +1,4 @@
-// Exercise the pane and /duet verify on the same ledgers and stand-in engine as the rest of the mod.
+// Exercise the pane and /difftwice verify on the same ledgers and stand-in engine as the rest of the mod.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +26,7 @@ const words = {
     checks: 'Review complete · 2 checks failed: npm test, node check.js', fourth: ' and 1 more',
     place: 'Review from another checkout:', noneHere: 'No finished code review for', nearby: 'Another checkout has one:', several: 'Other checkouts have one:',
     away: 'Everything approved was committed, but this branch differs in:', apart: 'This branch differs in:',
-    press: 'To compare it, use the button in /duet',
+    press: 'To compare it, use the button in /difftwice',
     none: 'This project has no approved code review to compare with.', failed: 'Could not compare:',
   },
   ru: {
@@ -49,7 +49,7 @@ const words = {
     checks: 'Ревью окончено · упали 2 проверки: npm test, node check.js', fourth: ' и ещё 1',
     place: 'Ревью из другой рабочей копии:', noneHere: 'нет законченного ревью кода', nearby: 'Есть в другой рабочей копии:', several: 'Есть в других рабочих копиях:',
     away: 'Всё одобренное было закоммичено, но в этой ветке другая версия:', apart: 'В этой ветке другая версия:',
-    press: 'Чтобы сверить его, нажми кнопку в /duet',
+    press: 'Чтобы сверить его, нажми кнопку в /difftwice',
     none: 'В этом проекте нет одобренного ревью кода.', failed: 'Сверка не удалась:',
   },
   zh: {
@@ -72,7 +72,7 @@ const words = {
     checks: '审查完成 · 2 项检查失败：npm test、node check.js', fourth: '，另有 1 个',
     place: '来自另一个工作树的审查：', noneHere: '没有已完成的代码审查', nearby: '其他工作树中有：', several: '其他工作树中有：',
     away: '已批准的内容都提交过，但当前分支上这些文件不同：', apart: '当前分支上这些文件不同：',
-    press: '要比对它，请点击 /duet 中的按钮',
+    press: '要比对它，请点击 /difftwice 中的按钮',
     none: '此项目没有可供比对的已批准代码审查。', failed: '无法比对：',
   },
 };
@@ -90,7 +90,7 @@ const includes = (text, ...values) => {
   for (const value of values) assert.ok(text.includes(value), `missing ${value} in ${text}`);
 };
 
-export async function testCommitPane({ test, languageEngine, ago, paneText, byKey, waitFor, repo, elsewhere, DUET }) {
+export async function testCommitPane({ test, languageEngine, ago, paneText, byKey, waitFor, repo, elsewhere, TWICE }) {
   const full = {
     head: '8c41d07'.padEnd(40, '1'), at: ago(1_000), single: true, total: 3, same: 3,
     left: listed(), stale: listed(), other: listed(), outside: listed(),
@@ -209,7 +209,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       assert.equal(await draw({ ...other, at: ago(610_000) }, true, old), BELOW);
     });
 
-    await test(`${language}: the button and /duet verify share one comparison, its age, priorities and errors`, async () => {
+    await test(`${language}: the button and /difftwice verify share one comparison, its age, priorities and errors`, async () => {
       const calls = [];
       let release;
       const gate = new Promise(resolve => { release = resolve; });
@@ -223,8 +223,8 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         },
       });
       const draw = () => engine.render('Pane', { bodyColumns: 44 });
-      const command = async () => (await engine.command('duet', 'verify')).text;
-      includes((await engine.command('duet', 'help')).text, '/duet verify');
+      const command = async () => (await engine.command('difftwice', 'verify')).text;
+      includes((await engine.command('difftwice', 'help')).text, '/difftwice verify');
       assert.equal(await command(), t.none);
       assert.equal(calls.length, 0);
       write(done());
@@ -239,8 +239,8 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       await Promise.all([first, again]);
       await engine.tick();
       assert.equal(calls.length, 1);
-      assert.deepEqual(calls[0].argv, ['node', DUET, 'verify', '--session', sid, '--json']);
-      assert.equal(calls[0].options.env.AGENT_DUET_HOME, stateHome);
+      assert.deepEqual(calls[0].argv, ['node', TWICE, 'verify', '--session', sid, '--json']);
+      assert.equal(calls[0].options.env.DIFFTWICE_HOME, stateHome);
       const result = await draw();
       includes(paneText(result), t.changed, 'edited.ts', t.staged, 'staged.ts', t.unreviewed, 'notes.md', t.justNow);
       warning(result, t.changed);
@@ -367,7 +367,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         [files, commit, owner] = [state, record, false];
         write(done(commit));
         await engine.tick();
-        const answer = (await engine.command('duet', 'verify')).text.split('\n').slice(-rows.length);
+        const answer = (await engine.command('difftwice', 'verify')).text.split('\n').slice(-rows.length);
         const drawn = nodes(await engine.render('Pane', { bodyColumns: 100 })).filter(n => String(n.props.key).startsWith('working-'));
         assert.equal(drawn.length, rows.length, drawn.map(paneText).join('\n'));
         for (const [i, [word, tone = '', file = '']] of rows.entries()) {
@@ -379,7 +379,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         // Nobody approved a result that the owner accepted as is.
         owner = true;
         write(done(commit, owner));
-        assert.doesNotMatch((await engine.command('duet', 'verify')).text, t.noApproval);
+        assert.doesNotMatch((await engine.command('difftwice', 'verify')).text, t.noApproval);
       }
       // Matching files say nothing about the checks. The pane already has them in its title.
       const checks = ['npm test', 'node check.js', 'node c.js', 'node d.js'].map((command, i) => ({ command, note: '',
@@ -389,7 +389,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         rounds = [{ n: 1, verdict: 'approve', verification: { label: 'partial', checks: checks.slice(0, n), gaps: [] } }];
         write({ ...done(null, asIs), rounds });
         await engine.tick();
-        return (await engine.command('duet', 'verify')).text.split('\n').slice(2).join('\n');
+        return (await engine.command('difftwice', 'verify')).text.split('\n').slice(2).join('\n');
       };
       assert.equal(await verify(2), `⚠️ ${t.checks}`);
       assert.ok(!paneText(await engine.render('Pane')).includes(t.checks));
@@ -418,7 +418,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
     }
   });
 
-  await test('/duet verify compares this checkout, or the review picked in the list, and only names a neighbor', async () => {
+  await test('/difftwice verify compares this checkout, or the review picked in the list, and only names a neighbor', async () => {
     const calls = [];
     const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' }, {}, undefined, {
       onProcess(argv) {
@@ -437,7 +437,7 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
     write({ ...done(), cwd: elsewhere, updatedAt: ago(30_000), approval: { ...approval, at: ago(30_000) } }, foreign);
     await engine.tick();
     const draw = () => engine.render('Pane');
-    const command = async () => (await engine.command('duet', 'verify')).text;
+    const command = async () => (await engine.command('difftwice', 'verify')).text;
     const select = async id => engine.press(await draw(), `task-${id}`);
     const compared = (text, id, away) => {
       includes(text, same);
@@ -463,9 +463,9 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
     const previous = await draw();
     assert.ok(byKey(previous, 'verify'));
     compared(await command(), sid);
-    await engine.command('duet', 'demo');
+    await engine.command('difftwice', 'demo');
     compared(await command(), sid);
-    await engine.command('duet');
+    await engine.command('difftwice');
     // Picking the other checkout is a choice. Its answer says so, in the pane too.
     await select(topic);
     compared(await command(), topic, linked);

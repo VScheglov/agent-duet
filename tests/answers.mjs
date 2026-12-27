@@ -11,13 +11,13 @@ const review = text => parseAnswer(text, 'review');
 export function assertRunnerCommands(output) {
   const instructions = output.replace(/^BEGIN DATA (\S+)\n[^]*?^END DATA \1$/gm, '');
   for (const [, command] of instructions.matchAll(/^```bash\n([^]*?)\n```$/gm)) {
-    assert.match(command, /^"[^"\n]+\/scripts\/duet\.mjs" (reply|review) --session /);
+    assert.match(command, /^"[^"\n]+\/scripts\/difftwice\.mjs" (reply|review) --session /);
     assert.doesNotMatch(command, /\{[^}]*["']|\\[ \t]|\w\\$|(?:^|[ \t])=\w|~\[|[^\S \t\n]/m);
     assert.ok(command.length <= 10_000, 'command exceeds the Claude Code limit');
     if (!command.includes('<<')) continue;
-    const [, kind, end, text] = /^".+?" (reply|review) .* <<'(DUET_\w+)'\n([^]*?)\n\2$/.exec(command) ?? [];
+    const [, kind, end, text] = /^".+?" (reply|review) .* <<'(TWICE_\w+)'\n([^]*?)\n\2$/.exec(command) ?? [];
     assert.ok(kind, command);
-    assert.equal(end, `DUET_${kind.toUpperCase()}`);
+    assert.equal(end, `TWICE_${kind.toUpperCase()}`);
     assert.equal(isJSON(text), false);
     const answer = parseAnswer(text, kind);
     assert.equal(renderAnswer(answer, kind), text);
@@ -42,11 +42,11 @@ export function assertRunnerCommands(output) {
 
 function examples(file, kind) {
   const source = fs.readFileSync(new URL(`../references/${file}.md`, import.meta.url), 'utf8');
-  const blocks = [...source.matchAll(/^```bash\n([^\n]*) <<'(DUET_\w+)'\n([^]*?)\n\2\n```$/gm)];
+  const blocks = [...source.matchAll(/^```bash\n([^\n]*) <<'(TWICE_\w+)'\n([^]*?)\n\2\n```$/gm)];
   assert.equal(blocks.length, 2, file);
   return blocks.map(([, command, end, text]) => {
-    assert.ok(command.startsWith(`"<base>/scripts/duet.mjs" ${kind} `), command);
-    assert.equal(end, `DUET_${kind.toUpperCase()}`);
+    assert.ok(command.startsWith(`"<base>/scripts/difftwice.mjs" ${kind} `), command);
+    assert.equal(end, `TWICE_${kind.toUpperCase()}`);
     assert.equal(isJSON(text), false);
     const answer = parseAnswer(text, kind);
     assert.deepEqual(parseAnswer(renderAnswer(answer, kind), kind), answer);

@@ -8,7 +8,7 @@
 - 审查时，`--sandbox inherit` 沿用你的 Codex 设置，可能允许修改文件。不得修改文件、提交或更改外部系统，这些都只是提示词中的要求。如果没有设置模式或权限配置，构建会请求 `workspace-write`。如果模式已知，`status`、摘要和报告的 `Model:` 行会显示它。显式模式对每一轮都生效。参见[引擎差异](engines.zh-CN.md#引擎差异)。
 - **agy 的 read-only 是承诺加上本轮结束后的检查，不是强制沙箱。** 它拒绝 `write_file`，但 shell 命令仍可写入。每个只读轮次前后，运行器会对 Git 仓库工作目录下已跟踪和未跟踪的非忽略文件计算指纹；在 Git 之外，只扫描有数量上限的文件。检测到的改动会被记录并警告，但不会撤销。被忽略的文件、工作目录之外的路径、超出上限的文件，以及检查前已还原的改动，都可能漏检。这种检查无法让运行不可信代码变得安全。
 - **MCP 权限与 shell 权限分别控制。** 在 agy 1.5.10 的只读模式下，匹配的 Antigravity 授权允许调用整个 MCP 工具。没有授权时，无界面的 agy 会拒绝调用。如果随后没有可用答复，本轮就会失败。已授权的工具按其配置的权限运行，可能有权写入外部系统。这类写入只由提示词禁止。Codex 的沙箱适用于 shell 命令。它的 MCP 工具按配置的权限运行，提示词也禁止通过这些工具写入。
-- **macOS 钥匙串与临时 `HOME`。** 启动 agy、claude、gh、Git 凭证助手或 `security` 时使用真实的 `HOME`。从 1.5.9 起，agy 将 OAuth 令牌存储在 macOS 钥匙串中。如果读不到令牌，agy 可能会在浏览器中打开 Google 登录页。测试时将 `AGENT_DUET_AGY_BIN` 指向模拟程序，并为 `AGENT_DUET_AGY_HOME` 设置临时目录。claude 和 gh 可分别通过 `CLAUDE_CODE_OAUTH_TOKEN` 和 `GH_TOKEN` 获取凭证。如果 macOS 提示找不到钥匙串，请点击**取消**。「重设为默认设置」会创建新的钥匙串。将 `~/Library/Keychains` 链接到测试目录会让进程访问整个钥匙串。
+- **macOS 钥匙串与临时 `HOME`。** 启动 agy、claude、gh、Git 凭证助手或 `security` 时使用真实的 `HOME`。从 1.5.9 起，agy 将 OAuth 令牌存储在 macOS 钥匙串中。如果读不到令牌，agy 可能会在浏览器中打开 Google 登录页。测试时将 `DIFFTWICE_AGY_BIN` 指向模拟程序，并为 `DIFFTWICE_AGY_HOME` 设置临时目录。claude 和 gh 可分别通过 `CLAUDE_CODE_OAUTH_TOKEN` 和 `GH_TOKEN` 获取凭证。如果 macOS 提示找不到钥匙串，请点击**取消**。「重设为默认设置」会创建新的钥匙串。将 `~/Library/Keychains` 链接到测试目录会让进程访问整个钥匙串。
 
 ### 审查他人的代码
 
@@ -24,7 +24,7 @@
 
 ### 会话中运行的程序
 
-输入 `/agent-duet` 后，Claude 可以直接调用插件的运行器，无需请求许可，直到当前回合结束。每轮任务都在后台运行，所以 Claude 会在之后的回合中回复。此时，在 Manual 模式（设置中的 `default`）下，Claude Code 会再次询问。选择“don't ask again”后，Claude Code 会为当前项目保存一条仅适用于这条运行器命令（如 `reply`）的规则。终端和 VS Code 的新会话默认以 auto 模式启动，此时由分类器审查命令，不会出现这些询问。
+输入 `/difftwice:run` 后，Claude 可以直接调用插件的运行器，无需请求许可，直到当前回合结束。每轮任务都在后台运行，所以 Claude 会在之后的回合中回复。此时，在 Manual 模式（设置中的 `default`）下，Claude Code 会再次询问。选择“don't ask again”后，Claude Code 会为当前项目保存一条仅适用于这条运行器命令（如 `reply`）的规则。终端和 VS Code 的新会话默认以 auto 模式启动，此时由分类器审查命令，不会出现这些询问。
 
 要让所有项目都能使用已安装的运行器的全部命令，请将以下规则添加到 `~/.claude/settings.json` 的 `permissions.allow` 列表中。将 `/Users/you` 替换为你的主目录的完整路径，保留代表插件版本的 `*`。
 
@@ -32,7 +32,7 @@
 {
   "permissions": {
     "allow": [
-      "Bash(\"/Users/you/.claude/plugins/cache/agent-duet/agent-duet/*/scripts/duet.mjs\" *)"
+      "Bash(\"/Users/you/.claude/plugins/cache/difftwice/difftwice/*/scripts/difftwice.mjs\" *)"
     ]
   }
 }

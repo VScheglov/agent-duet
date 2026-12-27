@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report it privately: open the repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/VScheglov/agent-duet/security/advisories/new)). Do not put the details in a public issue.
+Please report it privately: open the repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/VScheglov/difftwice/security/advisories/new)). Do not put the details in a public issue.
 
 Include the plugin version (`.claude-plugin/plugin.json`), the engine and its version (Codex CLI or agy), your platform, and the steps that show the problem. You will get an answer in the advisory thread.
 
@@ -10,7 +10,7 @@ Fixes go into the latest release; older versions are not patched.
 
 ## What counts
 
-agent-duet starts other tools with your own permissions, so these are in scope:
+DiffTwice starts other tools with your own permissions, so these are in scope:
 
 - a way for reviewed content (a diff, a file, a delegate's reply) to make the runner or the module run something, write outside the session's files, or record an approval that was not given;
 - a way around the checks [the verification guide](docs/verification.md) describes as enforced: approval tied to the reviewed tree, `finish` and `verify`, the verification receipts;

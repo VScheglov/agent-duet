@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Regenerates the README animation: assets/duet-review.svg, assets/duet-review.ru.svg and assets/duet-review.zh.svg.
+// Regenerates the README animation: assets/review.svg, assets/review.ru.svg and assets/review.zh.svg.
 //
-// What is real: Git, the runner, the tests (every exit code comes from a run made here), the /duet pane, its button and
-// its answers to /duet verify. What is staged: what Claude and Codex say (Codex reads its replies from a script through
+// What is real: Git, the runner, the tests (every exit code comes from a run made here), the /difftwice pane, its button and
+// its answers to /difftwice verify. What is staged: what Claude and Codex say (Codex reads its replies from a script through
 // assets/capture/demo-codex.mjs), the captions and the pointer. The pane is cut to the lines each moment is about.
 // Dates are fixed, so an unchanged plugin draws the same files again.
 //
@@ -16,19 +16,19 @@ import { CELL, INK, esc, layout, place, px } from './pane.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const DUET = path.join(ROOT, 'scripts', 'duet.mjs');
+const TWICE = path.join(ROOT, 'scripts', 'difftwice.mjs');
 const { boot, compile, lines, nodes } = await import(path.join(ROOT, 'tests', 'mod-engine.mjs'));
 
 const TEXT = {
   en: {
-    file: 'duet-review.svg', lang: 'en', columns: 46, headline: 35,
+    file: 'review.svg', lang: 'en', columns: 46, headline: 35,
     title: 'An empty file adds a blank contact',
     first: 'An empty file adds no contacts now.',
     still: 'A file with only a header still adds a blank contact.',
     second: 'Any file without rows adds no contacts now.',
     holds: 'Neither file adds a contact.',
-    name: 'agent-duet in Claude Code',
-    about: 'Codex rejects the first fix for C1 and confirms the second with the same test. Duet finds parse.cjs missing from the index. A separate test fails without it. The final commit matches both approved files.',
+    name: 'difftwice in Claude Code',
+    about: 'Codex rejects the first fix for C1 and confirms the second with the same test. DiffTwice finds parse.cjs missing from the index. A separate test fails without it. The final commit matches both approved files.',
     staged: 'Scripted agents · Real Git & tests',
     captions: {
       failed: ['Claude marked it fixed. ', 'The test still failed.'],
@@ -43,14 +43,14 @@ const TEXT = {
     free: 'No extra model call.',
   },
   ru: {
-    file: 'duet-review.ru.svg', lang: 'ru', columns: 51, headline: 34,
+    file: 'review.ru.svg', lang: 'ru', columns: 51, headline: 34,
     title: 'Пустой файл добавляет пустой контакт',
     first: 'Пустой файл больше не добавляет контактов.',
     still: 'Файл с одним заголовком всё ещё добавляет пустой контакт.',
     second: 'Любой файл без строк больше не добавляет контактов.',
     holds: 'Оба файла больше не добавляют контактов.',
-    name: 'agent-duet в Claude Code',
-    about: 'Codex вернул первую правку по C1 и подтвердил вторую тем же тестом. Duet заметил, что к коммиту не подготовлен parse.cjs. Отдельный тест без него упал. В коммит попали обе одобренные версии.',
+    name: 'difftwice в Claude Code',
+    about: 'Codex вернул первую правку по C1 и подтвердил вторую тем же тестом. DiffTwice заметил, что к коммиту не подготовлен parse.cjs. Отдельный тест без него упал. В коммит попали обе одобренные версии.',
     staged: 'Ответы заданы · Git и тесты настоящие',
     captions: {
       failed: ['Claude: «исправлено». ', 'Тест всё ещё падает.'],
@@ -65,14 +65,14 @@ const TEXT = {
     free: 'Сверка без вызова модели.',
   },
   zh: {
-    file: 'duet-review.zh.svg', lang: 'zh-Hans', columns: 47, headline: 36,
+    file: 'review.zh.svg', lang: 'zh-Hans', columns: 47, headline: 36,
     title: '空文件会新增一个空白联系人',
     first: '空文件现在不会新增联系人。',
     still: '只有表头的文件仍会新增一个空白联系人。',
     second: '没有数据行的文件现在都不会新增联系人。',
     holds: '两种文件都不会新增联系人。',
-    name: 'Claude Code 中的 agent-duet',
-    about: 'Codex 退回了 C1 的第一次修改，并用同一项测试验证了第二次修改。Duet 发现 parse.cjs 没有暂存。缺少这一文件时，单独运行的测试失败了。最终提交的两个文件均与获批版本一致。',
+    name: 'Claude Code 中的 difftwice',
+    about: 'Codex 退回了 C1 的第一次修改，并用同一项测试验证了第二次修改。DiffTwice 发现 parse.cjs 没有暂存。缺少这一文件时，单独运行的测试失败了。最终提交的两个文件均与获批版本一致。',
     staged: '对话为预设 · Git 操作和测试均真实执行',
     captions: {
       failed: ['Claude 说修好了。', '测试依然失败。'],
@@ -133,9 +133,9 @@ export async function story(language, columns) {
     const home = path.join(tmp, 'state');
     fs.mkdirSync(repo, { recursive: true });
     const env = {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:(?:AGENT|CODEX)_DUET_|GIT_|CLAUDE)/.test(key))),
-      AGENT_DUET_ENGINE: 'codex', AGENT_DUET_HOME: home, AGENT_DUET_LANGUAGE: language,
-      AGENT_DUET_CODEX_BIN: path.join(HERE, 'demo-codex.mjs'),
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:(?:DIFFTWICE|AGENT_DUET|CODEX_DUET)_|GIT_|CLAUDE)/.test(key))),
+      DIFFTWICE_ENGINE: 'codex', DIFFTWICE_HOME: home, DIFFTWICE_LANGUAGE: language,
+      DIFFTWICE_CODEX_BIN: path.join(HERE, 'demo-codex.mjs'),
       DEMO_CODEX_SCRIPT: path.join(tmp, 'script.json'), DEMO_CODEX_STATE: path.join(tmp, 'calls'),
       CODEX_HOME: path.join(tmp, 'codex-home'), CLAUDE_CODE_SESSION_ID: 'claude-me',
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'),
@@ -162,7 +162,7 @@ export async function story(language, columns) {
 
     const compiled = compile(path.join(ROOT, 'hooks', 'register.tsx'), tmp);
     const engine = () => boot(compiled, {
-      options: { language }, cwd: repo, root: ROOT, env: { HOME: tmp, AGENT_DUET_HOME: home, CODEX_HOME: env.CODEX_HOME },
+      options: { language }, cwd: repo, root: ROOT, env: { HOME: tmp, DIFFTWICE_HOME: home, CODEX_HOME: env.CODEX_HOME },
       onProcess(argv, options) {
         if (!argv.includes('verify')) return;
         const r = attempt(process.execPath, argv.slice(1), { extra: options.env });
@@ -188,7 +188,7 @@ export async function story(language, columns) {
     const session = () => fs.readdirSync(home).find((d) => fs.existsSync(path.join(home, d, 'state.json')));
     const answer = (n, note) => {
       write('parse.cjs', VERSIONS[n]);
-      run(process.execPath, [DUET, 'reply', '--session', session(), '--responses', '-'],
+      run(process.execPath, [TWICE, 'reply', '--session', session(), '--responses', '-'],
         JSON.stringify({ changes: note, responses: [{ id: 'C1', action: 'fixed', note }] }));
     };
     const claude = (code) => ({ who: 'Claude', command: `+ ${code}` });
@@ -198,7 +198,7 @@ export async function story(language, columns) {
     const scene = (name, terminal, pane, more) => scenes.push({ caption: t.captions[name], terminal, pane, ...more });
 
     write('parse.cjs', VERSIONS[0]);
-    run(process.execPath, [DUET, 'start', '--kind', 'code']);
+    run(process.execPath, [TWICE, 'start', '--kind', 'code']);
     answer(1, t.first);
     scene('failed', [claude(NAIVE), codex(exits[1])], await issue(await engine()), { tone: 'error', mark: t.still });
     answer(2, t.second);
@@ -206,7 +206,7 @@ export async function story(language, columns) {
     scene('passed', [claude(CAUSE), codex(exits[2])], await issue(E), { tone: 'success', mark: 'exit 0' });
 
     const verify = async (...said) => {
-      const { text } = await E.command('duet', 'verify');
+      const { text } = await E.command('difftwice', 'verify');
       const pane = await cut(E, /^(?:commit|working)-\d+$/);
       for (const line of text.split('\n')) expect(lines(pane).includes(line), `the pane does not say “${line}”`);
       for (const word of said) expect(text.includes(word), `“${word}” is missing from: ${text}`);
@@ -222,14 +222,14 @@ export async function story(language, columns) {
     await E.press(before, 'verify');
     const clicked = await cut(E, /^working-\d+$/);
     const missing = await verify('parse.cjs');
-    expect(lines(clicked).join('\n') === lines(missing).join('\n'), 'the button and /duet verify disagree');
-    scene('missing', [prompt('git add import.cjs'), prompt('/duet verify')], missing, { tone: 'warning', mark: 'parse.cjs', note: [t.alone, crash] });
+    expect(lines(clicked).join('\n') === lines(missing).join('\n'), 'the button and /difftwice verify disagree');
+    scene('missing', [prompt('git add import.cjs'), prompt('/difftwice verify')], missing, { tone: 'warning', mark: 'parse.cjs', note: [t.alone, crash] });
     run('git', ['add', 'parse.cjs']);
-    scene('matched', [prompt('git add parse.cjs'), prompt('/duet verify')], await verify('· 2 '), { tone: 'success', mark: '· 2 ' });
+    scene('matched', [prompt('git add parse.cjs'), prompt('/difftwice verify')], await verify('· 2 '), { tone: 'success', mark: '· 2 ' });
     run('git', ['commit', '-qm', 'Import contacts']);
     await E.bash('git commit -m "Import contacts"');
     const commit = run('git', ['rev-parse', '--short=7', 'HEAD']).trim();
-    scene('committed', [prompt('git commit -m "Import contacts"'), prompt('/duet verify')], await verify(commit), { tone: 'success', mark: commit, note: [t.free] });
+    scene('committed', [prompt('git commit -m "Import contacts"'), prompt('/difftwice verify')], await verify(commit), { tone: 'success', mark: commit, note: [t.free] });
     expect(fs.readFileSync(env.DEMO_CODEX_STATE, 'utf8') === '3', 'comparing must not call the reviewer');
     return { ...t, scenes, before };
   } finally {
@@ -342,7 +342,7 @@ const frame = ({ lang, staged }) => `${box(0, 0, 840, 560, 16, BG)}${box(22, 79,
   + '<path fill="#1a2431" d="M22 126V95a16 16 0 0 1 16-16h764a16 16 0 0 1 16 16v31Z"/><path d="M22 126H818" stroke="#314152"/>'
   + box(22, 79, 796, 341, 16, 'none', ' stroke="#3a4b60" stroke-width="1.4"')
   + ['#ff756b', '#ffca69', '#72d99e'].map((color, i) => `<circle cx="${46 + i * 19}" cy="102.5" r="6.3" fill="${color}"/>`).join('')
-  + text(109, 110, 20, MUTED, `Claude Code · ${span('agent-duet', FG)}`, sans + bold)
+  + text(109, 110, 20, MUTED, `Claude Code · ${span('difftwice', FG)}`, sans + bold)
   + text(797, 110, lang === 'ru' ? 18 : 20, MUTED, esc(staged), `${sans} text-anchor="end" font-weight="500"`);
 
 // Five parts: pressing the button and its answer belong to one comparison.

@@ -1,5 +1,5 @@
 // A stand-in engine for hooks/register.tsx: the real module, transpiled, runs its hooks as written; only $ is
-// faked. $.fs reads the real disk, so the sessions a test makes with scripts/duet.mjs are what the mod sees.
+// faked. $.fs reads the real disk, so the sessions a test makes with scripts/difftwice.mjs are what the mod sees.
 // The idea comes from plan-progress (github.com/zycck/claude-mods, tests/engine.mjs).
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -80,7 +80,7 @@ function entry(dir, d) {
 }
 
 // root: where the plugin is installed, as $.plugin.root tells the module; the test's checkout by default
-export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, beforeRead, beforeId, beforeStart, duringStart, hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, scroll, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
+export async function boot(file, { env, cwd, options = {}, settings = {}, initialState = new Map(), store = new Map(), stopChildren = [], onProcess, beforeWrite, beforeList, beforeRead, beforeId, beforeStart, duringStart, taken = [], hasProgress = true, rejectRich = false, defaultsResult = { exitCode: 1, stdout: '', stderr: '' }, sessionId = 'claude-me', hasPanes = true, scroll, root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }) {
   // Preference migration reads plugin-scoped JSON too; never consult the owner's store in a test.
   env = { CLAUDE_CONFIG_DIR: path.join(path.dirname(file), 'claude-config'), ...env };
   // a fresh module instance per boot, so its module-level state starts empty, as after a reload
@@ -96,7 +96,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
   const stored = store;
   const timers = [];
   // sounds: an afplay'd file by its name, an engine-played clip by its asset path
-  const seen = { toasts: [], sounds: [], statuses: [], opened: [], openArgs: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [], writes: [] };
+  const seen = { commands: [], toasts: [], sounds: [], statuses: [], opened: [], openArgs: [], closed: [], paneCalls: [], suggested: [], submitted: [], procs: [], reads: [], writes: [] };
   // The engine's record of open panes: one per id, and opening an id it holds only retitles it.
   const held = new Set();
   let openResult = { isPlaced: true };
@@ -121,7 +121,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       atoms.set(`${a.ref.plugin}:${a.ref.key}`, value);
       return value;
     },
-    plugin: { name: 'agent-duet', root },
+    plugin: { name: 'difftwice', root },
     env: { get: async (name) => env[name] },
     settings: { read: async ({ key } = {}) => key ? settings[key] : settings },
     // the id the runner records as a review's owner, from the CLAUDE_CODE_SESSION_ID of its Bash call
@@ -171,7 +171,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         const result = onProcess?.(argv, options);
         if (result) return result;
         if (argv[0] === 'mkdir') {
-          const root = env.AGENT_DUET_HOME;
+          const root = env.DIFFTWICE_HOME;
           if (argv.length !== 4 || argv[1] !== '-p' || argv[2] !== '--'
             || !root || ![root, path.join(root, '.pane-languages')].includes(argv[3])
             || !path.resolve(argv[3]).startsWith(path.dirname(file) + path.sep)) {
@@ -181,8 +181,8 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
           return { exitCode: 0, stdout: '', stderr: '' };
         }
         if (argv[0] === 'node') {
-          if (argv[1] !== `${root}/scripts/duet.mjs` || !['discard', 'stop'].includes(argv[2]) || argv[3] !== '--session'
-            || argv.length !== 5 || !env.AGENT_DUET_HOME || options?.env?.AGENT_DUET_HOME !== env.AGENT_DUET_HOME) {
+          if (argv[1] !== `${root}/scripts/difftwice.mjs` || !['discard', 'stop'].includes(argv[2]) || argv[3] !== '--session'
+            || argv.length !== 5 || !env.DIFFTWICE_HOME || options?.env?.DIFFTWICE_HOME !== env.DIFFTWICE_HOME) {
             throw new Error('unexpected runner call from the mod');
           }
           const r = spawnSync(process.execPath, argv.slice(1), { cwd: sessionCwd, encoding: 'utf8', env: { ...env, ...options.env } });
@@ -191,7 +191,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
         }
         if (argv[0] === 'ps') {
           if (argv.at(-1) === '42424242') return {
-            exitCode: 0, stdout: `Mon Jan  1 00:00:00 2024 node ${root}/scripts/duet.mjs start`, stderr: '',
+            exitCode: 0, stdout: `Mon Jan  1 00:00:00 2024 node ${root}/scripts/difftwice.mjs start`, stderr: '',
           };
           const r = spawnSync('ps', argv.slice(1), { encoding: 'utf8', env: { ...process.env, ...options?.env } });
           return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -223,7 +223,14 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       },
     },
     store: { get: async (key) => stored.get(key), set: async (key, value) => void stored.set(key, value) },
-    command: { register: async () => duringStart?.(api) },
+    command: {
+      // taken: names that a skill or another mod holds already. The real host refuses them.
+      register: async ({ name }) => {
+        if (taken.includes(name)) throw new Error(`$.command.register: "/${name}" refused`);
+        seen.commands.push(name);
+        return duringStart?.(api);
+      },
+    },
     audio: { play: async (clip) => void seen.sounds.push(clip.asset) },
     prompt: {
       suggest: async ({ text }) => void seen.suggested.push(text),
@@ -317,7 +324,7 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       dispatch('ui.render', {
         component,
         surface,
-        requestId: component === 'Pane' ? 'agent-duet' : undefined,
+        requestId: component === 'Pane' ? 'difftwice' : undefined,
         viewport: { columns: 120, rows: 40, isFullscreen },
         props: component === 'SessionMode' ? { modes: [] } : { bodyColumns, hasSurvey: false,
           ...(component === 'Pane' ? { placement, scroll: bodyRows == null ? undefined : { offset: 0, bodyRows } } : {}) },

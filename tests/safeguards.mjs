@@ -11,7 +11,7 @@ import { inspectFiles, looksSecret } from '../scripts/secrets.mjs';
 import { assertRunnerCommands } from './answers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const runner = path.resolve(here, '../scripts/duet.mjs');
+const runner = path.resolve(here, '../scripts/difftwice.mjs');
 const bin = path.join(here, 'fake-codex.mjs');
 const read = file => fs.readFileSync(file, 'utf8');
 const json = file => JSON.parse(read(file));
@@ -46,9 +46,9 @@ export function fixture() {
   const script = path.join(dir, 'script');
   const log = path.join(dir, 'log');
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:AGENT_DUET_|CODEX_DUET_|FAKE_|CODEX_API_KEY|OPENAI_BASE_URL)/.test(k))),
-    AGENT_DUET_HOME: home, CODEX_HOME: dir, AGENT_DUET_CODEX_BIN: bin, AGENT_DUET_AGY_BIN: path.join(here, 'fake-agy.mjs'),
-    AGENT_DUET_AGY_HOME: path.join(dir, 'agy'), FAKE_CODEX_STATE: log, FAKE_CODEX_SCRIPT: script, FAKE_CODEX_SETUP: '{}',
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:DIFFTWICE_|CODEX_DUET_|FAKE_|CODEX_API_KEY|OPENAI_BASE_URL)/.test(k))),
+    DIFFTWICE_HOME: home, CODEX_HOME: dir, DIFFTWICE_CODEX_BIN: bin, DIFFTWICE_AGY_BIN: path.join(here, 'fake-agy.mjs'),
+    DIFFTWICE_AGY_HOME: path.join(dir, 'agy'), FAKE_CODEX_STATE: log, FAKE_CODEX_SCRIPT: script, FAKE_CODEX_SETUP: '{}',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
   };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
@@ -104,7 +104,7 @@ export async function safeguardTests(test) {
   await scenario('the executable runner keeps its quoted path, including through a symlink', ({ dir, repo, env, script }) => {
     const alias = path.join(dir, 'linked skill');
     fs.symlinkSync(path.dirname(here), alias, 'dir');
-    const cli = path.join(alias, 'scripts', 'duet.mjs');
+    const cli = path.join(alias, 'scripts', 'difftwice.mjs');
     fs.accessSync(runner, fs.constants.X_OK);
     assert.ok(read(runner).startsWith('#!/usr/bin/env node\n'));
     write(script, [{ reply: revise }, { reply: revise }]);
@@ -161,7 +161,7 @@ export async function safeguardTests(test) {
   await scenario('doctor checks sign-in before the cache and does not expose config', ({ env, run, calls }) => {
     env.FAKE_CODEX_SETUP = JSON.stringify({ account: null, config: { mcp_servers: { private: 'do-not-print' } } });
     for (const engine of ['codex', 'agy']) {
-      env.AGENT_DUET_ENGINE = engine;
+      env.DIFFTWICE_ENGINE = engine;
       const result = run(['doctor', '--json'], '', engine === 'agy' ? 0 : 1);
       assert.doesNotMatch(result, /do-not-print/);
       const checks = Object.fromEntries(JSON.parse(result).checks.map(c => [c.id, c]));
@@ -195,9 +195,9 @@ export async function safeguardTests(test) {
     }
     env.FAKE_CODEX_SETUP = '{"version":"0.168.0"}';
     assert.match(run(build, spec, 2), /Update Codex/);
-    env.AGENT_DUET_SANDBOX = 'read-only';
-    assert.match(run(build, spec, 2), /AGENT_DUET_SANDBOX/);
-    delete env.AGENT_DUET_SANDBOX;
+    env.DIFFTWICE_SANDBOX = 'read-only';
+    assert.match(run(build, spec, 2), /DIFFTWICE_SANDBOX/);
+    delete env.DIFFTWICE_SANDBOX;
     assert.match(run([...build, '--engine', 'agy', '--sandbox', 'read-only'], spec, 2), /owner's choice/);
     env.FAKE_CODEX_SETUP = '{}';
     const fail = 'Error: Not logged in. Run `codex login` or set CODEX_API_KEY.\nWarning: codex exec --trust';
@@ -287,7 +287,7 @@ export async function safeguardTests(test) {
   });
 
   await scenario('untrusted code uses a clean directory even on resume from a linked checkout', ({ env, script, git, repo, dir, run, calls, state }) => {
-    env.AGENT_DUET_SANDBOX = 'danger-full-access';
+    env.DIFFTWICE_SANDBOX = 'danger-full-access';
     const tree = path.join(dir, 'linked tree');
     git('worktree', 'add', '-q', '--detach', tree);
     write(path.join(tree, 'a'), 'submitted\n');
@@ -616,7 +616,7 @@ export async function safeguardTests(test) {
 
   await scenario('a secret arriving in the queue leaves no new session, state or snapshot ref', async x => {
     const { env, git, repo, home, file, script, states, state, run, calls } = x;
-    env.AGENT_DUET_QUEUE_POLL_MS = '30';
+    env.DIFFTWICE_QUEUE_POLL_MS = '30';
     const barrier = path.join(home, '.queue', '000-barrier');
     write(script, [{ reply: revise }]);
     for (const args of [code, answer]) {
@@ -879,7 +879,7 @@ export async function safeguardTests(test) {
   });
 
   await scenario('untrusted refuses session storage in .git from a subfolder or linked tree', ({ env, file, run, dir, git, calls }) => {
-    env.AGENT_DUET_HOME = file('.git/agent-duet');
+    env.DIFFTWICE_HOME = file('.git/difftwice');
     const linked = path.join(dir, 'linked');
     git('worktree', 'add', '-q', '--detach', linked);
     fs.mkdirSync(file('sub'));
@@ -909,7 +909,7 @@ export async function safeguardTests(test) {
     run(build, spec);
     assert.ok(calls()[0].args.includes('-s'));
     env.FAKE_CODEX_SETUP = JSON.stringify({ config });
-    const id = /agent-duet (\d+-\d+-\w+)/.exec(run(build, spec))[1];
+    const id = /difftwice (\d+-\d+-\w+)/.exec(run(build, spec))[1];
     assert.ok(!calls()[1].args.includes('-s'));
     run([...review, '--session', id], revise);
     assert.ok(calls()[2].args.includes('sandbox_mode="workspace-write"'));
@@ -1010,7 +1010,7 @@ export async function safeguardTests(test) {
     write(file('.env'), 'new');
     const barrier = path.join(home, '.queue', '000-barrier');
     write(barrier, String(process.pid));
-    env.AGENT_DUET_QUEUE_POLL_MS = '25';
+    env.DIFFTWICE_QUEUE_POLL_MS = '25';
     const child = spawn(process.execPath, [runner, 'retry', '--allow-secrets'], { env, cwd: repo });
     const done = once(child, 'close');
     try {
@@ -1078,7 +1078,7 @@ export async function safeguardTests(test) {
       assert.match(out, cause === 'rename' ? /cannot move .*2.log/ : /refused removal/);
       assert.equal(read(path.join(cwd, '1.log')), 'first');
       assert.equal(read(path.join(cwd, '2.log')), 'second');
-      assert.ok(!fs.existsSync(path.join(env.AGENT_DUET_HOME, state().id, 'ignored')));
+      assert.ok(!fs.existsSync(path.join(env.DIFFTWICE_HOME, state().id, 'ignored')));
       assert.equal(git('rev-parse', subject.branch), subject.base);
     });
   }
@@ -1146,7 +1146,7 @@ export async function safeguardTests(test) {
     const before = state();
     const barrier = path.join(home, '.queue', '000-barrier');
     write(barrier, String(process.pid));
-    env.AGENT_DUET_QUEUE_POLL_MS = '25';
+    env.DIFFTWICE_QUEUE_POLL_MS = '25';
     const retry = spawn(process.execPath, [runner, 'retry', '--fresh'], { cwd: repo, env });
     const done = once(retry, 'close');
     try {
@@ -1197,7 +1197,7 @@ export async function safeguardTests(test) {
     write(file('a'), 'submitted\n');
     const barrier = path.join(home, '.queue', '000-barrier');
     write(barrier, String(process.pid));
-    env.AGENT_DUET_QUEUE_POLL_MS = '25';
+    env.DIFFTWICE_QUEUE_POLL_MS = '25';
     const child = spawn(process.execPath, [runner, ...answer], { env, cwd: repo });
     const done = once(child, 'close');
     child.stdin.end(JSON.stringify(fixed));
@@ -1472,7 +1472,7 @@ export async function safeguardTests(test) {
     run(code, '', 1);
     const st = state();
     delete st.pending.errorKind;
-    for (const [error, message] of [['stopped on request (pane or duet.mjs stop)', /Wait for the owner's word/],
+    for (const [error, message] of [['stopped on request (pane or difftwice.mjs stop)', /Wait for the owner's word/],
       ['401 Unauthorized', /codex login/], ['Quota exceeded', /raise the cap/]]) {
       st.pending.error = error;
       write(states()[0], st);
@@ -1797,7 +1797,7 @@ export async function safeguardTests(test) {
         run(kind === 'code' ? code : ['start', '--kind', 'file', '--subject', 'a'], '', 1);
         const barrier = path.join(home, '.queue', '000-barrier');
         write(barrier, String(process.pid));
-        env.AGENT_DUET_QUEUE_POLL_MS = '25';
+        env.DIFFTWICE_QUEUE_POLL_MS = '25';
         const retry = spawn(process.execPath, [runner, 'retry', '--fresh'], { cwd: repo, env });
         const done = once(retry, 'close');
         try {

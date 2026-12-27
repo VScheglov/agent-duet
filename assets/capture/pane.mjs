@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Regenerates the pane guide images assets/duet-pane.svg, assets/duet-pane.ru.svg and assets/duet-pane.zh.svg.
+// Regenerates the pane guide images assets/pane.svg, assets/pane.ru.svg and assets/pane.zh.svg.
 //
-// What is real: scripts/duet.mjs runs a three-round code review of a throwaway repository and keeps its
-// ledger; hooks/register.tsx draws the /duet pane and the status band from that session, on the same
+// What is real: scripts/difftwice.mjs runs a three-round code review of a throwaway repository and keeps its
+// ledger; hooks/register.tsx draws the /difftwice pane and the status band from that session, on the same
 // stand-in for Claude Code's plugin runtime that tests/mod.mjs uses.
 // What is staged: the delegate is assets/capture/demo-codex.mjs with scripted replies, and the round
 // timings are set here, since a scripted round takes milliseconds.
 //
 //   ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs
-// Regenerate just the three static README cards from /duet demo:
+// Regenerate just the three static README cards from /difftwice demo:
 //   ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs --cards
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,13 +17,13 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const DUET = path.join(ROOT, 'scripts', 'duet.mjs');
+const TWICE = path.join(ROOT, 'scripts', 'difftwice.mjs');
 const { boot, compile, lines, nodes } = await import(path.join(ROOT, 'tests', 'mod-engine.mjs'));
 
 const TEXT = {
   en: {
-    file: 'duet-pane.svg',
-    label: 'agent-duet: Codex reviews a diff, Claude answers each issue, and the one deadlock comes to you',
+    file: 'pane.svg',
+    label: 'difftwice: Codex reviews a diff, Claude answers each issue, and the one deadlock comes to you',
     steps: ['Codex reviews your diff', 'Claude fixes or disputes each issue', 'Deadlock? You decide in one click'],
     c1: ['parse_rows() crashes on an empty file', 'lines[0] raises IndexError when the upload is empty.', 'Return [] for an empty file and add a test.'],
     c2: ['dedupe() lowercases every column, not only the email', 'Names lose their case: "McDonald" is stored as "mcdonald".', 'Lowercase only the key used for matching.'],
@@ -43,8 +43,8 @@ const TEXT = {
     changes: ['Guarded the empty file, added BOM handling and two tests.', 'No code change.'],
   },
   ru: {
-    file: 'duet-pane.ru.svg',
-    label: 'agent-duet: Codex ревьюит дифф, Claude отвечает на каждое замечание, а единственный тупик приходит к тебе',
+    file: 'pane.ru.svg',
+    label: 'difftwice: Codex ревьюит дифф, Claude отвечает на каждое замечание, а единственный тупик приходит к тебе',
     steps: ['Codex ревьюит твой дифф', 'Claude исправляет или спорит', 'Тупик? Решаешь в один клик'],
     c1: ['parse_rows() падает на пустом файле', 'lines[0] бросает IndexError, если загрузили пустой файл.', 'Возвращать [] для пустого файла и добавить тест.'],
     c2: ['dedupe() переводит в нижний регистр все колонки, а не только email', 'Имена теряют регистр: «McDonald» сохраняется как «mcdonald».', 'Приводить к нижнему регистру только ключ сравнения.'],
@@ -64,8 +64,8 @@ const TEXT = {
     changes: ['Защита от пустого файла, обработка BOM и два теста.', 'Код не менялся.'],
   },
   zh: {
-    file: 'duet-pane.zh.svg',
-    label: 'agent-duet：Codex 审查改动，Claude 逐条回应，唯一的僵局交给你裁决',
+    file: 'pane.zh.svg',
+    label: 'difftwice：Codex 审查改动，Claude 逐条回应，唯一的僵局交给你裁决',
     steps: ['Codex 审查你的改动', 'Claude 逐条修复或提出异议', '僵局？由你一键裁决'],
     c1: ['parse_rows() 遇到空文件会崩溃', '上传空文件时 lines[0] 抛出 IndexError。', '空文件返回 []，并补充测试。'],
     c2: ['dedupe() 把所有列都转成小写，而不只是 email', '姓名丢失大小写：“McDonald”被存成“mcdonald”。', '只把用于匹配的键转成小写。'],
@@ -132,8 +132,8 @@ async function demoSession(t, tmp) {
   const home = path.join(tmp, 'state');
   const hold = path.join(tmp, 'go');
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:(?:AGENT|CODEX)_DUET_|GIT_)/.test(key))),
-    AGENT_DUET_ENGINE: 'codex', AGENT_DUET_HOME: home, AGENT_DUET_CODEX_BIN: path.join(HERE, 'demo-codex.mjs'),
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:(?:DIFFTWICE|AGENT_DUET|CODEX_DUET)_|GIT_)/.test(key))),
+    DIFFTWICE_ENGINE: 'codex', DIFFTWICE_HOME: home, DIFFTWICE_CODEX_BIN: path.join(HERE, 'demo-codex.mjs'),
     DEMO_CODEX_SCRIPT: path.join(tmp, 'script.json'), DEMO_CODEX_STATE: path.join(tmp, 'calls'),
     CODEX_HOME: path.join(tmp, 'codex-home'), CLAUDE_CODE_SESSION_ID: 'claude-me',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'),
@@ -175,7 +175,7 @@ async function demoSession(t, tmp) {
   });
 
   // 1. Round 1 is running: the delegate holds in the middle of its test run.
-  const first = spawn(process.execPath, [DUET, 'start', '--kind', 'code', '--model', 'gpt-6.2-sol', '--effort', 'high'], { cwd: repo, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const first = spawn(process.execPath, [TWICE, 'start', '--kind', 'code', '--model', 'gpt-6.2-sol', '--effort', 'high'], { cwd: repo, env, stdio: ['ignore', 'ignore', 'pipe'] });
   let complaint = '';
   first.stderr.on('data', (chunk) => { complaint += chunk; });
   const done = new Promise((resolve) => first.on('exit', resolve));
@@ -191,7 +191,7 @@ async function demoSession(t, tmp) {
       if (await done !== 0) throw new Error('the first round failed');
       keep('issues', (st) => lasting(st, [372]));
       const id = fs.readdirSync(home).find((d) => fs.existsSync(path.join(home, d, 'state.json')));
-      const reply = (changes, responses) => run(process.execPath, [DUET, 'reply', '--session', id, '--responses', '-'], JSON.stringify({ changes, responses }));
+      const reply = (changes, responses) => run(process.execPath, [TWICE, 'reply', '--session', id, '--responses', '-'], JSON.stringify({ changes, responses }));
       reply(t.changes[0], [
         { id: 'C1', action: 'fixed', note: t.fixed1 },
         { id: 'C2', action: 'disputed', note: t.dispute[0], choice: t.choices.claude, plain: t.plain },
@@ -421,7 +421,7 @@ function svg(t, shots, still) {
   return `<?xml version="1.0" encoding="utf-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${WIDTH} ${height}" width="${WIDTH}" height="${height}" role="img" aria-labelledby="t d" xml:space="preserve" font-family="Menlo, Consolas, monospace">
 <title id="t">${esc(t.label)}</title>
-<desc id="d">The /duet pane and the status band as the plugin's own code (hooks/register.tsx) draws them for a demo code review run by scripts/duet.mjs. The delegate's replies are scripted and the round timings are set by assets/capture/pane.mjs, which regenerates this file. ${shots.length} moments, ${seconds} seconds each.</desc>
+<desc id="d">The /difftwice pane and the status band as the plugin's own code (hooks/register.tsx) draws them for a demo code review run by scripts/difftwice.mjs. The delegate's replies are scripted and the round timings are set by assets/capture/pane.mjs, which regenerates this file. ${shots.length} moments, ${seconds} seconds each.</desc>
 <style>
 text { white-space: pre; }
 ${shots.map((_, n) => {
@@ -438,7 +438,7 @@ ${shots.map((_, n) => {
 <rect x="0.5" y="0.5" width="${WIDTH - 1}" height="${windowBottom}" rx="10" fill="#0d1117" stroke="#30363d"/>
 <path d="M0.5 32.5h${WIDTH - 1}" stroke="#21262d"/>
 <circle cx="20" cy="16.5" r="5.5" fill="#ff5f57"/><circle cx="38" cy="16.5" r="5.5" fill="#febc2e"/><circle cx="56" cy="16.5" r="5.5" fill="#28c840"/>
-<text x="${WIDTH / 2}" y="21" text-anchor="middle" font-family="Arial, sans-serif" font-size="12.5" fill="#8b949e">Claude Code · /duet</text>
+<text x="${WIDTH / 2}" y="21" text-anchor="middle" font-family="Arial, sans-serif" font-size="12.5" fill="#8b949e">Claude Code · /difftwice</text>
 <path d="M0.5 ${paneBottom + 0.5}h${WIDTH - 1}" stroke="#21262d"/>
 <rect x="${PAD - 8}" y="${bandY + 12}" width="${WIDTH - PAD * 2 + 16}" height="28" rx="7" fill="#161b22" stroke="#30363d"/>
 <text x="${PAD + 4}" y="${bandY + 31}" fill="#8b949e">❯</text>
@@ -449,14 +449,14 @@ ${frames.join('\n')}
 
 // ---------------------------------------------------------------- main
 
-const cardFile = (language) => TEXT[language].file.replace('duet-pane', 'decision-card');
+const cardFile = (language) => TEXT[language].file.replace('pane', 'decision-card');
 export async function decisionCard(compiled, tmp, language) {
   const columns = 64;
   const engine = await boot(compiled, {
     options: { language }, cwd: tmp, root: ROOT,
-    env: { HOME: tmp, AGENT_DUET_HOME: path.join(tmp, language), CODEX_HOME: path.join(tmp, 'codex-home') },
+    env: { HOME: tmp, DIFFTWICE_HOME: path.join(tmp, language), CODEX_HOME: path.join(tmp, 'codex-home') },
   });
-  await engine.command('duet', 'demo');
+  await engine.command('difftwice', 'demo');
   const pane = await engine.render('Pane', { surface: 'desktop', bodyColumns: columns, placement: 'dock' });
   const keys = new Set(nodes(pane).map(n => n.props.key));
   const omit = new Set(['leave-demo', 'demo-notice', 'demo-choose', 'demo-hint']);
@@ -489,10 +489,10 @@ async function capture(language) {
     const session = await demoSession(t, tmp);
     const shots = [];
     const shoot = async ({ home, repo, live }) => {
-      const E = await boot(compiled, { options: { language }, env: { HOME: tmp, AGENT_DUET_HOME: home, CODEX_HOME: path.join(tmp, 'codex-home') }, cwd: repo, root: ROOT });
+      const E = await boot(compiled, { options: { language }, env: { HOME: tmp, DIFFTWICE_HOME: home, CODEX_HOME: path.join(tmp, 'codex-home') }, cwd: repo, root: ROOT });
       // The pane checks the process start against the real attempt time.
       // Stage the duration only after it has verified the running delegate.
-      if (live) E.atoms.get('agent-duet:view').elapsedMs = 161_000;
+      if (live) E.atoms.get('difftwice:view').elapsedMs = 161_000;
       const view = { surface: 'desktop', isFullscreen: true, bodyColumns: COLS, placement: 'dock' };
       const pane = await E.render('Pane', view);
       const band = await E.render('AbovePrompt', view);

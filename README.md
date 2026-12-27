@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.svg" alt="agent-duet: a second model checks Claude's work, issue by issue" width="830"></p>
+<p align="center"><img src="assets/banner.svg" alt="difftwice: a second model checks Claude's work, issue by issue" width="830"></p>
 
 <h3 align="center">Claude fixes. Codex rechecks. You make only the calls they can't.</h3>
 
@@ -9,15 +9,15 @@ each choice does.
 </p>
 
 <p align="center">
-  <a href="https://github.com/VScheglov/agent-duet/actions/workflows/tests.yml"><img src="https://github.com/VScheglov/agent-duet/actions/workflows/tests.yml/badge.svg?branch=main" alt="tests"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVScheglov%2Fagent-duet%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=1f6feb" alt="version"></a>
+  <a href="https://github.com/VScheglov/difftwice/actions/workflows/tests.yml"><img src="https://github.com/VScheglov/difftwice/actions/workflows/tests.yml/badge.svg?branch=main" alt="tests"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FVScheglov%2Fdifftwice%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=1f6feb" alt="version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg" alt="macOS and Linux">
 </p>
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><img src="assets/duet-review.svg" alt="Claude says “fixed”, Codex reruns the test and sends the fix back, then /duet verify names an unstaged file." width="760"></p>
+<p align="center"><img src="assets/review.svg" alt="Claude says “fixed”, Codex reruns the test and sends the fix back, then /difftwice verify names an unstaged file." width="760"></p>
 
 **It works on itself.** In [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) Codex wrote the code, Claude reviewed it, and the open issues went 8&nbsp;→&nbsp;3&nbsp;→&nbsp;0. The worst was Claude's own mistake, and a later audit found a bug both models had missed.
 
@@ -26,31 +26,31 @@ each choice does.
 Install the plugin in Claude Code.
 
 ```
-/plugin install agent-duet --marketplace VScheglov/agent-duet
+/plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
 Choose a phone number in the demo. No second account or tokens needed.
 
 ```
-/duet demo
+/difftwice demo
 ```
 
 <p align="center"><img src="assets/decision-card.svg" alt="The demo asks which phone number to keep." width="560"></p>
 
-Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/duet` leaves the demo.
+Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/difftwice` leaves the demo.
 
 For a real review on macOS or Linux, you need Claude Code 2.1.300+, Node.js 22+, git and a signed-in Codex CLI or agy.
 
 Check your setup.
 
 ```
-/duet doctor
+/difftwice doctor
 ```
 
 Review your uncommitted changes.
 
 ```
-/agent-duet code
+/difftwice:run code
 ```
 
 It runs on your default Codex or agy model. For another, [tell Claude](docs/engines.md#choosing-a-model).
@@ -58,7 +58,7 @@ It runs on your default Codex or agy model. For another, [tell Claude](docs/engi
 Before committing, compare what you staged with what was approved.
 
 ```
-/duet verify
+/difftwice verify
 ```
 
 During a code review, for up to 12 hours after its last update, Claude can't commit, push or stash in that folder. You still can.

@@ -7,9 +7,9 @@
 | 路径 | 内容 |
 |---|---|
 | `.claude-plugin/` | `plugin.json` 是插件清单；`marketplace.json` 是只包含本插件的市场，用于安装 |
-| `SKILL.md`、`references/protocol.md`、`references/build.md` | 给 Claude 的指令 |
+| `skills/run/SKILL.md`、`references/protocol.md`、`references/build.md` | 给 Claude 的指令 |
 | `README.md`、`README.ru.md`、`README.zh-CN.md`、`docs/` | 英语、俄语和简体中文文档 |
-| `scripts/duet.mjs` | 运行器：调用引擎、问题记录、快照和输出 |
+| `scripts/difftwice.mjs` | 运行器：调用引擎、问题记录、快照和输出 |
 | `scripts/answers.mjs` | 读取 Claude 的纯文本或 JSON 格式的回复和审查意见，输出纯文本模板 |
 | `scripts/codex.mjs`、`scripts/changes.mjs`、`scripts/ignored.mjs`、`scripts/secrets.mjs` | Codex 设置、审查期间的改动、忽略的文件和密钥检查 |
 | `scripts/policy.mjs` | **你的**停止策略 `decideNextStep` |
@@ -19,8 +19,8 @@
 | `sounds/` | 没有 Claude 应用时使用的备用声音；运行 `node sounds/make.mjs` 可重新合成 |
 | `assets/` | README 用的图片；`assets/capture/review.mjs` 重新绘制 README 动画，`assets/capture/pane.mjs` 重新绘制面板图像，两者都基于脚本化的演示审查 |
 | `tests/` | `run.mjs`：运行器和策略；`mod.mjs`：在模拟的 Claude Code 插件运行环境中测试模块；`pane.test.tsx`：通过 Claude Code 自带的插件测试工具渲染面板 |
-| `~/.local/state/agent-duet/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md`、存放 `finish` 所保留的被忽略文件的 `ignored/`，有用量数据时还包括记录 Claude 各轮计数的 `claude-usage.json` |
-| `refs/agent-duet/<id>/` | 在受审查的 Git 仓库中，这些引用保留 code 和 build 已记录轮次及待完成尝试的快照树 |
+| `~/.local/state/difftwice/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md`、存放 `finish` 所保留的被忽略文件的 `ignored/`，有用量数据时还包括记录 Claude 各轮计数的 `claude-usage.json` |
+| `refs/difftwice/<id>/` | 在受审查的 Git 仓库中，这些引用保留 code 和 build 已记录轮次及待完成尝试的快照树 |
 
 新会话目录仅供所有者访问（权限为 `0700`）。读取旧目录时，运行器会尝试移除组用户和其他用户的权限，并保留对所有者已有的更严格限制。完成 build 或通过 `discard` 丢弃会话时，会删除该会话的快照引用。在仓库中运行 `start` 时，如果当前存储目录下的某个会话文件夹已不存在，或会话空闲且状态已满 30 天未更新，运行器会清理对应的引用。其他存储目录各自管理其引用。如果所需的快照树已被 Git 回收，请用 `reply` 重新审查当前内容，在 build 中则用 `review`。如果中断的代码审查丢失了该轮待处理的快照，请用 `retry --fresh` 重新提交当前文件。
 
@@ -28,9 +28,9 @@
 
 ## 开发
 
-Claude Code 会自动加载 `~/.claude/skills/agent-duet` 中的克隆，无需安装。Claude Code 用 `<名称>@<来源>` 表示插件：从本仓库的市场安装时为 `agent-duet@agent-duet`，作为 `~/.claude/skills` 中的克隆时为 `agent-duet@skills-dir`。修改会在新会话中生效。此时不要再从市场安装同一个插件：已安装的插件会覆盖同名的 skills-dir 插件，克隆随后会显示为“Not loaded”。
+Claude Code 会自动加载 `~/.claude/skills/difftwice` 中的克隆，无需安装。Claude Code 用 `<名称>@<来源>` 表示插件：从本仓库的市场安装时为 `difftwice@difftwice`，作为 `~/.claude/skills` 中的克隆时为 `difftwice@skills-dir`。修改会在新会话中生效。此时不要再从市场安装同一个插件：已安装的插件会覆盖同名的 skills-dir 插件，克隆随后会显示为“Not loaded”。
 
-[面板指南](pane.zh-CN.md)中的面板图像是生成的，不是截图：`ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` 通过真实的运行器执行一次脚本化的演示审查，并用真实的面板代码重新绘制 `assets/duet-pane*.svg`。`assets/capture/review.mjs` 以同样的方式绘制 README 动画：两个智能体都按脚本运行，但代码、测试和 Git 都是真实的。如果插件的回答与说明文字不符，脚本会停止。
+[面板指南](pane.zh-CN.md)中的面板图像是生成的，不是截图：`ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` 通过真实的运行器执行一次脚本化的演示审查，并用真实的面板代码重新绘制 `assets/pane*.svg`。`assets/capture/review.mjs` 以同样的方式绘制 README 动画：两个智能体都按脚本运行，但代码、测试和 Git 都是真实的。如果插件的回答与说明文字不符，脚本会停止。
 
 ## 测试
 
@@ -47,7 +47,7 @@ claude plugin validate . --strict
 
 用 `node tests/safeguards.mjs` 可以单独测试 Codex 设置、审查期间的改动、忽略的文件和密钥检查。
 
-`mod.mjs` 转译真实的 `hooks/register.tsx` 及其本地静态导入，然后在模拟的 Claude Code 插件运行环境（`tests/mod-engine.mjs`）中运行其钩子。会话由 `duet.mjs` 使用同一个模拟 Codex 创建。测试覆盖面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要，包括默认英语、显式选择的俄语和中文、`auto` 中的 locale 优先级、macOS 首选语言回退和读取失败时使用英语、会话消息和决定的翻译，以及三张语言表的键是否一致。转译需要 esbuild（全局 `tsx` 内附的版本也可以）或 `typescript`；可通过 `ESBUILD` 或 `TYPESCRIPT` 指定路径。模拟环境能发现逻辑错误，但发现不了对插件 API 的误解：新增 API 调用时，请对照 `claude-code.d.ts` 并运行 `claude plugin validate`。这一思路来自 plan-progress（[zycck/claude-mods](https://github.com/zycck/claude-mods)）。
+`mod.mjs` 转译真实的 `hooks/register.tsx` 及其本地静态导入，然后在模拟的 Claude Code 插件运行环境（`tests/mod-engine.mjs`）中运行其钩子。会话由 `difftwice.mjs` 使用同一个模拟 Codex 创建。测试覆盖面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要，包括默认英语、显式选择的俄语和中文、`auto` 中的 locale 优先级、macOS 首选语言回退和读取失败时使用英语、会话消息和决定的翻译，以及三张语言表的键是否一致。转译需要 esbuild（全局 `tsx` 内附的版本也可以）或 `typescript`；可通过 `ESBUILD` 或 `TYPESCRIPT` 指定路径。模拟环境能发现逻辑错误，但发现不了对插件 API 的误解：新增 API 调用时，请对照 `claude-code.d.ts` 并运行 `claude plugin validate`。这一思路来自 plan-progress（[zycck/claude-mods](https://github.com/zycck/claude-mods)）。
 
 `tests/pane.test.tsx` 通过 Claude Code 自带的插件测试工具（`claude plugin test`），在 terminal、desktop 和 mobile 三种界面上以英语、俄语和简体中文渲染面板。每种界面的组件表都会校验渲染树，这是模拟环境做不到的。审查会话保存在测试内存中。测试检查长标题和“其他会话的审查”标记是否完整可见、问题能否展开，以及引擎的消息是否按 Markdown 渲染；44 列的窄布局还会检查双倍宽度的中文字符能否正确换行。
 

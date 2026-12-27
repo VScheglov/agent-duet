@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { assertRunnerCommands } from './answers.mjs';
 
-const runner = fileURLToPath(new URL('../scripts/duet.mjs', import.meta.url));
+const runner = fileURLToPath(new URL('../scripts/difftwice.mjs', import.meta.url));
 const fake = fileURLToPath(new URL('./fake-codex.mjs', import.meta.url));
 const approve = { reply: { verdict: 'approve', summary: 'OK', issues: [] } };
 const plan = ['start', '--kind', 'plan', '--subject', 'plan.md'];
@@ -36,11 +36,11 @@ export async function recoveryTests(test) {
     fs.writeFileSync(path.join(cwd, 'plan.md'), forged);
     write(script, [approve]);
     const env = {
-      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AGENT|CODEX)_DUET_/.test(k))),
-      AGENT_DUET_HOME: home, CODEX_HOME: dir, AGENT_DUET_CODEX_BIN: fake,
-      AGENT_DUET_AGY_BIN: fake, AGENT_DUET_AGY_HOME: path.join(dir, 'agy'),
-      AGENT_DUET_TEST_PORTABLE: '1', AGENT_DUET_MAX_PARALLEL: '1', AGENT_DUET_QUEUE_POLL_MS: '25',
-      AGENT_DUET_KILL_GRACE_MS: '150', AGENT_DUET_TIMEOUT_MS: '12000',
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DIFFTWICE|AGENT_DUET|CODEX_DUET)_/.test(k))),
+      DIFFTWICE_HOME: home, CODEX_HOME: dir, DIFFTWICE_CODEX_BIN: fake,
+      DIFFTWICE_AGY_BIN: fake, DIFFTWICE_AGY_HOME: path.join(dir, 'agy'),
+      DIFFTWICE_TEST_PORTABLE: '1', DIFFTWICE_MAX_PARALLEL: '1', DIFFTWICE_QUEUE_POLL_MS: '25',
+      DIFFTWICE_KILL_GRACE_MS: '150', DIFFTWICE_TIMEOUT_MS: '12000',
       FAKE_CODEX_STATE: calls, FAKE_CODEX_SCRIPT: script,
     };
     const children = [];
@@ -176,7 +176,7 @@ export async function recoveryTests(test) {
   });
 
   await scenario('a late stop while pipes drain preserves the completed answer', async ({ env, script, start, run, states, home }) => {
-    env.AGENT_DUET_KILL_GRACE_MS = '1200';
+    env.DIFFTWICE_KILL_GRACE_MS = '1200';
     write(script, [{ ...approve, descendant: 'stdout' }]);
     const child = start(plan);
     await wait(() => states()[0]?.pending?.delegate);
@@ -275,7 +275,7 @@ export async function recoveryTests(test) {
         assert.match(text, /still running in the worktree.*change files after the snapshot/);
         assert.match(text, /did not stop them.*Wait.*or stop them/);
         assert.match(text, new RegExp(`^  ${pid} node(?:js)?$`, 'm'));
-        assert.doesNotMatch(text, /--api-key|duet-test-marker/);
+        assert.doesNotMatch(text, /--api-key|difftwice-test-marker/);
         assert.ok(!gone(pid));
       };
       try {
@@ -305,9 +305,9 @@ export async function recoveryTests(test) {
         assert.equal(states()[0].pending.errorKind, 'stopped');
         const again = run(...retry);
         assert.equal(again.status, 0, again.stderr);
-        warned(again.stdout.split('## agent-duet')[0]);
+        warned(again.stdout.split('## difftwice')[0]);
         assert.equal(states()[0].phase, 'awaiting-review');
-        assert.doesNotMatch(fs.readFileSync(ledger(id), 'utf8'), new RegExp(`${pid} node|duet-test-marker|still running in the worktree`));
+        assert.doesNotMatch(fs.readFileSync(ledger(id), 'utf8'), new RegExp(`${pid} node|difftwice-test-marker|still running in the worktree`));
       } finally {
         if (!gone(pid)) process.kill(pid, 'SIGKILL');
         await wait(() => gone(pid));
@@ -331,7 +331,7 @@ export async function recoveryTests(test) {
       fs.unlinkSync(slot);
       const [code] = await once(retry, 'close');
       assert.equal(code, 0);
-      assert.match(output.split('## agent-duet')[0], new RegExp(`^  ${writer.pid} node(?:js)?$`, 'm'));
+      assert.match(output.split('## difftwice')[0], new RegExp(`^  ${writer.pid} node(?:js)?$`, 'm'));
     } finally {
       writer.kill();
       await exited;
@@ -356,15 +356,15 @@ export async function recoveryTests(test) {
     }
     const result = run(...build);
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stdout.split('## agent-duet')[0], /could not list processes/);
+    assert.doesNotMatch(result.stdout.split('## difftwice')[0], /could not list processes/);
     assert.match(result.stdout, /^Warning: could not list processes in the worktree\.$/m);
     assert.equal(states()[0].phase, 'awaiting-review');
   });
 
   for (const mode of ['live runner', 'orphaned leader', 'orphaned delegate exits', 'missing leader']) {
     await scenario(`build writer: ${mode}`, async ({ dir, cwd, env, script, start, run, calls, states, ledger }) => {
-      if (process.env.AGENT_DUET_TEST_PORTABLE !== '1') delete env.AGENT_DUET_TEST_PORTABLE;
-      env.AGENT_DUET_KILL_GRACE_MS = '500';
+      if (process.env.DIFFTWICE_TEST_PORTABLE !== '1') delete env.DIFFTWICE_TEST_PORTABLE;
+      env.DIFFTWICE_KILL_GRACE_MS = '500';
       prepareBuild(cwd);
       write(script, [{ hang: true, started: true, probePid: true, descendant: 'writer' }, implemented]);
       const child = start(build);
@@ -392,8 +392,8 @@ export async function recoveryTests(test) {
             assert.equal(refused.status, 2, refused.stderr);
             assert.ok(refused.stderr.includes(`process group ${group}`), refused.stderr);
             assert.match(refused.stderr, /leader is gone/);
-            assert.doesNotMatch(refused.stderr, /--api-key|duet-test-marker/);
-            assert.doesNotMatch(fs.readFileSync(ledger(id), 'utf8'), /--api-key|duet-test-marker/);
+            assert.doesNotMatch(refused.stderr, /--api-key|difftwice-test-marker/);
+            assert.doesNotMatch(fs.readFileSync(ledger(id), 'utf8'), /--api-key|difftwice-test-marker/);
             assert.match(refused.stderr, new RegExp(`^  ${writer} node(?:js)?$`, 'm'));
             assert.match(refused.stderr, /retry.*exit/i);
             assert.deepEqual(states()[0], before);
@@ -401,7 +401,7 @@ export async function recoveryTests(test) {
           const nested = spawnSync(process.execPath, [runner, ...plan], { cwd: subject.worktree, env, encoding: 'utf8' });
           assert.equal(nested.status, 2, nested.stderr);
           assert.match(nested.stderr, /process group/);
-          assert.doesNotMatch(nested.stderr, /--api-key|duet-test-marker/);
+          assert.doesNotMatch(nested.stderr, /--api-key|difftwice-test-marker/);
           // A ps without comm can still identify group members by PID.
           fs.writeFileSync(path.join(dir, 'ps'), `#!/bin/sh
 [ "$*" = "-axww -o pid= -o pgid=" ] || exit 1
@@ -422,13 +422,13 @@ echo "${writer} ${group}"
           assert.ok(fs.existsSync(calls + '.term'), 'leader must signal the writer itself');
           assert.ok(!gone(group), 'leader stays verifiable during grace');
         } else {
-          env.AGENT_DUET_STOP_ATTEMPT = 'stale';
+          env.DIFFTWICE_STOP_ATTEMPT = 'stale';
           assert.equal(command('stop').status, 3);
-          env.AGENT_DUET_STOP_ATTEMPT = JSON.stringify([before.owner ?? null, 1, 'startedAt', pending.startedAt]);
+          env.DIFFTWICE_STOP_ATTEMPT = JSON.stringify([before.owner ?? null, 1, 'startedAt', pending.startedAt]);
           const stop = command('stop');
           assert.equal(stop.status, 0, stop.stderr);
           assert.match(stop.stdout, mode === 'live runner' ? /stopped round 1/ : new RegExp(`process group ${group}`));
-          delete env.AGENT_DUET_STOP_ATTEMPT;
+          delete env.DIFFTWICE_STOP_ATTEMPT;
           assert.match(states()[0].pending.error, /stopped on request/);
           assert.equal(states()[0].pending.errorKind, 'stopped');
           assert.equal(states()[0].pending.round, 1);
@@ -454,7 +454,7 @@ echo "${writer} ${group}"
 
   for (const command of ['retry', 'start']) {
     await scenario(`native SIGKILL: ${command} reconciles a build worktree before another writer`, async ({ cwd, env, script, start, run, calls, states }) => {
-      delete env.AGENT_DUET_TEST_PORTABLE;
+      delete env.DIFFTWICE_TEST_PORTABLE;
       prepareBuild(cwd);
       write(script, [{ hang: true, started: true, ignoreTerm: true, probePid: true }]);
       const child = start(['start', '--kind', 'build', '--subject', 'spec']);

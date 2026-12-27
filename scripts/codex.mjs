@@ -110,7 +110,7 @@ export async function codexSetup(bin, cwd) {
         if (id == null) return;
         if (error || !result) return finish(null);
         if (!version) {
-          version = /^agent-duet\/(\d+\.\d+\.\d+)(?:[-+][\w.-]+)? \(/.exec(result.userAgent)?.[1];
+          version = /^difftwice\/(\d+\.\d+\.\d+)(?:[-+][\w.-]+)? \(/.exec(result.userAgent)?.[1];
           if (id !== 1 || !version) return finish(null);
           send({ method: 'initialized' });
           send({ id: 2, method: 'config/read', params: { includeLayers: false, cwd } });
@@ -128,7 +128,7 @@ export async function codexSetup(bin, cwd) {
         child.stdin.end();
       } catch { finish(null); }
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'agent-duet', version: '0' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'difftwice', version: '0' } } });
   });
 }
 

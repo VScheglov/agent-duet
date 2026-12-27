@@ -7,19 +7,19 @@
 In Claude Code:
 
 ```
-/plugin install agent-duet --marketplace VScheglov/agent-duet
+/plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
 Or from a shell:
 
 ```bash
-claude plugin install agent-duet --marketplace VScheglov/agent-duet
+claude plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
 ### Requirements
 
 - Claude Code 2.1.300 or newer.
-- An installed, signed-in engine: [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or agy (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `AGENT_DUET_CODEX_BIN` or `AGENT_DUET_AGY_BIN`.
+- An installed, signed-in engine: [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or agy (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `DIFFTWICE_CODEX_BIN` or `DIFFTWICE_AGY_BIN`.
 - To build in a project Codex does not know yet, use Codex CLI 0.169 or newer.
 - Node.js 22 or newer: the runner is a Node script.
 - git, for the code and build modes.
@@ -38,9 +38,9 @@ If your organization manages Claude Code through managed settings, the `Stop` ho
 
 `/plugin install` asks `Add marketplace?`: answer `y` and choose a scope. User scope makes the plugin available in every project.
 
-In the Claude app, where `/plugin` is not available: click **+** next to the input, then **Plugins**, **Add marketplace** with `VScheglov/agent-duet`, and **Add plugin**.
+In the Claude app, where `/plugin` is not available: click **+** next to the input, then **Plugins**, **Add marketplace** with `VScheglov/difftwice`, and **Add plugin**.
 
-If `/agent-duet` and `/duet` do not appear after installation, open a new session or run `/reload-plugins`. The skill's full command name is `/agent-duet:agent-duet`; the short `/agent-duet` works as long as no other command has taken that name.
+If `/difftwice:run` and `/difftwice` do not appear after installation, open a new session or run `/reload-plugins`. `/difftwice:run` starts the work and `/difftwice` opens the pane. If another skill or plugin already has a `/difftwice` command, the pane answers to `/difftwice-pane`.
 
 ### Unattended sessions
 
@@ -54,42 +54,50 @@ In the terminal, the desktop app and VS Code, Claude Code sets no time limit on 
 
 ## Environment variables
 
-Use the `AGENT_DUET_*` names below. The old `CODEX_DUET_*` names still work; when both are set, the new one wins, even if it is empty. Codex's own `CODEX_HOME` and `~/.codex` are unchanged.
+Use the `DIFFTWICE_*` names below. The older `AGENT_DUET_*` and `CODEX_DUET_*` names still work; the newest name that is set wins, even if it is empty. Codex's own `CODEX_HOME` and `~/.codex` are unchanged.
 
 | Variable | Purpose |
 |---|---|
-| `AGENT_DUET_ENGINE` | Default engine at start: `codex` or `agy` (default `codex`) |
-| `AGENT_DUET_LANGUAGE` | Delegate language for new sessions (`en`, `ru` or `zh`). An empty or whitespace-only value falls back to the pane language. `start --language` takes precedence |
-| `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Model and effort for the default engine. The other engine uses its own settings. See [Choosing a model](engines.md#choosing-a-model) |
-| `AGENT_DUET_TIMEOUT_MIN` | Limit per delegate turn in minutes (default 0, unlimited) |
-| `AGENT_DUET_TIMEOUT_MS` | Overrides the per-turn limit in milliseconds (mainly for tests) |
-| `AGENT_DUET_KILL_GRACE_MS` | Grace between SIGTERM and SIGKILL, or between exit and pipe closure (default 5000 ms) |
-| `AGENT_DUET_MAX_PARALLEL` | Concurrent delegate turns on the machine (default 10); the rest wait in the queue |
-| `AGENT_DUET_QUEUE_POLL_MS` | Queue polling interval (default 3000 ms) |
-| `AGENT_DUET_SANDBOX` | Default sandbox (`inherit`) |
-| `AGENT_DUET_HOME` | Session storage, used as given; default `$XDG_STATE_HOME/agent-duet` or `~/.local/state/agent-duet` |
-| `AGENT_DUET_POLICY` | Alternate policy file (used by tests) |
-| `AGENT_DUET_CODEX_BIN` | Codex binary (default `codex`) |
-| `AGENT_DUET_AGY_BIN` | agy binary (default `agy`) |
-| `AGENT_DUET_AGY_HOME` | Where the plugin reads agy's settings and logs (default `~/.gemini/antigravity-cli`); does not redirect the CLI or change `HOME` |
+| `DIFFTWICE_ENGINE` | Default engine at start: `codex` or `agy` (default `codex`) |
+| `DIFFTWICE_LANGUAGE` | Delegate language for new sessions (`en`, `ru` or `zh`). An empty or whitespace-only value falls back to the pane language. `start --language` takes precedence |
+| `DIFFTWICE_MODEL`, `DIFFTWICE_EFFORT` | Model and effort for the default engine. The other engine uses its own settings. See [Choosing a model](engines.md#choosing-a-model) |
+| `DIFFTWICE_TIMEOUT_MIN` | Limit per delegate turn in minutes (default 0, unlimited) |
+| `DIFFTWICE_TIMEOUT_MS` | Overrides the per-turn limit in milliseconds (mainly for tests) |
+| `DIFFTWICE_KILL_GRACE_MS` | Grace between SIGTERM and SIGKILL, or between exit and pipe closure (default 5000 ms) |
+| `DIFFTWICE_MAX_PARALLEL` | Concurrent delegate turns on the machine (default 10); the rest wait in the queue |
+| `DIFFTWICE_QUEUE_POLL_MS` | Queue polling interval (default 3000 ms) |
+| `DIFFTWICE_SANDBOX` | Default sandbox (`inherit`) |
+| `DIFFTWICE_HOME` | Session storage, used as given; default `$XDG_STATE_HOME/difftwice` or `~/.local/state/difftwice` |
+| `DIFFTWICE_POLICY` | Alternate policy file (used by tests) |
+| `DIFFTWICE_CODEX_BIN` | Codex binary (default `codex`) |
+| `DIFFTWICE_AGY_BIN` | agy binary (default `agy`) |
+| `DIFFTWICE_AGY_HOME` | Where the plugin reads agy's settings and logs (default `~/.gemini/antigravity-cli`); does not redirect the CLI or change `HOME` |
 
-If Git can see `AGENT_DUET_HOME` in the project’s worktree (the source repository for a build), the runner refuses to start or continue the session because prompts, logs and reports would enter the reviewed content. Add the directory to `.gitignore` or `.git/info/exclude`, or point `AGENT_DUET_HOME` outside the repository. A directory inside Git’s own metadata, such as `.git/agent-duet`, needs no ignore rule. For `--untrusted`, set `AGENT_DUET_HOME` outside any Git repository, including its `.git` directory.
+If Git can see `DIFFTWICE_HOME` in the project’s worktree (the source repository for a build), the runner refuses to start or continue the session because prompts, logs and reports would enter the reviewed content. Add the directory to `.gitignore` or `.git/info/exclude`, or point `DIFFTWICE_HOME` outside the repository. A directory inside Git’s own metadata, such as `.git/difftwice`, needs no ignore rule. For `--untrusted`, set `DIFFTWICE_HOME` outside any Git repository, including its `.git` directory.
 
-## Upgrading from codex-duet
+## Upgrading from agent-duet
 
-The plugin was called codex-duet up to 0.12.0. Everything carries over without manual steps:
+The plugin was called codex-duet until 0.13.0 and agent-duet until 0.25.0. Install DiffTwice and remove the old plugin. With both on, two panes and two commit guards run side by side.
 
-- **Sessions.** On the first runner call, the old default state directory (`…/codex-duet`, usually `~/.local/state/codex-duet`) moves to the new default (`…/agent-duet`), and a symlink at the old path keeps old absolute paths working, such as those of running processes and of old builds' worktrees. If both directories exist, only the new one is used. A home set explicitly with `AGENT_DUET_HOME` or `CODEX_DUET_HOME` is never moved. The module stores its interface language (`pane-language` and `.pane-languages/`) and debug trace (`.ui-trace.json`) alongside the sessions. The next invocation repairs a missing compatibility link after an interrupted move.
-- **Environment variables.** The `CODEX_DUET_*` names still work; see [Environment variables](#environment-variables).
-- **Branches.** Build branches named `codex-duet/<id>` are still recognized; new ones are named `agent-duet/<id>`.
-- **Pane state.** Claude Code keeps the module's state across hot reloads. Your preferences, the selected task, decisions picked on the pane and expanded issues are imported from codex-duet once; agent-duet's own preferences take precedence.
-- **Language.** The language saved for codex-duet is used until you configure agent-duet, including setting an explicit `auto`.
+```bash
+claude plugin install difftwice --marketplace VScheglov/difftwice
+claude plugin uninstall agent-duet@agent-duet
+```
+
+For a clone in `~/.claude/skills`, `git pull` is enough; its folder can keep the old name. Everything else carries over:
+
+- **Commands.** `/agent-duet code` is now `/difftwice:run code`, and `/duet` is `/difftwice`.
+- **Sessions.** They stay where they are, usually in `~/.local/state/agent-duet`, and new ones are saved next to them. Only a new installation uses `~/.local/state/difftwice`. If both folders exist, DiffTwice reads its own. The module stores its interface language (`pane-language` and `.pane-languages/`) and debug trace (`.ui-trace.json`) alongside the sessions.
+- **Builds.** A build started earlier keeps its `agent-duet/<id>` or `codex-duet/<id>` branch and can be reviewed, finished or discarded as before. New branches are named `difftwice/<id>`.
+- **Environment variables.** The `AGENT_DUET_*` and `CODEX_DUET_*` names still work; see [Environment variables](#environment-variables).
+- **Pane settings and language.** Your preferences and the language you chose for the old plugin apply until you change them in DiffTwice, including setting an explicit `auto`.
+- **Permission rules.** A saved rule for the runner names the old path. Allow the new one when asked, or [add it yourself](security.md#what-runs-in-your-sessions).
 
 ## Disable or uninstall
 
 ```bash
-claude plugin disable agent-duet@agent-duet
-claude plugin uninstall agent-duet@agent-duet
+claude plugin disable difftwice@difftwice
+claude plugin uninstall difftwice@difftwice
 ```
 
-A clone in `~/.claude/skills` is disabled the same way with `agent-duet@skills-dir`; delete its directory to uninstall it.
+A clone in `~/.claude/skills` is disabled the same way with `difftwice@skills-dir`; delete its directory to uninstall it.

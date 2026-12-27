@@ -4,11 +4,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { duetEnv } from '../scripts/config.mjs';
+import { twiceEnv } from '../scripts/config.mjs';
 
 const args = process.argv.slice(2);
 if (process.env.FAKE_AGY_PROBE) fs.appendFileSync(process.env.FAKE_AGY_PROBE, 'called\n');
-const home = duetEnv('AGY_HOME');
+const home = twiceEnv('AGY_HOME');
 function cliLog(line) {
   if (!line) return;
   fs.mkdirSync(home, { recursive: true });

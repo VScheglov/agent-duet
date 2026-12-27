@@ -10,7 +10,7 @@ process.once('message', ({ bin, args, runnerPid, graceMs }) => {
   const delegate = spawn(bin, args, { stdio: 'inherit' });
   delegate.once('spawn', () => { if (process.connected) process.disconnect(); });
   delegate.once('error', (err) => {
-    if (process.connected) process.send({ spawnError: `cannot run ${bin}: ${err.message}. Run duet.mjs doctor.` },
+    if (process.connected) process.send({ spawnError: `cannot run ${bin}: ${err.message}. Run difftwice.mjs doctor.` },
       () => { if (process.connected) process.disconnect(); });
     process.exitCode = 127;
   });

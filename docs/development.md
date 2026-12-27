@@ -7,9 +7,9 @@
 | Path | Purpose |
 |---|---|
 | `.claude-plugin/` | `plugin.json`: plugin manifest; `marketplace.json`: the single-plugin marketplace used for installation |
-| `SKILL.md`, `references/protocol.md`, `references/build.md` | Instructions for Claude |
+| `skills/run/SKILL.md`, `references/protocol.md`, `references/build.md` | Instructions for Claude |
 | `README.md`, `README.ru.md`, `README.zh-CN.md`, `docs/` | Documentation in English, Russian and Simplified Chinese |
-| `scripts/duet.mjs` | Runner: engine calls, issue ledger, snapshots, output |
+| `scripts/difftwice.mjs` | Runner: engine calls, issue ledger, snapshots, output |
 | `scripts/answers.mjs` | Reads Claude's replies and reviews as text or JSON and prints text templates |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Codex setup, edits during review, ignored output and checks for secrets |
 | `scripts/policy.mjs` | **Your** `decideNextStep` stop policy |
@@ -19,8 +19,8 @@
 | `sounds/` | Fallback sounds for when the Claude app is unavailable; `node sounds/make.mjs` synthesizes them again |
 | `assets/` | README images; `assets/capture/review.mjs` redraws the README animation and `assets/capture/pane.mjs` the pane images, both from a scripted demo review |
 | `tests/` | `run.mjs`: runner and policy; `mod.mjs`: the module on a stand-in for Claude Code's plugin runtime; `pane.test.tsx`: the pane rendered through Claude Code's own plugin test kit |
-| `~/.local/state/agent-duet/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md`, `ignored/` with ignored files kept by `finish`, optional `claude-usage.json` with Claude's counters by round |
-| `refs/agent-duet/<id>/` | Git refs in the reviewed repository keep code and build snapshot trees reachable for recorded rounds and pending attempts |
+| `~/.local/state/difftwice/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md`, `ignored/` with ignored files kept by `finish`, optional `claude-usage.json` with Claude's counters by round |
+| `refs/difftwice/<id>/` | Git refs in the reviewed repository keep code and build snapshot trees reachable for recorded rounds and pending attempts |
 
 New session folders are private (mode `0700`). When loading an older folder, the runner tries to remove any group and other permissions and preserves stricter owner permissions. Finishing a build or discarding a session removes its snapshot refs. On `start` in the repository, the runner prunes refs belonging to the current session storage directory when a session folder is gone or its idle state has not changed for 30 days. Other storage directories manage their own refs. If Git has already collected a needed tree, use `reply` to review the current content again, or `review` in a build. If an interrupted code review has lost its pending snapshot, use `retry --fresh` to submit the current files.
 
@@ -28,9 +28,9 @@ To reopen the delegate's conversation, use `codex resume <thread id>` for Codex 
 
 ## Development
 
-Claude Code loads a clone in `~/.claude/skills/agent-duet` by itself, without installation. Claude Code names plugins `<name>@<source>`: this one is `agent-duet@agent-duet` when installed from this repository's marketplace, and `agent-duet@skills-dir` as a clone in `~/.claude/skills`. Changes apply to new sessions. Do not also install the plugin from the marketplace: an installed plugin takes precedence over a skills-dir plugin of the same name, and the clone then shows as “Not loaded”.
+Claude Code loads a clone in `~/.claude/skills/difftwice` by itself, without installation. Claude Code names plugins `<name>@<source>`: this one is `difftwice@difftwice` when installed from this repository's marketplace, and `difftwice@skills-dir` as a clone in `~/.claude/skills`. Changes apply to new sessions. Do not also install the plugin from the marketplace: an installed plugin takes precedence over a skills-dir plugin of the same name, and the clone then shows as “Not loaded”.
 
-The pane images in the [pane guide](pane.md) are generated, not screenshots: `ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` runs a scripted demo review through the real runner and redraws `assets/duet-pane*.svg` with the real pane code. `assets/capture/review.mjs` draws the README animation the same way. Both agents follow a script, but the code, the tests and Git are real. It stops if the plugin’s answers no longer fit the captions.
+The pane images in the [pane guide](pane.md) are generated, not screenshots: `ESBUILD="$(npm root -g)/esbuild" node assets/capture/pane.mjs` runs a scripted demo review through the real runner and redraws `assets/pane*.svg` with the real pane code. `assets/capture/review.mjs` draws the README animation the same way. Both agents follow a script, but the code, the tests and Git are real. It stops if the plugin’s answers no longer fit the captions.
 
 ## Tests
 
@@ -47,7 +47,7 @@ Run these from the plugin directory. All four also run in GitHub Actions (`.gith
 
 Run `node tests/safeguards.mjs` for just the Codex setup, review changes, ignored files and secrets tests.
 
-`mod.mjs` transpiles the real `hooks/register.tsx` and its local static imports, then runs its hooks against a stand-in for Claude Code's plugin runtime (`tests/mod-engine.mjs`). `duet.mjs` creates the sessions with the same fake Codex. The tests cover the pane, band, footer, notifications, sound, loop reminder, commit guard and context summary, including English by default, explicit Russian and Chinese, locale priority in `auto`, the macOS preferred-language fallback and English on lookup failure, translated session messages and decisions, and matching keys across the three locale tables. Transpiling needs esbuild (the copy bundled with a global `tsx` works) or `typescript`; set its path through `ESBUILD` or `TYPESCRIPT`. The stand-in catches logic errors but not misunderstandings of the plugin API: check new API calls against `claude-code.d.ts` and `claude plugin validate`. The idea comes from plan-progress ([zycck/claude-mods](https://github.com/zycck/claude-mods)).
+`mod.mjs` transpiles the real `hooks/register.tsx` and its local static imports, then runs its hooks against a stand-in for Claude Code's plugin runtime (`tests/mod-engine.mjs`). `difftwice.mjs` creates the sessions with the same fake Codex. The tests cover the pane, band, footer, notifications, sound, loop reminder, commit guard and context summary, including English by default, explicit Russian and Chinese, locale priority in `auto`, the macOS preferred-language fallback and English on lookup failure, translated session messages and decisions, and matching keys across the three locale tables. Transpiling needs esbuild (the copy bundled with a global `tsx` works) or `typescript`; set its path through `ESBUILD` or `TYPESCRIPT`. The stand-in catches logic errors but not misunderstandings of the plugin API: check new API calls against `claude-code.d.ts` and `claude plugin validate`. The idea comes from plan-progress ([zycck/claude-mods](https://github.com/zycck/claude-mods)).
 
 `tests/pane.test.tsx` renders the pane through Claude Code's own plugin test kit (`claude plugin test`) on the terminal, desktop and mobile surfaces in English, Russian and Chinese. Each surface's component registry validates the tree, which the stand-in cannot do. The review session lives in test memory. The tests check that long titles and the label for another session's review are fully visible, that issues expand, and that the delegate's words render as Markdown; the narrow 44-column layout also checks wrapping with double-width Chinese characters.
 

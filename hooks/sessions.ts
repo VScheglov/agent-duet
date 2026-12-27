@@ -1,7 +1,7 @@
-import type { DuetSessions } from '../types'
+import type { TwiceSessions } from '../types'
 
 // Each ledger scan keeps the ids it saw, even when a later scan finishes first.
-export function changeSession(before: DuetSessions, current: string, now: number, source: string): DuetSessions {
+export function changeSession(before: TwiceSessions, current: string, now: number, source: string): TwiceSessions {
   const previous = { ...before.previous }
   const parents = { ...before.parents }
   let inferredParent = false
@@ -22,7 +22,7 @@ export function changeSession(before: DuetSessions, current: string, now: number
 
 // Queue waits, automatic follow-ups and retries from a terminal can all
 // start a turn after /clear without another Claude window taking ownership.
-export function owns(sessions: DuetSessions, st: any) {
+export function owns(sessions: TwiceSessions, st: any) {
   if (!st.owner) return false
   if (st.owner === sessions.current) return true
   const past = sessions.previous[st.owner]
@@ -31,7 +31,7 @@ export function owns(sessions: DuetSessions, st: any) {
   return Date.parse(taken ?? st.createdAt ?? st.updatedAt) <= past.leftAt
 }
 
-export function related(sessions: DuetSessions, owner: string) {
+export function related(sessions: TwiceSessions, owner: string) {
   const seen = new Set<string>()
   for (let id: string | undefined = sessions.current; id && !seen.has(id); id = sessions.parents?.[id]) {
     if (id === owner) return true

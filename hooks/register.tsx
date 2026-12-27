@@ -10,17 +10,17 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { DuetChoice, DuetCommit, DuetComparison, DuetContinuation, DuetDiag, DuetEscalation, DuetFiles, DuetIssue, DuetModel, DuetPaths, DuetPlace, DuetPlanStep, DuetPrefs, DuetRecheck, DuetRequestChoice, DuetSessions, DuetVerification, DuetView } from '../types'
+import type { TwiceChoice, TwiceCommit, TwiceComparison, TwiceContinuation, TwiceDiag, TwiceEscalation, TwiceFiles, TwiceIssue, TwiceModel, TwicePaths, TwicePlace, TwicePlanStep, TwicePrefs, TwiceRecheck, TwiceRequestChoice, TwiceSessions, TwiceVerification, TwiceView } from '../types'
 
-// The agent-duet runner keeps everything a session knows in <state home>/<session>/:
+// The difftwice runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
 // Only the runner changes the ledger. The mod keeps Claude's counts in claude-usage.json.
 
-const PANE = 'agent-duet'
-const TITLE = 'Agent Duet'
+const PANE = 'difftwice'
+const TITLE = 'DiffTwice'
 const POLL_MS = 2000
 const ACTIVE_MS = 12 * 60 * 60 * 1000 // a session counts as active this long after its last write
-const DEFAULT_PREFS: DuetPrefs = { band: true, toasts: true, sound: false }
+const DEFAULT_PREFS: TwicePrefs = { band: true, toasts: true, sound: false }
 const ACTIVE_PHASES = ['queued', 'awaiting-codex', 'awaiting-author', 'awaiting-review', 'escalated', 'codex-failed']
 // Phases where the loop waits on Claude; the Stop hold sends Claude back to them once.
 const CLAUDE_PHASES = ['awaiting-author', 'awaiting-review']
@@ -39,17 +39,17 @@ const severityLabel = (severity: string) => (locale.severityNames as Record<stri
 let locale: Locale = en
 const engineName = (view?: { engine?: string } | null) => view?.engine === 'agy' ? 'agy' : 'Codex'
 const isRequestDecision = (state: { decision?: { cause?: string } | null }) => state.decision?.cause === 'request-check'
-const isContinuation = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'continue'
-const parkedFirst = (state: Pick<DuetView, 'decision'>) => state.decision?.question === 'parked'
-const ownerEnded = (view: DuetView) => view.decision?.cause === 'as-is' && ['done', 'finished'].includes(view.phase)
+const isContinuation = (state: Pick<TwiceView, 'decision'>) => state.decision?.question === 'continue'
+const parkedFirst = (state: Pick<TwiceView, 'decision'>) => state.decision?.question === 'parked'
+const ownerEnded = (view: TwiceView) => view.decision?.cause === 'as-is' && ['done', 'finished'].includes(view.phase)
 // Names the end the line above the prompt reports. An audit's end is not shown there, and another round ends anew.
-function endShown(view: DuetView | null) {
+function endShown(view: TwiceView | null) {
   if (!view || view.kind === 'audit' || (view.phase !== 'done' && !ownerEnded(view))) return ''
   const warning = wrongCommit(view)
   return `${view.id}:${view.round}` + (warning ? `:${warning.at}` : '')
 }
 const contested = (parked: boolean, action?: string | null) => parked || action === 'disputed' || action === 'needs-user'
-const isLimitDecision = (state: Pick<DuetView, 'round' | 'maxRounds'>) =>
+const isLimitDecision = (state: Pick<TwiceView, 'round' | 'maxRounds'>) =>
   (state.round ?? 0) >= (state.maxRounds ?? 10)
 const phaseLabel = (phase: string, engine = 'Codex') => {
   const label = (locale.phase as Record<string, string | ((engine: string) => string)>)[phase]
@@ -63,24 +63,24 @@ const STALE_MS = 2 * 60_000 // words older than this show their age, and a strea
 const BIG_STREAM = 3_500_000 // an event stream from this size on is read from its end (STREAM_TAIL bytes)
 const STREAM_TAIL = 2_000_000
 
-const viewAtom = atom({ plugin: 'agent-duet', key: 'view' } as const, null)
-const sessionsAtom = atom({ plugin: 'agent-duet', key: 'sessions' } as const, null)
-const listAtom = atom({ plugin: 'agent-duet', key: 'list' } as const, [])
-const focusAtom = atom({ plugin: 'agent-duet', key: 'focus' } as const, '')
-const hiddenFailuresAtom = atom({ plugin: 'agent-duet', key: 'hiddenFailures' } as const, {})
-const seenEndAtom = atom({ plugin: 'agent-duet', key: 'seenEnd' } as const, '')
-const prefsAtom = atom({ plugin: 'agent-duet', key: 'prefs' } as const, DEFAULT_PREFS)
-const choicesAtom = atom({ plugin: 'agent-duet', key: 'choices' } as const, {})
-const escalationsAtom = atom({ plugin: 'agent-duet', key: 'escalations' } as const, {})
-const expandedAtom = atom({ plugin: 'agent-duet', key: 'expanded' } as const, {})
-const diagAtom = atom({ plugin: 'agent-duet', key: 'diag' } as const, { root: '', error: '' })
+const viewAtom = atom({ plugin: 'difftwice', key: 'view' } as const, null)
+const sessionsAtom = atom({ plugin: 'difftwice', key: 'sessions' } as const, null)
+const listAtom = atom({ plugin: 'difftwice', key: 'list' } as const, [])
+const focusAtom = atom({ plugin: 'difftwice', key: 'focus' } as const, '')
+const hiddenFailuresAtom = atom({ plugin: 'difftwice', key: 'hiddenFailures' } as const, {})
+const seenEndAtom = atom({ plugin: 'difftwice', key: 'seenEnd' } as const, '')
+const prefsAtom = atom({ plugin: 'difftwice', key: 'prefs' } as const, DEFAULT_PREFS)
+const choicesAtom = atom({ plugin: 'difftwice', key: 'choices' } as const, {})
+const escalationsAtom = atom({ plugin: 'difftwice', key: 'escalations' } as const, {})
+const expandedAtom = atom({ plugin: 'difftwice', key: 'expanded' } as const, {})
+const diagAtom = atom({ plugin: 'difftwice', key: 'diag' } as const, { root: '', error: '' })
 
 // ---------------------------------------------------------------- text helpers
 
 const oneLine = (text: unknown) => String(text ?? '').replace(/\s+/g, ' ').trim()
 // Match the runner's COMMAND_PATH for commands copied into the shell. Process calls take an unquoted path.
 // Commands for the person's own terminal add node: it can be a shell function there, and no permission is involved.
-const runnerCommand = ($: EngineInterface) => `"${$.plugin.root.replace(/["$\x60\\]/g, '\\$&')}/scripts/duet.mjs"`
+const runnerCommand = ($: EngineInterface) => `"${$.plugin.root.replace(/["$\x60\\]/g, '\\$&')}/scripts/difftwice.mjs"`
 // Codex's words keep their paragraphs for the pane, which draws them as markdown; the band takes one line.
 const paragraphs = (text: unknown) => String(text ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 const clip = (text: string, width: number) => (text.length > width ? `${text.slice(0, Math.max(1, width - 1))}…` : text)
@@ -131,7 +131,7 @@ function medianMinutes(rounds: any[]) {
   return ms >= 60_000 ? Math.round(ms / 60_000) : undefined
 }
 
-function ownerEnding(view: DuetView) {
+function ownerEnding(view: TwiceView) {
   const unrechecked = view.decision?.unrechecked ?? []
   const open = (view.decision?.issues ?? []).filter(id => !unrechecked.includes(id))
   const group = (ids: string[], label: (n: number) => string) => ids.length && `${label(ids.length)} (${ids.join(', ')})`
@@ -139,13 +139,13 @@ function ownerEnding(view: DuetView) {
 }
 
 // Older reviews could ask the owner before Claude had answered.
-const unansweredByClaude = (view: DuetView) => view.kind !== 'build'
+const unansweredByClaude = (view: TwiceView) => view.kind !== 'build'
   && view.issues.some(i => i.status === 'open' && !i.parked && i.answerRound !== view.round)
 
 const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2).join('/')
-const isBlocking = (issue: DuetIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high!
+const isBlocking = (issue: TwiceIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high!
 
-type VerificationCheck = DuetVerification['checks'][number]
+type VerificationCheck = TwiceVerification['checks'][number]
 const failedCheck = ({ outcome, confirmation }: VerificationCheck) =>
   (outcome === 'failed' && confirmation === 'confirmed')
   || (outcome === 'passed' && confirmation === 'contradicted')
@@ -159,7 +159,7 @@ function runKey({ command: claim, event }: VerificationCheck) {
   return JSON.stringify([command, event.cwd, event.index === undefined ? claim : null])
 }
 
-function paneVerification(receipt?: DuetVerification): DuetVerification {
+function paneVerification(receipt?: TwiceVerification): TwiceVerification {
   if (!receipt) return { label: 'unknown', checks: [], gaps: [] }
   const lastPass = new Map<string, number>()
   receipt.checks.forEach((check, index) => {
@@ -172,12 +172,12 @@ function paneVerification(receipt?: DuetVerification): DuetVerification {
   return { ...receipt, checks }
 }
 
-function doneWarning(view: DuetView) {
+function doneWarning(view: TwiceView) {
   const failed = view.verification?.checks.filter(failedCheck).length
   return failed ? locale.doneWithFailures(view.kind === 'build', failed) : ''
 }
 
-function phaseWithVerification(view: DuetView) {
+function phaseWithVerification(view: TwiceView) {
   if (ownerEnded(view)) return ownerEnding(view)
   if (view.phase === 'discarded' && view.kind !== 'build') return locale.phaseClosed
   const phase = phaseLabel(view.phase, engineName(view))
@@ -192,7 +192,7 @@ const checkCommand = (command: string) =>
   (/\n/.test(command.trim()) || oneLine(command).length > CHECK_COMMAND_MAX ? describeCommand(command) : oneLine(command))
 
 // Coverage stays separate from alerts. A confirmed failure counts as a run the log backs, too.
-function verificationNotes(view: DuetView) {
+function verificationNotes(view: TwiceView) {
   const receipt = view.verification
   if (!receipt || view.runningRound || receipt.label === 'executed' || receipt.label === 'unknown') return []
   const { checks, gaps } = receipt
@@ -218,7 +218,7 @@ function tokenCount(n: number, cached: number | null, perRound = false) {
   return cached ? `${fresh} + ${locale.cachedTokens(tokens(cached))}` : fresh
 }
 
-function tokenTotals(view: DuetView) {
+function tokenTotals(view: TwiceView) {
   const parts: string[] = []
   const rounds = view.rounds.filter(r => r.tokens !== null)
   if (rounds.length) {
@@ -240,14 +240,14 @@ function ago(ms: number) {
 
 // How old Codex's words are, once that matters: their own time when the runner stamped it, else at least as
 // old as the silence of the stream they came in.
-function wordsAge(v: DuetView) {
+function wordsAge(v: TwiceView) {
   if (v.narrationAgeMs !== null) return v.narrationAgeMs >= STALE_MS ? locale.wordsAgo(ago(v.narrationAgeMs)) : ''
   return v.quietMs !== null && v.quietMs >= STALE_MS ? locale.wordsOlder(ago(v.quietMs)) : ''
 }
 
 // What Codex does now: a command it runs (and for how long, once long), else thinking; then how fresh its own
 // log is, which keeps growing while it thinks in silence.
-function nowText(v: DuetView) {
+function nowText(v: TwiceView) {
   const quiet = v.quietMs !== null && v.quietMs >= STALE_MS ? ago(v.quietMs) : ''
   const what = v.current ? `${v.current}${quiet ? ` · ${quiet}` : ''}` : quiet ? locale.thinkingFor(quiet) : locale.thinking
   const freshness = v.logAgeMs === null ? '' : locale.logUpdated(ago(v.logAgeMs), engineName(v))
@@ -255,7 +255,7 @@ function nowText(v: DuetView) {
 }
 
 // The band's short form: a command it runs, else its words while fresh, else how long it has been quiet.
-function bandNow(v: DuetView) {
+function bandNow(v: TwiceView) {
   if (v.current) return v.current
   const age = v.narrationAgeMs ?? v.quietMs
   if (v.narration && age !== null && age < STALE_MS) return oneLine(v.narration)
@@ -263,10 +263,10 @@ function bandNow(v: DuetView) {
 }
 
 // Fast is the "priority" service tier, as the runner records it from config.toml or Codex's own log.
-const isFast = (m: DuetModel) => m.tier === 'priority' || m.tier === 'fast'
+const isFast = (m: TwiceModel) => m.tier === 'priority' || m.tier === 'fast'
 
 // Model and effort show their source; nothing known at all reads as Codex's own defaults.
-function modelText(m: DuetModel, engine = 'Codex') {
+function modelText(m: TwiceModel, engine = 'Codex') {
   const part = (value: string | null, key: string) => (value ? `${value}${m.fromConfig.includes(key) ? locale.fromConfig : ''}` : locale.configDefault)
   if (engine === 'agy') {
     const family = m.family && m.fromConfig.includes('family') ? ` · ${locale.modelFamily(m.family)}${locale.fromConfig}` : ''
@@ -279,7 +279,7 @@ function modelText(m: DuetModel, engine = 'Codex') {
 
 // "gpt-6.1-sol/max ⚡" for the band, or nothing when the turn runs on unrecorded defaults.
 // An agy slug already ends in its level (gemini-4-neon-xhigh): the level is not repeated.
-const modelTag = (m: DuetModel, engine = 'Codex') => {
+const modelTag = (m: TwiceModel, engine = 'Codex') => {
   const repeated = Boolean(m.model && m.effort && m.model.toLowerCase().endsWith(`-${m.effort.toLowerCase()}`))
   return [[m.model, repeated ? '' : m.effort].filter(Boolean).join('/'), engine !== 'agy' && isFast(m) ? '⚡' : ''].filter(Boolean).join(' ')
 }
@@ -293,7 +293,7 @@ function sparkline(values: number[]) {
   return values.map((v) => SPARK[Math.min(7, Math.round((v / max) * 7))]).join('')
 }
 
-function statusMark(issue: DuetIssue) {
+function statusMark(issue: TwiceIssue) {
   if (issue.status === 'resolved') return '✓'
   if (issue.status === 'withdrawn') return '↩'
   return issue.parked ? '⏸' : '●'
@@ -340,7 +340,7 @@ function describeCommand(raw: string) {
 // narrationAt: when Codex said its last words, from the time the runner stamps on each event (_at, since
 // 0.7.2); fileAt: when the event stream last grew.
 type Digest = {
-  activity: string[]; current: string; narration: string; narrationAt: number | null; plan: DuetPlanStep[]; commands: number
+  activity: string[]; current: string; narration: string; narrationAt: number | null; plan: TwicePlanStep[]; commands: number
   threadId: string; fileAt: number
 }
 
@@ -349,7 +349,7 @@ function digestEvents(text: string): Omit<Digest, 'fileAt'> {
   const running = new Map<string, string>()
   let narration = ''
   let narrationAt: number | null = null
-  let plan: DuetPlanStep[] = []
+  let plan: TwicePlanStep[] = []
   let commands = 0
   let threadId = ''
   for (const line of text.split('\n')) {
@@ -395,7 +395,7 @@ const cache = { root: '' }
 let ticking: Promise<GuardScan> | null = null
 let lastTrace = ''
 // The session note and Stop hold include tasks the owner has hidden from the UI.
-let lastList: DuetView[] = []
+let lastList: TwiceView[] = []
 // 0.14.0 and older also set a host status ("agent-duet r1/1 · 9:38"); the footer label shows the same and
 // opens the pane, and the host prefixes a status with the plugin's name, so it read twice. Clear it once.
 let statusCleared = false
@@ -413,7 +413,7 @@ const FRESH_MS = 15_000
 
 // This Claude session's id, the same one the runner records as a review's owner from CLAUDE_CODE_SESSION_ID.
 let mySessionId = ''
-let sessions: DuetSessions = { current: '', previous: {}, parents: {} }
+let sessions: TwiceSessions = { current: '', previous: {}, parents: {} }
 let rememberedFocus = ''
 let hiddenFailures: Record<string, string> = {}
 let seenEnd = ''
@@ -423,18 +423,18 @@ type TurnSnapshot = { previous: WaitingTask[]; ready: Promise<WaitingTask[] | un
 let currentScan: TurnSnapshot | undefined
 type SessionFile = {
   id: string; mtimeMs: number; size: number; st: any
-  claudeTokens?: DuetView['claudeTokens']
+  claudeTokens?: TwiceView['claudeTokens']
   readingTokens?: Promise<void>
 }
 // Only the commit record belongs to the ledger. A working copy answer is a
 // short-lived observation in this window, tied to one approval and comparison.
 const comparing = new Set<string>()
-let lastComparison: { id: string; approvedAt: string; commitAt?: string; at: number; files?: DuetFiles; error?: string; place?: DuetPlace } | undefined
+let lastComparison: { id: string; approvedAt: string; commitAt?: string; at: number; files?: TwiceFiles; error?: string; place?: TwicePlace } | undefined
 const states = new Map<string, SessionFile>()
 type GuardScan = { root: string; candidates: SessionFile[]; complete: boolean }
 let lastGuard: GuardScan = { root: '', candidates: [], complete: false }
 
-// What the Stop hold knows about this Claude session: whether it drives a duet at all, whether the
+// What the Stop hold knows about this Claude session: whether it drives a task at all, whether the
 // person spoke last in the current turn, and whether Claude ran the runner since. A reload starts it over.
 const loop = { drives: false, userSpoke: false, ranSinceUser: false }
 let loopEvent: { session: string; apply: () => void } | undefined
@@ -456,27 +456,26 @@ function markLoop(event: 'person' | 'notification' | 'runner') {
 }
 
 // The mod has its own async environment boundary; empty new values also win.
-async function duetEnv($: EngineInterface, suffix: 'HOME' | 'AGY_HOME') {
+async function twiceEnv($: EngineInterface, suffix: 'HOME' | 'AGY_HOME') {
   // The engine requires literal names in source to inventory a mod's environment reads.
   switch (suffix) {
-    case 'HOME': return (await $.env.get('AGENT_DUET_HOME')) ?? (await $.env.get('CODEX_DUET_HOME'))
-    case 'AGY_HOME': return (await $.env.get('AGENT_DUET_AGY_HOME')) ?? (await $.env.get('CODEX_DUET_AGY_HOME'))
+    case 'HOME': return (await $.env.get('DIFFTWICE_HOME')) ?? (await $.env.get('AGENT_DUET_HOME')) ?? (await $.env.get('CODEX_DUET_HOME'))
+    case 'AGY_HOME': return (await $.env.get('DIFFTWICE_AGY_HOME')) ?? (await $.env.get('AGENT_DUET_AGY_HOME')) ?? (await $.env.get('CODEX_DUET_AGY_HOME'))
   }
 }
 
 async function stateRoot($: EngineInterface) {
-  const explicit = await duetEnv($, 'HOME')
+  const explicit = await twiceEnv($, 'HOME')
   if (explicit) return cache.root = explicit
   const xdg = await $.env.get('XDG_STATE_HOME')
   const home = await $.env.get('HOME')
   const base = xdg || `${home}/.local/state`
-  const current = `${base}/agent-duet`
-  // Recheck on each tick: a runner can migrate while this mod is already loaded.
-  // The mod never moves directories itself, and never reads old sessions when the new root exists.
-  if (await $.fs.stat(current).catch(() => null)) return cache.root = current
-  const legacy = `${base}/codex-duet`
-  cache.root = (await $.fs.stat(legacy).catch(() => null))?.kind === 'dir' ? legacy : current
-  return cache.root
+  // The same order as in scripts/config.mjs: sessions saved under an older name stay where they are.
+  // Recheck on each tick: a runner can create the folder while this mod is already loaded.
+  for (const name of ['difftwice', 'agent-duet', 'codex-duet']) {
+    if ((await $.fs.stat(`${base}/${name}`).catch(() => null))?.kind === 'dir') return cache.root = `${base}/${name}`
+  }
+  return cache.root = `${base}/difftwice`
 }
 
 // Publish before the first runner starts, including on an installation without a state directory.
@@ -514,7 +513,7 @@ async function pressPane($: EngineInterface) {
 
 // A short name for a task in lists and toasts: a build's branch, a review's repository or files.
 function labelOf(st: any) {
-  if (st.kind === 'build') return String(st.subject?.branch ?? st.id).replace(/^(?:agent-duet|codex-duet)\//, '')
+  if (st.kind === 'build') return String(st.subject?.branch ?? st.id).replace(/^(?:difftwice|agent-duet|codex-duet)\//, '')
   if (st.kind === 'audit') return clip(oneLine(st.subject?.title) || locale.audit, 50)
   if (st.kind === 'code') return String(st.cwd ?? st.id).split('/').filter(Boolean).pop() ?? st.id
   return (st.subject?.paths ?? []).map((p: string) => String(p).split('/').pop()).join(', ') || st.id
@@ -607,7 +606,7 @@ async function logAtOf($: EngineInterface, st: any, digest: Digest | null, now: 
   if (st.engine === 'agy') {
     const threadId = digest?.threadId || st.pending?.threadId || st.codex?.threadId
     if (!threadId) return null
-    const home = (await duetEnv($, 'AGY_HOME')) || `${await $.env.get('HOME')}/.gemini/antigravity-cli`
+    const home = (await twiceEnv($, 'AGY_HOME')) || `${await $.env.get('HOME')}/.gemini/antigravity-cli`
     const db = `${home}/conversations/${threadId}.db`
     const stats = await Promise.all([db, `${db}-wal`].map((file) => $.fs.stat(file).catch(() => null)))
     return Math.max(...stats.map((stat) => stat?.mtimeMs ?? 0)) || null
@@ -623,7 +622,7 @@ function lastBuildCheck(st: any) {
 }
 
 // Mirror requestGaps in the runner for saved ledgers, including stops from older versions.
-function continuationGaps(st: any, last: any): DuetView['requestChecks'] {
+function continuationGaps(st: any, last: any): TwiceView['requestChecks'] {
   const ruling = st.requestRuling?.round
   const uncovered = (round: number) => !Number.isFinite(ruling) || round > ruling
   const name = engineName(st)
@@ -649,7 +648,7 @@ function continuationGaps(st: any, last: any): DuetView['requestChecks'] {
   return st.brief && last && uncovered(last.n) && latest.status === 'unclear' ? [latest] : []
 }
 
-function requestChecksFor(st: any, lastTurn?: any): DuetView['requestChecks'] {
+function requestChecksFor(st: any, lastTurn?: any): TwiceView['requestChecks'] {
   if (isContinuation(st)) return continuationGaps(st, lastTurn)
   const decidingRounds = isRequestDecision(st) ? st.decision.requestCheckRounds : undefined
   const roundByNumber = (number: number) => st.rounds?.findLast((turn: any) => turn.n === number)
@@ -672,14 +671,14 @@ function requestChecksFor(st: any, lastTurn?: any): DuetView['requestChecks'] {
 const lastTurnOf = (st: any) => (st.rounds ?? []).findLast((r: any) => r.kind !== 'post-approval' && r.kind !== 'snapshot-recovery')
 
 // A worktree-only round can follow the delegate's last verification.
-type PaneView = DuetView & { verificationRound?: number }
+type PaneView = TwiceView & { verificationRound?: number }
 
 function buildView(st: any, now: number, live: Liveness | null, digest: Digest | null, queuedAhead: number | null, logAt: number | null = null): PaneView {
   const runningRound: number | null = st.phase === 'awaiting-codex' ? st.pending?.round ?? null : null
   const isQueued = st.phase === 'queued'
   const since = runningRound ? st.pending?.startedAt : isQueued ? st.pending?.queuedAt : null
   const raw = Object.values(st.issues ?? {}) as any[]
-  const issues: DuetIssue[] = raw
+  const issues: TwiceIssue[] = raw
     .map((i) => ({
       id: String(i.id),
       severity: String(i.severity),
@@ -789,22 +788,22 @@ const isMine = (st: any) => !st.owner || owns(sessions, st)
 const isRunning = (st: any, now: number) => ACTIVE_PHASES.includes(st.phase) && now - Date.parse(st.updatedAt) < ACTIVE_MS
 // The pane keeps this session's unanswered decisions after the activity window expires.
 const awaitsMyDecision = (st: any) => st.phase === 'escalated' && owns(sessions, st)
-const activeInPane = (view: DuetView) => view.isActive || (view.phase === 'escalated' && !!view.owner && view.isMine)
+const activeInPane = (view: TwiceView) => view.isActive || (view.phase === 'escalated' && !!view.owner && view.isMine)
 
 const objectId = (id: unknown) => typeof id === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)
 const countOfFiles = (n: number) => Number.isSafeInteger(n) && n >= 0
-const listedPaths = (list: any): list is DuetPaths => countOfFiles(list?.count) && Array.isArray(list.paths)
+const listedPaths = (list: any): list is TwicePaths => countOfFiles(list?.count) && Array.isArray(list.paths)
   && list.paths.length === Math.min(20, list.count) && list.paths.every((p: unknown) => typeof p === 'string' && p.length)
 
-function commitRecord(c: any): c is DuetCommit {
+function commitRecord(c: any): c is TwiceCommit {
   return objectId(c?.head) && typeof c.at === 'string' && Number.isFinite(Date.parse(c.at)) && typeof c.single === 'boolean'
     && countOfFiles(c.total) && countOfFiles(c.same) && [c.left, c.stale, c.other, c.outside].every(listedPaths)
     && c.same + c.left.count + c.stale.count + c.other.count === c.total && (c.single || !c.outside.count)
     && (c.total ? c.left.count < c.total : !c.single) && (c.away === undefined || (listedPaths(c.away) && c.away.count > 0))
 }
 
-const settled = (c?: DuetCommit | null) => !!c && c.same === c.total
-function wrongCommit(view: DuetView) {
+const settled = (c?: TwiceCommit | null) => !!c && c.same === c.total
+function wrongCommit(view: TwiceView) {
   const c = view.comparison?.commit
   return c && (c.stale.count || c.other.count) ? c : null
 }
@@ -829,14 +828,14 @@ function newestCode(seen: SessionFile[]) {
   return latest
 }
 
-function comparison(s: SessionFile, latest: Map<string, SessionFile>, now: number): DuetComparison | undefined {
+function comparison(s: SessionFile, latest: Map<string, SessionFile>, now: number): TwiceComparison | undefined {
   const { id, st } = s
   const a = st.approval
   if (st.kind !== 'code' || st.phase !== 'done' || st.id !== id || !reviewId(id)
     || (a?.head !== null && !objectId(a?.head)) || typeof a.at !== 'string' || !Number.isFinite(Date.parse(a.at))) return
   const commit = commitRecord(a.commit) ? a.commit : null
   const current = latest.get(st.cwd) === s
-  const result: DuetComparison = { approvedAt: a.at, isAccepted: a.by === 'owner', canVerify: current && (!settled(commit) || !!commit?.away), commit, running: comparing.has(id) }
+  const result: TwiceComparison = { approvedAt: a.at, isAccepted: a.by === 'owner', canVerify: current && (!settled(commit) || !!commit?.away), commit, running: comparing.has(id) }
   const recent = lastComparison
   if (current && recent?.id === id && recent.approvedAt === a.at && recent.commitAt === commit?.at && now - recent.at < RECENT_MS) {
     result.answer = { ageMs: now - recent.at, files: recent.files, error: recent.error, place: recent.place }
@@ -1029,7 +1028,7 @@ function pickSession(seen: SessionFile[], now: number, latest: Map<string, Sessi
     ?? null
 }
 
-async function setDiag($: EngineInterface, diag: DuetDiag) {
+async function setDiag($: EngineInterface, diag: TwiceDiag) {
   if (JSON.stringify(await read($, diagAtom)) !== JSON.stringify(diag)) await update($, diagAtom, () => diag)
 }
 
@@ -1137,7 +1136,7 @@ async function readSession($: EngineInterface) {
       if (!view.owner) view.project = projects.get(view.project)?.folder ?? await canonical($, view.project)
       return view
     }
-    const list: DuetView[] = []
+    const list: TwiceView[] = []
     for (const s of mine) list.push(await viewOf(s))
     const view = picked ? list.find((v) => v.id === picked.id) ?? await viewOf(picked) : null
     const shown = list.find(v => v.id === focus) ?? view
@@ -1157,10 +1156,10 @@ async function readSession($: EngineInterface) {
   return guard
 }
 
-async function publish($: EngineInterface, view: DuetView | null, list: DuetView[]) {
+async function publish($: EngineInterface, view: TwiceView | null, list: TwiceView[]) {
   // /clear resets the host atoms even if no ledger has changed.
   if (JSON.stringify(await read($, viewAtom)) !== JSON.stringify(view)) await update($, viewAtom, () => view)
-  const shown = await read($, { plugin: 'agent-duet', key: 'list' } as const)
+  const shown = await read($, { plugin: 'difftwice', key: 'list' } as const)
   if (JSON.stringify(shown) !== JSON.stringify(list)) await update($, listAtom, () => list)
   await announce($, list.filter((v) => v.phase !== 'escalated' || v.isActive))
 }
@@ -1191,8 +1190,8 @@ const loudest = (cues: Cue[]) => cues.reduce<Cue | null>((best, c) => (!best || 
 
 // Auto-opened pane, toasts and sounds for every task this Claude session drives; another
 // session's reviews stay silent here. With several tasks, each toast names its task.
-async function announce($: EngineInterface, list: DuetView[]) {
-  const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
+async function announce($: EngineInterface, list: TwiceView[]) {
+  const prefs: TwicePrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
   if (!statusCleared) {
     $.ui.status(undefined)
     statusCleared = true
@@ -1207,7 +1206,7 @@ async function announce($: EngineInterface, list: DuetView[]) {
 // One task's change of phase: its toasts, and the cues it raises for announce to sound. A session seen for
 // the first time is announced only if it changed a moment ago, so a reload or a fallback to an old review
 // replays nothing.
-async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs, tag: string): Promise<Cue[]> {
+async function announceOne($: EngineInterface, view: TwiceView, prefs: TwicePrefs, tag: string): Promise<Cue[]> {
   const raised: Cue[] = []
   // A retry can fail again between polls without changing the round.
   const attempt = view.phase === 'codex-failed' ? view.updatedAt
@@ -1249,8 +1248,8 @@ async function announceOne($: EngineInterface, view: DuetView, prefs: DuetPrefs,
     $.ui.toast(locale.toastAuthor(tag, view.round, open.length, blocking, engineName(view)), { timeoutMs: 8000 })
     if (!view.decision?.question && inConversation(view)) void $.prompt.suggest({ text: locale.continuePrompt })
   } else if (view.phase === 'escalated') {
-    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /duet`
-      : isContinuation(view) ? `${tag}${locale.continueQuestion(view.kind === 'build')} · /duet` : locale.toastEscalated(tag, escalationDetail(view, escalation))
+    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /difftwice`
+      : isContinuation(view) ? `${tag}${locale.continueQuestion(view.kind === 'build')} · /difftwice` : locale.toastEscalated(tag, escalationDetail(view, escalation))
     $.ui.toast(message, { timeoutMs: 15000 })
   } else if (view.phase === 'done' || ownerEnded(view)) {
     $.ui.toast(ownerEnded(view) ? tag + ownerEnding(view) : view.kind === 'audit'
@@ -1271,12 +1270,12 @@ async function legacyPrefs($: EngineInterface) {
   const cache = (await $.env.get('CLAUDE_CODE_PLUGIN_CACHE_DIR')) || `${config}/plugins`
   const root = `${cache}/store`
   const files = (await $.fs.list(root).catch(() => []))
-    .filter((f) => f.kind === 'file' && /^codex-duet(?:_[a-zA-Z0-9_-]+-[a-f0-9]{12})?\.json$/.test(f.name))
+    .filter((f) => f.kind === 'file' && /^(?:agent|codex)-duet(?:_[a-zA-Z0-9_-]+-[a-f0-9]{12})?\.json$/.test(f.name))
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
   for (const file of files) {
     try {
       const prefs = JSON.parse(String(await $.fs.read(`${root}/${file.name}`))).prefs
-      if (prefs && typeof prefs === 'object' && !Array.isArray(prefs)) return prefs as Partial<DuetPrefs>
+      if (prefs && typeof prefs === 'object' && !Array.isArray(prefs)) return prefs as Partial<TwicePrefs>
     } catch {} // one damaged legacy store must not prevent the plugin from starting
   }
   return undefined
@@ -1287,27 +1286,27 @@ async function restoreUi($: EngineInterface) {
   // survives new sessions too. Prefer either new-name value to legacy data.
   const saved = await $.store.get('prefs')
   let prefs = saved
-    ?? await read($, { plugin: 'agent-duet', key: 'prefs' } as const)
-    ?? await read($, { plugin: 'codex-duet', key: 'prefs' } as const).catch(() => undefined)
+    ?? await read($, { plugin: 'difftwice', key: 'prefs' } as const)
+    ?? await read($, { plugin: 'agent-duet', key: 'prefs' } as const).catch(() => undefined)
   const migrated = await $.store.get('rename-migrated')
   if (!migrated) prefs ??= await legacyPrefs($)
   if (!saved && prefs && typeof prefs === 'object') await $.store.set('prefs', prefs)
   if (!migrated) await $.store.set('rename-migrated', true)
   // The store marker is shared by the installation. Focus, choices and folds belong
   // to each live Claude session; an existing new-name atom (including {}) wins.
-  if (await read($, { plugin: 'agent-duet', key: 'focus' } as const) === undefined) {
-    const old = await read($, { plugin: 'codex-duet', key: 'focus' } as const).catch(() => undefined)
+  if (await read($, { plugin: 'difftwice', key: 'focus' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'focus' } as const).catch(() => undefined)
     if (old !== undefined) await update($, focusAtom, () => old)
   }
-  if (await read($, { plugin: 'agent-duet', key: 'choices' } as const) === undefined) {
-    const old = await read($, { plugin: 'codex-duet', key: 'choices' } as const).catch(() => undefined)
+  if (await read($, { plugin: 'difftwice', key: 'choices' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'choices' } as const).catch(() => undefined)
     if (old !== undefined) await update($, choicesAtom, () => old)
   }
-  if (await read($, { plugin: 'agent-duet', key: 'expanded' } as const) === undefined) {
-    const old = await read($, { plugin: 'codex-duet', key: 'expanded' } as const).catch(() => undefined)
+  if (await read($, { plugin: 'difftwice', key: 'expanded' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'expanded' } as const).catch(() => undefined)
     if (old !== undefined) await update($, expandedAtom, () => old)
   }
-  await update($, prefsAtom, () => ({ ...DEFAULT_PREFS, ...(prefs && typeof prefs === 'object' ? prefs as Partial<DuetPrefs> : {}) }))
+  await update($, prefsAtom, () => ({ ...DEFAULT_PREFS, ...(prefs && typeof prefs === 'object' ? prefs as Partial<TwicePrefs> : {}) }))
 }
 
 // Hot reload keeps atoms and loses module variables. /clear, /branch and
@@ -1349,7 +1348,7 @@ function refreshWindow($: EngineInterface, source = '') {
       // Startup already loaded the store and handled legacy preferences.
       if (source !== 'startup') {
         const saved = await $.store.get('prefs')
-        await update($, prefsAtom, (prefs) => ({ ...DEFAULT_PREFS, ...(saved && typeof saved === 'object' ? saved as Partial<DuetPrefs> : prefs) }))
+        await update($, prefsAtom, (prefs) => ({ ...DEFAULT_PREFS, ...(saved && typeof saved === 'object' ? saved as Partial<TwicePrefs> : prefs) }))
       }
       if (await read($, focusAtom) !== rememberedFocus) await update($, focusAtom, () => rememberedFocus)
       if (JSON.stringify(await read($, hiddenFailuresAtom)) !== JSON.stringify(hiddenFailures)) {
@@ -1365,14 +1364,14 @@ function refreshWindow($: EngineInterface, source = '') {
   return work
 }
 
-async function setPref($: EngineInterface, name: keyof DuetPrefs, value?: boolean) {
+async function setPref($: EngineInterface, name: keyof TwicePrefs, value?: boolean) {
   await refreshWindow($)
   // The store is shared. Only consult it if this window lost its displayed settings.
-  const shown = await read($, { plugin: 'agent-duet', key: 'prefs' } as const)
+  const shown = await read($, { plugin: 'difftwice', key: 'prefs' } as const)
   const stored = shown ? undefined : await $.store.get('prefs').catch(() => undefined)
-  let saved: DuetPrefs = DEFAULT_PREFS
-  await update($, prefsAtom, (prefs: DuetPrefs | undefined) => {
-    const current = { ...DEFAULT_PREFS, ...(stored && typeof stored === 'object' ? stored as Partial<DuetPrefs> : prefs) }
+  let saved: TwicePrefs = DEFAULT_PREFS
+  await update($, prefsAtom, (prefs: TwicePrefs | undefined) => {
+    const current = { ...DEFAULT_PREFS, ...(stored && typeof stored === 'object' ? stored as Partial<TwicePrefs> : prefs) }
     saved = { ...current, [name]: value ?? !current[name] }
     return saved
   })
@@ -1396,30 +1395,31 @@ async function matchesRunner($: EngineInterface, pid: string, sessionId: string,
 
   // Match from the executable through the subcommand. The installed path can contain spaces.
   const [, node, script, args = ''] =
-    /^(.+?)\s+(\/.*?\/duet\.mjs)\s+(?:start|reply|review|retry)(?:\s+(.*))?$/.exec(command) ?? []
+    /^(.+?)\s+(\/.*?\/(?:difftwice|duet)\.mjs)\s+(?:start|reply|review|retry)(?:\s+(.*))?$/.exec(command) ?? []
   if (!node || !script || !/(?:^|\/)node(?:js)?$/.test(node)) return false
   if (/\s/.test(node) && (await $.fs.stat(node).catch(() => null))?.kind !== 'file') return false
-  const runner = `${$.plugin.root}/scripts/duet.mjs`
-  if (script !== runner) {
+  const runner = `${$.plugin.root}/scripts/difftwice.mjs`
+  // A round started before the rename runs scripts/duet.mjs from this same folder.
+  if (script !== runner && script !== `${$.plugin.root}/scripts/duet.mjs`) {
     const [actual, installed] = await Promise.all([script, runner].map(file => $.fs.stat(file, { resolve: true }).catch(() => null)))
     if (!actual?.realPath || actual.realPath !== installed?.realPath) return false
   }
   return Array.from(args.matchAll(/(?:^|\s)--session\s+(\S+)/g)).every((match) => match[1] === sessionId)
 }
 
-async function focusedView($: EngineInterface, list?: DuetView[]) {
+async function focusedView($: EngineInterface, list?: TwiceView[]) {
   const focus = await read($, focusAtom)
   return (focus && (list ?? await read($, listAtom))?.find((v) => v.id === focus)) || await read($, viewAtom)
 }
 
-async function stopRound($: EngineInterface, given?: DuetView | null) {
+async function stopRound($: EngineInterface, given?: TwiceView | null) {
   await refreshWindow($)
   if (!given && !await read($, viewAtom)) await tick($)
   const view = given ?? await focusedView($)
   const round = view?.runningRound ?? (view?.isQueued ? view.round + 1 : null)
   if (!view || !round) return locale.noRoundToStop(engineName(view))
   if (!view.isMine || (!view.owner && !sameTree(view.project, await canonical($, await $.session.cwd())))) return locale.stopForeign
-  const script = `${$.plugin.root}/scripts/duet.mjs`
+  const script = `${$.plugin.root}/scripts/difftwice.mjs`
   const manual = `node ${runnerCommand($)} stop --session ${view.id}`
   const refused = view.stopRequests ? `${locale.stopUnverified}\n${manual}` : locale.stopUnverified
   if (!view.attemptAt) return refused
@@ -1462,7 +1462,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
       const expected = JSON.stringify([view.owner, round, view.isQueued ? 'queuedAt' : 'startedAt', view.attemptAt])
       const result = await $.process.run(['node', script, 'stop', '--session', view.id], {
         timeoutMs: 30000,
-        env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId, AGENT_DUET_STOP_ATTEMPT: expected },
+        env: { DIFFTWICE_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId, DIFFTWICE_STOP_ATTEMPT: expected },
       })
       if (result.exitCode === 2) return `${locale.stopRemaining}\n${result.stderr.trim()}\n${manual}`
       return result.exitCode === 0 ? locale.stoppedRound(round) : result.exitCode === 3 ? locale.noRoundToStop(engineName(view)) : locale.stopTimeout
@@ -1474,7 +1474,7 @@ async function stopRound($: EngineInterface, given?: DuetView | null) {
   return refused
 }
 
-async function closeFailure($: EngineInterface, view: DuetView) {
+async function closeFailure($: EngineInterface, view: TwiceView) {
   try {
     await refreshWindow($)
     const root = await stateRoot($)
@@ -1495,8 +1495,8 @@ async function closeFailure($: EngineInterface, view: DuetView) {
       $.ui.toast(locale.buildHidden(state.subject.branch))
       return
     }
-    const result = await $.process.run(['node', `${$.plugin.root}/scripts/duet.mjs`, 'discard', '--session', view.id], {
-      env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId },
+    const result = await $.process.run(['node', `${$.plugin.root}/scripts/difftwice.mjs`, 'discard', '--session', view.id], {
+      env: { DIFFTWICE_HOME: root, CLAUDE_CODE_SESSION_ID: mySessionId },
     })
     const message = (result.exitCode === 0 ? result.stdout : result.stderr || result.stdout).trimEnd()
     $.ui.toast(message || locale.dismissFailed)
@@ -1506,7 +1506,7 @@ async function closeFailure($: EngineInterface, view: DuetView) {
   }
 }
 
-function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetView, 'round' | 'maxRounds' | 'updatedAt' | 'decision'>) {
+function tracksDecision(current: TwiceEscalation | undefined, state: Pick<TwiceView, 'round' | 'maxRounds' | 'updatedAt' | 'decision'>) {
   if (current?.round !== (state.round ?? 0) || !!current.atLimit !== (isLimitDecision(state) && !parkedFirst(state))) return false
   // A new review in this round can change the set of decisions the owner needs to send together.
   return !!current.request === isRequestDecision(state)
@@ -1516,7 +1516,7 @@ function tracksDecision(current: DuetEscalation | undefined, state: Pick<DuetVie
 
 // Drop superseded picks so a later return to the same wording cannot revive
 // them. Already sent decisions keep their original receipts.
-function currentPicks(current: DuetEscalation, st: any): DuetEscalation {
+function currentPicks(current: TwiceEscalation, st: any): TwiceEscalation {
   const picks = Object.entries(current.picked)
   const kept = picks.filter(([id]) => st.decision.issues.includes(id)
     && pickedSide(current, { id, choices: issueChoices(st.issues?.[id], st.kind === 'build') }))
@@ -1543,7 +1543,7 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
   const legacy = await read($, choicesAtom)
   const imported = new Set<string>()
   const entries = active.map(({ id, st }) => {
-    const fresh: DuetEscalation = { round: st.round ?? 0, openedAt: st.updatedAt, picked: {}, sent: {} }
+    const fresh: TwiceEscalation = { round: st.round ?? 0, openedAt: st.updatedAt, picked: {}, sent: {} }
     if (parkedFirst(st)) fresh.parkedFirst = true
     else if (isLimitDecision(st)) fresh.atLimit = true
     if (isContinuation(st)) {
@@ -1572,7 +1572,7 @@ async function syncEscalations($: EngineInterface, seen: SessionFile[]) {
   }
 }
 
-function sameEscalation(current: DuetEscalation | undefined, shown: DuetEscalation) {
+function sameEscalation(current: TwiceEscalation | undefined, shown: TwiceEscalation) {
   return current?.round === shown.round && current.openedAt === shown.openedAt
     && current.atLimit === shown.atLimit && !!current.request === !!shown.request
     && !!current.continuation === !!shown.continuation && current.parkedFirst === shown.parkedFirst
@@ -1580,11 +1580,11 @@ function sameEscalation(current: DuetEscalation | undefined, shown: DuetEscalati
 
 // Check the demo both when a press arrives and after reading the ledger or focus.
 // Opening or leaving it during those reads must not activate a stale card.
-async function canAnswer($: EngineInterface, view: DuetView) {
+async function canAnswer($: EngineInterface, view: TwiceView) {
   return (await focusedView($))?.id === view.id && !(await read($, demoAtom))
 }
 
-function changeEscalation($: EngineInterface, id: string, shown: DuetEscalation, change: (current: DuetEscalation) => DuetEscalation) {
+function changeEscalation($: EngineInterface, id: string, shown: TwiceEscalation, change: (current: TwiceEscalation) => TwiceEscalation) {
   return update($, escalationsAtom, (all) => {
     const current = all[id]
     return current && sameEscalation(current, shown) ? { ...all, [id]: change(current) } : all
@@ -1593,34 +1593,34 @@ function changeEscalation($: EngineInterface, id: string, shown: DuetEscalation,
 
 const sendingDecisions = new Set<string>()
 
-type OwnerAnswer = { request: DuetRequestChoice } | { continuation: DuetContinuation } | { issues: DuetIssue[]; singleChoice?: DuetChoice }
+type OwnerAnswer = { request: TwiceRequestChoice } | { continuation: TwiceContinuation } | { issues: TwiceIssue[]; singleChoice?: TwiceChoice }
 
-const continuationReceipt = (choice: DuetContinuation) => `${locale.sentStatus} · ${locale.continuation[choice]}`
+const continuationReceipt = (choice: TwiceContinuation) => `${locale.sentStatus} · ${locale.continuation[choice]}`
 
-const checkText = (check: DuetView['requestChecks'][number]) => locale.requestCheck(check.who, check.status, check.notes, check.round)
-const requestOptions = (view: DuetView) => view.requestChecks?.[0]?.options ?? locale.requestOptions
-const requestRound = (view: DuetView, choice: DuetRequestChoice) => choice === 'require' ? view.round + 1 : null
-const requestReceipt = (view: DuetView, choice: DuetRequestChoice) => [
+const checkText = (check: TwiceView['requestChecks'][number]) => locale.requestCheck(check.who, check.status, check.notes, check.round)
+const requestOptions = (view: TwiceView) => view.requestChecks?.[0]?.options ?? locale.requestOptions
+const requestRound = (view: TwiceView, choice: TwiceRequestChoice) => choice === 'require' ? view.round + 1 : null
+const requestReceipt = (view: TwiceView, choice: TwiceRequestChoice) => [
   locale.sentStatus, requestOptions(view)[choice], isLimitDecision(view) && locale.roundReceipt(requestRound(view, choice)),
 ].filter(Boolean).join(' · ')
 
 // The policy can ask about only some of the open issues (e.g. a deadlock).
-const outsideCard = (view: DuetView) =>
+const outsideCard = (view: TwiceView) =>
   view.issues.filter((issue) => issue.status === 'open' && !issue.parked && !view.decision?.issues.includes(issue.id))
 
 // Siding with the reviewer requires a change, whoever the reviewer is.
-const issueRound = (view: DuetView, sides: (DuetChoice | undefined)[]) =>
+const issueRound = (view: TwiceView, sides: (TwiceChoice | undefined)[]) =>
   outsideCard(view).length || sides.includes(view.kind === 'build' ? 'claude' : 'codex') ? view.round + 1 : null
 
 // A build review can change the proposal in the same round. A pending
 // pick belongs to the outcome the owner saw, even across a pane reload.
-function pickedSide(shown: DuetEscalation | undefined, issue: Pick<DuetIssue, 'id' | 'choices'>) {
+function pickedSide(shown: TwiceEscalation | undefined, issue: Pick<TwiceIssue, 'id' | 'choices'>) {
   const pick = shown?.picked[issue.id]
   if (typeof pick === 'string') return issue.choices ? undefined : pick
   if (pick && pick.outcome === issue.choices?.[pick.side]) return pick.side
 }
 
-async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEscalation, answer: OwnerAnswer) {
+async function sendDecisions($: EngineInterface, view: TwiceView, shown: TwiceEscalation, answer: OwnerAnswer) {
   if (sendingDecisions.has(view.id)) return
   sendingDecisions.add(view.id)
   try {
@@ -1676,7 +1676,7 @@ async function sendDecisions($: EngineInterface, view: DuetView, shown: DuetEsca
     // A stale final button must never authorize a round after a pick changes.
     if (current.atLimit && (singleChoice || remaining.length !== ledger.decision.issues?.length
       || remaining.some((issue, i) => issue.id !== ledger.decision.issues[i]))) return
-    const sent: Record<string, DuetChoice> = {}
+    const sent: Record<string, TwiceChoice> = {}
     const sentOutcomes: Record<string, string> = {}
     const lines: string[] = []
     for (const issue of remaining) {
@@ -1855,22 +1855,22 @@ const reviewKind = (st: any) => ['code', 'file', 'plan', 'audit'].includes(st.ki
 const closable = (st: any) => st.phase === 'starting' || ACTIVE_PHASES.includes(st.phase)
 const reviewId = (id: string) => validSessionId(id) && !id.startsWith('-')
 
-const placeAt = async ($: EngineInterface, project: Project): Promise<DuetPlace> =>
+const placeAt = async ($: EngineInterface, project: Project): Promise<TwicePlace> =>
   ({ branch: await branchAt($, project), folder: project.checkout || project.folder })
-const placeName = ({ branch, folder }: DuetPlace, width = Infinity) => [branch, wrapPath(folder, width - 4)].filter(Boolean).join(' · ')
+const placeName = ({ branch, folder }: TwicePlace, width = Infinity) => [branch, wrapPath(folder, width - 4)].filter(Boolean).join(' · ')
 
-type Compared = { commit: DuetCommit | null; news: boolean; files?: DuetFiles }
+type Compared = { commit: TwiceCommit | null; news: boolean; files?: TwiceFiles }
 // Both ending as is and overruling the reviewer are the owner's decision.
-type ComparisonSource = Pick<DuetView, 'engine' | 'comparison'> & { approval?: { by?: string } }
-const comparisonWords = (state: ComparisonSource, commit?: DuetCommit | null) =>
+type ComparisonSource = Pick<TwiceView, 'engine' | 'comparison'> & { approval?: { by?: string } }
+const comparisonWords = (state: ComparisonSource, commit?: TwiceCommit | null) =>
   locale.compare(state.comparison?.isAccepted ?? (state.approval?.by === 'owner'), engineName(state), commit?.single ? commit.head.slice(0, 7) : '')
 
 async function runComparison($: EngineInterface, root: string, s: SessionFile, committed: boolean): Promise<Compared> {
-  const argv = ['node', `${$.plugin.root}/scripts/duet.mjs`, 'verify', '--session', s.id, '--json']
+  const argv = ['node', `${$.plugin.root}/scripts/difftwice.mjs`, 'verify', '--session', s.id, '--json']
   if (committed) argv.push('--committed')
   const result = await $.process.run(argv, {
     timeoutMs: committed ? 15000 : 30000,
-    env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: '' },
+    env: { DIFFTWICE_HOME: root, CLAUDE_CODE_SESSION_ID: '' },
   })
   const invalid = comparisonWords(s.st).invalid
   if (result.exitCode !== 0) throw new Error(oneLine(result.stderr || result.stdout) || invalid)
@@ -1883,14 +1883,14 @@ async function runComparison($: EngineInterface, root: string, s: SessionFile, c
   return data
 }
 
-function commitNote($: EngineInterface, { st, id }: SessionFile, c: DuetCommit) {
+function commitNote($: EngineInterface, { st, id }: SessionFile, c: TwiceCommit) {
   const t = comparisonWords(st, c)
-  const quote = (list: DuetPaths, n: number) => list.paths.slice(0, n).map(p => JSON.stringify(p)).join(t.separator)
+  const quote = (list: TwicePaths, n: number) => list.paths.slice(0, n).map(p => JSON.stringify(p)).join(t.separator)
   const n = Math.min(c.other.count, c.stale.count ? 4 : 5)
   const lines = []
   if (n) lines.push(t.noteOther(quote(c.other, n), `${runnerCommand($)} verify --session ${id}`))
   if (c.stale.count) lines.push(t.noteStale(quote(c.stale, 5 - n)))
-  return lines.length ? `agent-duet ${id}: ${lines.join(' ')}` : ''
+  return lines.length ? `difftwice ${id}: ${lines.join(' ')}` : ''
 }
 
 // The command has already run. Even a failed command may have committed
@@ -1924,8 +1924,8 @@ async function afterCommit($: EngineInterface, dirs: (string | null)[]) {
 }
 
 type ComparisonLine = { text: string; tone?: ThemeKey; dim?: boolean }
-function comparisonLines(t: ReturnType<Locale['compare']>, c: DuetCommit | null, files?: DuetFiles, width = Infinity) {
-  const names = ({ paths, count }: DuetPaths) => paths.slice(0, 3).map(p => wrapPath(p, width - 4)).join(t.separator)
+function comparisonLines(t: ReturnType<Locale['compare']>, c: TwiceCommit | null, files?: TwiceFiles, width = Infinity) {
+  const names = ({ paths, count }: TwicePaths) => paths.slice(0, 3).map(p => wrapPath(p, width - 4)).join(t.separator)
     + (count > 3 ? t.more(count - 3) : '')
   const info: ComparisonLine[] = [], warnings: ComparisonLine[] = [], working: ComparisonLine[] = []
   if (c) {
@@ -1972,7 +1972,7 @@ function failedChecksLine(st: any, t: ReturnType<Locale['compare']>) {
 
 // A click refers to a particular approval. The command takes the review picked in the task list, otherwise the one
 // of this checkout. Worktrees hold different code, so a neighbor's review is only named, never compared by itself.
-async function verifyReview($: EngineInterface, clicked?: DuetView) {
+async function verifyReview($: EngineInterface, clicked?: TwiceView) {
   const fallback = locale.compare(false, 'Codex', '')
   try {
     const { root, seen, now, unreadable, error } = await tickLedgers($, true)
@@ -2058,7 +2058,7 @@ async function listReviews($: EngineInterface) {
       if (status === 'gone') state = st.phase === 'starting' ? locale.phaseNotStarted : locale.phaseGone
       if (status === 'other') state = locale.phaseUnverified
     } else if (await decisionSent($, st)) state = locale.sentStatus
-    lines.push(`${state} · ${st.cwd} · /duet close ${id}`)
+    lines.push(`${state} · ${st.cwd} · /difftwice close ${id}`)
   }
   if (unreadable.size) lines.push(locale.closeUnreadable)
   return lines.length ? lines.join('\n') : locale.closeNone
@@ -2088,13 +2088,13 @@ async function closeReview($: EngineInterface, id: string) {
   if (!reviewKind(st)) return locale.closeUnknown(id)
   if (!closable(st)) return locale.closeEnded(id, report, st.phase === 'discarded')
 
-  const script = `${$.plugin.root}/scripts/duet.mjs`
+  const script = `${$.plugin.root}/scripts/difftwice.mjs`
   const result = await $.process.run(['node', script, 'discard', '--session', id], {
-    env: { AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: '' },
+    env: { DIFFTWICE_HOME: root, CLAUDE_CODE_SESSION_ID: '' },
   }).catch(() => null)
   if (!result || result.exitCode === 126 || result.exitCode === 127 || result.stderr?.includes(`Cannot find module '${script}'`)) {
     const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`
-    return `${locale.closeManual}\nAGENT_DUET_HOME=${quote(root)} CLAUDE_CODE_SESSION_ID='' node ${runnerCommand($)} discard --session ${id}`
+    return `${locale.closeManual}\nDIFFTWICE_HOME=${quote(root)} CLAUDE_CODE_SESSION_ID='' node ${runnerCommand($)} discard --session ${id}`
   }
   if (result.exitCode !== 0) {
     const reason = oneLine(result.stderr || result.stdout)
@@ -2116,7 +2116,7 @@ const sameTree = (a: string, b: string) => covers(a, b) || covers(b, a)
 
 // Views already passed the window's ownership check. The note can reach
 // earlier conversations in this lineage, the Stop reminder only the current id.
-const inConversation = (view: DuetView) => view.isMine && (!view.owner || related(sessions, view.owner))
+const inConversation = (view: TwiceView) => view.isMine && (!view.owner || related(sessions, view.owner))
 
 type StopFacts = {
   stop_hook_active: boolean
@@ -2199,7 +2199,7 @@ function checkRow({ Box, Text }: PaneKit, key: string, check: VerificationCheck,
   )
 }
 
-function retryHint(view: DuetView) {
+function retryHint(view: TwiceView) {
   if (view.errorKind === 'signed-out' && view.engine === 'codex') return locale.retryLogin
   if (view.errorKind === 'usage-limit') return locale.retryLimit
   if (view.errorKind === 'stopped') return locale.retryStopped
@@ -2222,7 +2222,7 @@ function wrapPath(path: string, columns: number) {
   return text
 }
 
-function comparisonBlock($: EngineInterface, { Text, Button, Box }: PaneKit, view: DuetView, width: number) {
+function comparisonBlock($: EngineInterface, { Text, Button, Box }: PaneKit, view: TwiceView, width: number) {
   if (!view.comparison) return { block: null, warnings: [] }
   const { commit, canVerify, running, answer } = view.comparison
   const t = comparisonWords(view, commit)
@@ -2243,7 +2243,7 @@ function comparisonBlock($: EngineInterface, { Text, Button, Box }: PaneKit, vie
   return { block, warnings: rows('commit-warning', warnings) }
 }
 
-function turnChangeLines({ Text }: PaneKit, view: DuetView, width: number) {
+function turnChangeLines({ Text }: PaneKit, view: TwiceView, width: number) {
   if (!view.turnChanges?.length) return []
   const changes = view.turnChanges.filter(file => {
     const path = oneLine(file.path)
@@ -2330,9 +2330,9 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
   return { alerts, evidence }
 }
 
-function settingsBlock($: EngineInterface, kit: PaneKit, prefs: DuetPrefs, expanded: boolean, toggle: ToggleFold) {
+function settingsBlock($: EngineInterface, kit: PaneKit, prefs: TwicePrefs, expanded: boolean, toggle: ToggleFold) {
   const { Box, Button, Text } = kit
-  const row = (key: keyof DuetPrefs) => (
+  const row = (key: keyof TwicePrefs) => (
     <Box key={`row-${key}`} gap="sm" alignItems="flex-start">
       <Box key={`control-${key}`} width={8} flexShrink={0}>
         <Button key={`pref-${key}`} label={locale.prefState(prefs[key])} variant={prefs[key] ? 'primary' : 'secondary'}
@@ -2356,23 +2356,23 @@ function settingsBlock($: EngineInterface, kit: PaneKit, prefs: DuetPrefs, expan
   )
 }
 
-const paneTitle = (view: DuetView) => (locale.paneTitles as Record<string, string>)[view.kind] ?? TITLE
+const paneTitle = (view: TwiceView) => (locale.paneTitles as Record<string, string>)[view.kind] ?? TITLE
 
-function escalationFor(view: DuetView | null, all: Record<string, DuetEscalation>) {
+function escalationFor(view: TwiceView | null, all: Record<string, TwiceEscalation>) {
   if (view?.isMine && view.phase === 'escalated' && tracksDecision(all[view.id], view)) return all[view.id]
 }
 
-const sentRequest = (escalation?: DuetEscalation) => escalation?.request === 'pending' ? undefined : escalation?.request
-const sentContinuation = (escalation?: DuetEscalation) => escalation?.continuation === 'pending' ? undefined : escalation?.continuation
+const sentRequest = (escalation?: TwiceEscalation) => escalation?.request === 'pending' ? undefined : escalation?.request
+const sentContinuation = (escalation?: TwiceEscalation) => escalation?.continuation === 'pending' ? undefined : escalation?.continuation
 
-const unanswered = (view: DuetView, escalation?: DuetEscalation) =>
+const unanswered = (view: TwiceView, escalation?: TwiceEscalation) =>
   (view.decision?.issues ?? []).filter((id) => !escalation?.sent[id])
 
-const answered = (view: DuetView, escalation?: DuetEscalation) => !!escalation && (isRequestDecision(view)
+const answered = (view: TwiceView, escalation?: TwiceEscalation) => !!escalation && (isRequestDecision(view)
   ? !!sentRequest(escalation) : isContinuation(view) ? !!sentContinuation(escalation)
     : !!view.decision?.issues?.length && !unanswered(view, escalation).length)
 
-function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string; tone: ThemeKey } {
+function paneStatus(view: TwiceView, escalation?: TwiceEscalation): { text: string; tone: ThemeKey } {
   if (wrongCommit(view)) return { text: comparisonWords(view).chip, tone: 'warning' }
   if (ownerEnded(view)) return { text: view.phase === 'finished' ? `${locale.endedByOwner} · ${locale.chipFinished}` : locale.endedByOwner, tone: 'inactive' }
   if (view.isProcessGone || view.phase === 'codex-failed') return { text: locale.chipFailed, tone: 'error' }
@@ -2395,13 +2395,13 @@ function paneStatus(view: DuetView, escalation?: DuetEscalation): { text: string
   }
 }
 
-function paneSubject(view: DuetView) {
+function paneSubject(view: TwiceView) {
   // A plan supplied on stdin and an automatically named build branch live under the session id.
   if (view.kind === 'build' && view.label === view.id) return tail(view.project)
   return view.subject.replaceAll(`${view.id}/plan.md`, 'plan.md') || tail(view.project)
 }
 
-function paneHeader($: EngineInterface, kit: PaneKit, view: DuetView, escalation?: DuetEscalation) {
+function paneHeader($: EngineInterface, kit: PaneKit, view: TwiceView, escalation?: TwiceEscalation) {
   const { Box, Button, Text } = kit
   const status = paneStatus(view, escalation)
   const engine = engineName(view)
@@ -2427,7 +2427,7 @@ function paneHeader($: EngineInterface, kit: PaneKit, view: DuetView, escalation
   )
 }
 
-function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?: DuetEscalation) {
+function glance(kit: PaneKit, view: TwiceView | null, width: number, escalation?: TwiceEscalation) {
   const { Box, Text } = kit
   if (!view) return <Box width={width} flexDirection="column"><Text>{TITLE}</Text><Text maxLines={1}>{locale.noSessions}</Text></Box>
   const status = paneStatus(view, escalation)
@@ -2476,7 +2476,7 @@ function glance(kit: PaneKit, view: DuetView | null, width: number, escalation?:
 
 // If clipping hides the difference, let the buttons stack. For a very
 // long common prefix, identify the two actions beside their full text.
-function requestLabels(options: Record<DuetRequestChoice, string> | undefined, width: number, fullWidth: number) {
+function requestLabels(options: Record<TwiceRequestChoice, string> | undefined, width: number, fullWidth: number) {
   if (!options) return locale.requestOptions
   for (const limit of [width, fullWidth]) {
     const require = clipLabel(options.require, limit)
@@ -2489,14 +2489,14 @@ function requestLabels(options: Record<DuetRequestChoice, string> | undefined, w
   }
 }
 
-const failedFixes = ({ failedFixes: n = 0 }: DuetIssue) => n >= 2 ? locale.failedFixes(n) : ''
+const failedFixes = ({ failedFixes: n = 0 }: TwiceIssue) => n >= 2 ? locale.failedFixes(n) : ''
 
-function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, escalation: DuetEscalation | undefined, plain: boolean) {
+function continuationBlock($: EngineInterface, kit: PaneKit, view: TwiceView, escalation: TwiceEscalation | undefined, plain: boolean) {
   const { Box, Text, Button } = kit
   const build = view.kind === 'build'
   const { author, reviewer } = view.roles
   const open = view.issues.filter(i => i.status === 'open')
-  const dispute = (i: DuetIssue) => contested(i.parked, i.lastAction)
+  const dispute = (i: TwiceIssue) => contested(i.parked, i.lastAction)
   const cause = view.decision?.cause
   let why = locale.policyStop
   if (!open.length) why = locale.noChangesNamed(reviewer)
@@ -2509,10 +2509,10 @@ function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, esc
   const agreed = open.filter(i => !dispute(i))
   const waiting = open.filter(i => i.parked || i.lastAction === 'needs-user')
   const disputed = open.filter(i => dispute(i) && !waiting.includes(i))
-  const line = (i: DuetIssue) => <Text key={i.id} wrap="wrap">{[`${severityLabel(i.severity)} · ${i.plain || i.title.replace(/^Request: /, '')}`,
+  const line = (i: TwiceIssue) => <Text key={i.id} wrap="wrap">{[`${severityLabel(i.severity)} · ${i.plain || i.title.replace(/^Request: /, '')}`,
     dispute(i) && i.authorPlain ? `${author}: ${i.authorPlain}` : '', failedFixes(i)].filter(Boolean).join(' · ')}</Text>
   const sent = sentContinuation(escalation)
-  const button = (choice: DuetContinuation, shown: DuetEscalation) => {
+  const button = (choice: TwiceContinuation, shown: TwiceEscalation) => {
     const onPress = () => sendDecisions($, view, shown, { continuation: choice })
     const hotkey = choice === 'more' ? '1' : '2'
     const label = locale.continuation[choice]
@@ -2553,7 +2553,7 @@ function continuationBlock($: EngineInterface, kit: PaneKit, view: DuetView, esc
 const stackDemoChoices = (width: number, plain: boolean) => width - (plain ? 0 : 4) < 80
 
 // The plain demo keeps its advertised hotkeys even without card styling.
-function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: number, escalation?: DuetEscalation, plain = false, compact = false) {
+function decisionBlock($: EngineInterface, kit: PaneKit, view: TwiceView, width: number, escalation?: TwiceEscalation, plain = false, compact = false) {
   if (isContinuation(view)) return continuationBlock($, kit, view, escalation, plain)
   const { Box, Button, Text } = kit
   const issues = (view.decision?.issues ?? []).flatMap((id) => view.issues.find((issue) => issue.id === id) ?? [])
@@ -2578,7 +2578,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     const options = view.requestChecks?.[0]?.options
     const labels = requestOptions(view)
     const buttons = requestLabels(options, labelWidth, inner - padding)
-    const requestButton = (choice: DuetRequestChoice, shown: DuetEscalation) => {
+    const requestButton = (choice: TwiceRequestChoice, shown: TwiceEscalation) => {
       const label = buttons[choice]
       const onPress = () => sendDecisions($, view, shown, { request: choice })
       if (plain) return <Button key={`request-${choice}`} label={label} onPress={onPress} />
@@ -2614,8 +2614,8 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   const picked = remaining.filter((issue) => pickedSide(escalation, issue)).length
   const left = unanswered(view, escalation).length - picked
   const next = issueRound(view, issues.map((issue) => escalation?.sent[issue.id] ?? pickedSide(escalation, issue)))
-  const sideName = (side: DuetChoice) => side === 'codex' ? engine : 'Claude'
-  const choiceLabel = (issue: DuetIssue, side: DuetChoice) => {
+  const sideName = (side: TwiceChoice) => side === 'codex' ? engine : 'Claude'
+  const choiceLabel = (issue: TwiceIssue, side: TwiceChoice) => {
     const selected = !direct && pickedSide(escalation, issue) === side
     const outcome = issue.choices?.[side]
     const full = outcome ? locale.choiceLabel(sideName(side), outcome, selected)
@@ -2623,7 +2623,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
     const label = outcome ? clipLabel(full, labelWidth) : full
     return { selected, label, detail: label !== full ? outcome : undefined }
   }
-  const choiceButton = (issue: DuetIssue, side: DuetChoice, shown: DuetEscalation) => {
+  const choiceButton = (issue: TwiceIssue, side: TwiceChoice, shown: TwiceEscalation) => {
     const { selected, label } = choiceLabel(issue, side)
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
     const onPress = async () => {
@@ -2654,7 +2654,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
         const choicesRow = side ? <Text wrap="wrap">{outcome ? `${locale.sentStatus} · ${sideName(side)} · ${outcome}` : locale.sentRuling(sideName(side))}</Text>
           : escalation ? decisionButtons(atLimit || !!issue.choices, choiceButton(issue, 'codex', escalation), choiceButton(issue, 'claude', escalation))
           : null
-        const fullChoice = (key: DuetChoice) => {
+        const fullChoice = (key: TwiceChoice) => {
           const { detail } = choiceLabel(issue, key)
           return !side && detail ? <Text wrap="wrap">{detail}</Text> : null
         }
@@ -2724,7 +2724,7 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: DuetView, width: 
   )
 }
 
-function turnActivity({ Box, Markdown, Text }: PaneKit, view: DuetView) {
+function turnActivity({ Box, Markdown, Text }: PaneKit, view: TwiceView) {
   return [
     view.narration ? <Markdown text={clip(`${engineName(view)}${wordsAge(view)}: ${view.narration}`, NARRATION_MAX)} /> : null,
     view.plan.length ? (
@@ -2746,7 +2746,7 @@ function turnActivity({ Box, Markdown, Text }: PaneKit, view: DuetView) {
   ]
 }
 
-function nowBlock(kit: PaneKit, view: DuetView) {
+function nowBlock(kit: PaneKit, view: TwiceView) {
   const { Progress, Text } = kit
   const { what, freshness } = nowText(view)
   const now = locale.now(what)
@@ -2757,12 +2757,12 @@ function nowBlock(kit: PaneKit, view: DuetView) {
   ])
 }
 
-function issueResult(issue: DuetIssue) {
+function issueResult(issue: TwiceIssue) {
   if (issue.status === 'open') return failedFixes(issue)
   return issue.recheck ? recheckResult(issue.recheck) : ''
 }
 
-function recheckResult({ state, checks, other }: DuetRecheck, expanded = false) {
+function recheckResult({ state, checks, other }: TwiceRecheck, expanded = false) {
   // A newer runner can add a result this pane cannot name. Still show its original checks.
   if (typeof state !== 'string' || !Object.hasOwn(locale.recheckRow, state)) return ''
   const runs = checks.flatMap(c => c.again ?? [])
@@ -2774,7 +2774,7 @@ function recheckResult({ state, checks, other }: DuetRecheck, expanded = false) 
   return run ? locale.recheckLine[state](checks.length, runs.length, run.round, run.exit, failed.length) : ''
 }
 
-function issueHistory({ Box, Text }: PaneKit, view: DuetView, issue: DuetIssue, ruling = '', plain = false) {
+function issueHistory({ Box, Text }: PaneKit, view: TwiceView, issue: TwiceIssue, ruling = '', plain = false) {
   const { recheck } = issue
   const result = recheck ? recheckResult(recheck, true) : ''
   const repeated = recheck && ['passed', 'failed'].includes(recheck.state) ? result : ''
@@ -2809,7 +2809,7 @@ function issueHistory({ Box, Text }: PaneKit, view: DuetView, issue: DuetIssue, 
   )
 }
 
-function plainRechecks(kit: PaneKit, view: DuetView) {
+function plainRechecks(kit: PaneKit, view: TwiceView) {
   const { Box, Text } = kit
   return view.issues.filter(i => i.recheck).map(issue => (
     <Box key={`issue-${issue.id}`} flexDirection="column">
@@ -2819,7 +2819,7 @@ function plainRechecks(kit: PaneKit, view: DuetView) {
   ))
 }
 
-function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold) {
+function issuesBlock(kit: PaneKit, view: TwiceView, expanded: Record<string, boolean>, toggle: ToggleFold) {
   const { Box, Button, Progress, Text } = kit
   const badge = (id: string, severity: string, mark: string, color: ThemeKey) => (
     <Box gap="xs" alignItems="center" flexShrink={0}>
@@ -2859,7 +2859,7 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
   const showClosed = expanded[closedKey] ?? expandClosed
   const fraction = locale.closedFraction(closed.length, view.issues.length)
 
-  const issueRow = (issue: DuetIssue) => {
+  const issueRow = (issue: TwiceIssue) => {
     const key = `${view.id}:${issue.id}`
     const shown = expanded[key] ?? false
     const isClosed = issue.status !== 'open'
@@ -2902,7 +2902,7 @@ function issuesBlock(kit: PaneKit, view: DuetView, expanded: Record<string, bool
   )
 }
 
-async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, expanded: Record<string, boolean>, toggle: ToggleFold, root: string, plain = false) {
+async function detailsBlock($: EngineInterface, kit: PaneKit, view: TwiceView, expanded: Record<string, boolean>, toggle: ToggleFold, root: string, plain = false) {
   const { Box, Button, Text } = kit
   const key = `${view.id}:details`
   const shown = expanded[key] ?? false
@@ -2961,30 +2961,30 @@ async function detailsBlock($: EngineInterface, kit: PaneKit, view: DuetView, ex
   )
 }
 
-function footerLabel(view: DuetView, escalation?: DuetEscalation) {
-  if (view.isQueued) return view.isProcessGone ? 'Duet ⚠️ retry' : locale.footerQueued(view.queuedAhead)
-  if (view.runningRound) return view.isProcessGone ? 'Duet ⚠️ retry' : `Duet r${view.runningRound} ⏳ ${clock(view.elapsedMs)}`
-  if (answered(view, escalation)) return `Duet · ${locale.sentStatus}`
-  if (view.phase === 'escalated') return isRequestDecision(view) ? `Duet 🙋 ${locale.requestDecision}` : locale.footerEscalated
+function footerLabel(view: TwiceView, escalation?: TwiceEscalation) {
+  if (view.isQueued) return view.isProcessGone ? 'DiffTwice ⚠️ retry' : locale.footerQueued(view.queuedAhead)
+  if (view.runningRound) return view.isProcessGone ? 'DiffTwice ⚠️ retry' : `DiffTwice r${view.runningRound} ⏳ ${clock(view.elapsedMs)}`
+  if (answered(view, escalation)) return `DiffTwice · ${locale.sentStatus}`
+  if (view.phase === 'escalated') return isRequestDecision(view) ? `DiffTwice 🙋 ${locale.requestDecision}` : locale.footerEscalated
   if (view.phase === 'codex-failed') return locale.footerFailed
-  return `Duet r${view.round} ${view.phase === 'awaiting-review' ? '🔍' : '✍️'}`
+  return `DiffTwice r${view.round} ${view.phase === 'awaiting-review' ? '🔍' : '✍️'}`
 }
 
-// "Duet ×5 ⏳3 ⏸1 🙋" for several tasks: how many run, wait in the queue, and need the owner.
-function footerSummary(active: DuetView[], escalations: Record<string, DuetEscalation>) {
+// "DiffTwice ×5 ⏳3 ⏸1 🙋" for several tasks: how many run, wait in the queue, and need the owner.
+function footerSummary(active: TwiceView[], escalations: Record<string, TwiceEscalation>) {
   const running = active.filter((v) => v.runningRound && !v.isProcessGone).length
   const queued = active.filter((v) => v.isQueued && !v.isProcessGone).length
   const pending = active.filter((view) => view.phase === 'escalated' && !answered(view, escalationFor(view, escalations)))
   const needYou = pending.length > 0 || active.some((v) => v.phase === 'codex-failed' || v.isProcessGone)
   const request = pending.some(isRequestDecision)
-  return `Duet ×${active.length}${running ? ` ⏳${running}` : ''}${queued ? ` ⏸${queued}` : ''}${needYou ? ' 🙋' : ''}${request ? ` ${locale.requestDecision}` : ''}`
+  return `DiffTwice ×${active.length}${running ? ` ⏳${running}` : ''}${queued ? ` ⏸${queued}` : ''}${needYou ? ' 🙋' : ''}${request ? ` ${locale.requestDecision}` : ''}`
 }
 
-const escalationDetail = (v: DuetView, escalation?: DuetEscalation) =>
+const escalationDetail = (v: TwiceView, escalation?: TwiceEscalation) =>
   isContinuation(v) ? locale.continueQuestion(v.kind === 'build') : unanswered(v, escalation).join(', ') || v.decision?.reason || ''
 
 // One line per task for the pane's list: what it is, where it stands, how long, on what model.
-function taskLine(v: DuetView, escalation?: DuetEscalation) {
+function taskLine(v: TwiceView, escalation?: TwiceEscalation) {
   if (wrongCommit(v)) return `${comparisonWords(v).chip} · ${v.label}`
   const model = modelTag(v.codexModel, engineName(v))
   if (v.isProcessGone) return locale.taskGone(v.label)
@@ -3001,13 +3001,13 @@ function taskLine(v: DuetView, escalation?: DuetEscalation) {
   return locale.taskOther(phaseWithVerification(v), v.label, v.phase === 'codex-failed' ? v.round + 1 : v.round, v.maxRounds)
 }
 
-function phaseForClaude(view: DuetView, escalations: Record<string, DuetEscalation>) {
+function phaseForClaude(view: TwiceView, escalations: Record<string, TwiceEscalation>) {
   if (view.phase !== 'escalated') return phaseLabel(view.phase, engineName(view))
   return answered(view, escalationFor(view, escalations)) ? locale.noteSent : locale.noteOwner
 }
 
 // Several tasks at once: one short line each, so the note stays small.
-function tasksNote(active: DuetView[], runner: string, escalations: Record<string, DuetEscalation>) {
+function tasksNote(active: TwiceView[], runner: string, escalations: Record<string, TwiceEscalation>) {
   const each = active.map((v) => {
     const open = v.issues.filter((i) => i.status === 'open' && !i.parked).length
     return locale.taskNote(v.id, v.kind, v.label, v.runningRound ?? v.round, v.maxRounds, phaseForClaude(v, escalations), open)
@@ -3015,7 +3015,7 @@ function tasksNote(active: DuetView[], runner: string, escalations: Record<strin
   return locale.tasksNote(active.length, each.join('; '), runner)
 }
 
-function contextNote(view: DuetView, runner: string, escalations: Record<string, DuetEscalation>) {
+function contextNote(view: TwiceView, runner: string, escalations: Record<string, TwiceEscalation>) {
   const phase = phaseForClaude(view, escalations)
   if (view.kind === 'audit') {
     return locale.auditNote(view.id, view.subject, view.runningRound ? locale.codexWorking(engineName(view)) : phase, view.phase === 'done' ? view.findings.length : null, runner)
@@ -3036,8 +3036,8 @@ async function selectTask($: EngineInterface, id: string) {
   await leaveDemo($)
 }
 
-function taskList($: EngineInterface, { Box, Text, Button }: PaneKit, list: DuetView[], width: number,
-  escalations: Record<string, DuetEscalation>, view: DuetView | null) {
+function taskList($: EngineInterface, { Box, Text, Button }: PaneKit, list: TwiceView[], width: number,
+  escalations: Record<string, TwiceEscalation>, view: TwiceView | null) {
   return (
     <Box flexDirection="column">
       <Text size="caption" color="subtle" wrap="wrap">
@@ -3062,7 +3062,7 @@ function taskList($: EngineInterface, { Box, Text, Button }: PaneKit, list: Duet
 // The example exists only in the pane. Never publish it to the runner-backed atoms.
 const DEMO = ':demo:'
 const demoPhones = { codex: '020 7946 0123', claude: '020 7946 0456' }
-const demoAtom = atom({ plugin: 'agent-duet', key: 'demo' } as const, null)
+const demoAtom = atom({ plugin: 'difftwice', key: 'demo' } as const, null)
 const leaveDemo = ($: EngineInterface) => update($, demoAtom, () => null)
 async function scrollDemo($: EngineInterface) {
   // An older host can lack scroll, and some surfaces refuse to move the pane.
@@ -3081,7 +3081,7 @@ async function startDemo($: EngineInterface, open = false) {
   return opened
 }
 
-function demoView(shown: DuetEscalation) {
+function demoView(shown: TwiceEscalation) {
   const d = locale.demo
   const side = shown.sent.C3
   const fixed = { by: 'claude', action: 'fixed', note: d.fix }
@@ -3115,8 +3115,8 @@ function demoView(shown: DuetEscalation) {
   return view
 }
 
-async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: DuetEscalation,
-  list: DuetView[], escalations: Record<string, DuetEscalation>,
+async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: TwiceEscalation,
+  list: TwiceView[], escalations: Record<string, TwiceEscalation>,
   pane: { surface: string, props: { placement?: string, scroll?: { bodyRows: number } | null } }, plain = false) {
   const { Box, Text, Button } = kit
   const d = locale.demo
@@ -3165,20 +3165,20 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
       </Box> : issuesBlock(kit, view, expanded, toggle)}
       {plain && !side ? null : await detailsBlock($, kit, view, expanded, toggle, '', plain)}
       {side ? <Box flexDirection="column">
-        <Text wrap="wrap">{`${d.start} · /agent-duet code`}</Text>
-        <Text wrap="wrap">{`${d.check} · /duet doctor`}</Text>
+        <Text wrap="wrap">{`${d.start} · /difftwice:run code`}</Text>
+        <Text wrap="wrap">{`${d.check} · /difftwice doctor`}</Text>
       </Box> : null}
     </Box>
   )
 }
 
 async function doctor($: EngineInterface) {
-  const script = `${$.plugin.root}/scripts/duet.mjs`
+  const script = `${$.plugin.root}/scripts/difftwice.mjs`
   const d = locale.doctor
   try {
     const result = await $.process.run(['node', script, 'doctor', '--json'], {
       cwd: await $.session.cwd(), timeoutMs: 30000,
-      env: { AGENT_DUET_HOME: await stateRoot($), CLAUDE_CODE_SESSION_ID: mySessionId },
+      env: { DIFFTWICE_HOME: await stateRoot($), CLAUDE_CODE_SESSION_ID: mySessionId },
     })
     if (![0, 1].includes(result.exitCode)) throw new Error()
     const { checks } = JSON.parse(result.stdout)
@@ -3243,14 +3243,18 @@ async function languageOption($: EngineInterface, current: unknown) {
       const language = (config as { options?: { language?: unknown } })?.options?.language
       return typeof language === 'string' && ['auto', 'en', 'ru', 'zh'].includes(language) ? [{ id, language }] : []
     })
-    if (choices.some((c) => /^agent-duet(?:@|$)/.test(c.id))) return fallback
-    const legacy = choices.filter((c) => /^codex-duet(?:@|$)/.test(c.id))
+    if (choices.some((c) => /^difftwice(?:@|$)/.test(c.id))) return fallback
     const market = /\/cache\/([^/]+)\//.exec($.plugin.root)?.[1]
-    const source = $.plugin.root.includes('/skills/') ? 'skills-dir' : market === 'agent-duet' ? 'codex-duet' : market
-    const own = legacy.find((c) => c.id === (source ? `codex-duet@${source}` : 'codex-duet'))
-    if (own) return own.language
-    // A custom/inline install can use the sole old choice. Never guess between conflicting installs.
-    return new Set(legacy.map((c) => c.language)).size === 1 ? legacy[0]!.language : fallback
+    for (const name of ['agent-duet', 'codex-duet']) {
+      const legacy = choices.filter((c) => c.id === name || c.id.startsWith(`${name}@`))
+      if (!legacy.length) continue
+      const source = $.plugin.root.includes('/skills/') ? 'skills-dir' : market === 'difftwice' ? name : market
+      const own = legacy.find((c) => c.id === (source ? `${name}@${source}` : name))
+      if (own) return own.language
+      // A custom/inline install can use the sole old choice. Never guess between conflicting installs.
+      return new Set(legacy.map((c) => c.language)).size === 1 ? legacy[0]!.language : fallback
+    }
+    return fallback
   } catch { return fallback }
 }
 
@@ -3272,6 +3276,34 @@ async function preferredLanguage($: EngineInterface) {
   }
 }
 
+async function runCommand($: EngineInterface, args: string) {
+  const typed = args.replace(/(?:^|\s)#.*/s, '').trim()
+  const [what = '', value = '', extra] = typed.split(/\s+/)
+  // The skill has a name of its own: Claude Code refuses a mod's command that shares one with a skill.
+  if (['plan', 'code', 'file', 'build', 'audit', 'status'].includes(what)) return { text: locale.startHint(typed) }
+  if (extra) return { text: locale.commandUsage }
+  if (what === 'doctor' && !value) return { text: await doctor($) }
+  if (!what || (what === 'demo' && !value)) {
+    if (!what) await leaveDemo($)
+    const opened = what ? await startDemo($, true) : await showPane($)
+    return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
+  }
+  if (what === 'stop' && !value) return { text: await stopRound($) }
+  if (what === 'verify' && !value) return { text: await verifyReview($) }
+  if (what === 'close') return { text: await closeReview($, value) }
+  if (what === 'sound' && value === 'test') {
+    void playAll($)
+    return { text: locale.soundPreview }
+  }
+  if (value && value !== 'on' && value !== 'off') return { text: locale.commandUsage }
+  if (what === 'score') return { text: locale.scoreAlways }
+  if (what === 'band' || what === 'toasts' || what === 'sound') {
+    const isOn = await setPref($, what, value === 'on' ? true : value === 'off' ? false : undefined)
+    return { text: locale.commandSetting(locale.prefNames[what], isOn) }
+  }
+  return { text: locale.commandUsage }
+}
+
 export const register: Register = (on, options) => {
   locale = options.language === 'ru' ? ru : options.language === 'zh' ? zh : en
   on('session.start', async ($, e, next) => {
@@ -3283,10 +3315,10 @@ export const register: Register = (on, options) => {
     }
     locale = language === 'ru' ? ru : language === 'zh' ? zh : en
     paneLanguage = language
-    await $.command.register({
-      name: 'duet',
-      description: locale.commandDescription,
-    })
+    // A person's own skill or another mod can hold the name already. The rest of the pane must still work.
+    await $.command.register({ name: 'difftwice', description: locale.commandDescription })
+      .catch(() => $.command.register({ name: 'difftwice-pane', description: locale.commandDescription }))
+      .catch(() => {})
     await restoreUi($)
     await refreshWindow($, 'startup')
     $.clock.every(POLL_MS, async () => { await tick($) })
@@ -3344,36 +3376,14 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'duet' }, async ($, e) => {
-    const [what = '', value = '', extra] = e.args.replace(/(?:^|\s)#.*/s, '').trim().split(/\s+/)
-    if (extra) return { text: locale.commandUsage }
-    if (what === 'doctor' && !value) return { text: await doctor($) }
-    if (!what || (what === 'demo' && !value)) {
-      if (!what) await leaveDemo($)
-      const opened = what ? await startDemo($, true) : await showPane($)
-      return { text: opened?.isPlaced === false ? locale.paneWaiting(opened.reason) : locale.paneOpened }
-    }
-    if (what === 'stop' && !value) return { text: await stopRound($) }
-    if (what === 'verify' && !value) return { text: await verifyReview($) }
-    if (what === 'close') return { text: await closeReview($, value) }
-    if (what === 'sound' && value === 'test') {
-      void playAll($)
-      return { text: locale.soundPreview }
-    }
-    if (value && value !== 'on' && value !== 'off') return { text: locale.commandUsage }
-    if (what === 'score') return { text: locale.scoreAlways }
-    if (what === 'band' || what === 'toasts' || what === 'sound') {
-      const isOn = await setPref($, what, value === 'on' ? true : value === 'off' ? false : undefined)
-      return { text: locale.commandSetting(locale.prefNames[what], isOn) }
-    }
-    return { text: locale.commandUsage }
-  })
+  on('command.run', { command: 'difftwice' }, async ($, e) => runCommand($, e.args))
+  on('command.run', { command: 'difftwice-pane' }, async ($, e) => runCommand($, e.args))
 
   // Remembers that this session ran the runner, then keeps Claude from committing, pushing or stashing in
   // a repository while a code review or a build runs there, whichever Claude session drives it.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const command = String(e.command ?? '')
-    if (!e.agentId && command.includes('duet.mjs')) {
+    if (!e.agentId && /\b(?:difftwice|duet)\.mjs\b/.test(command)) {
       markLoop('runner')
       await refreshWindow($)
     }
@@ -3444,8 +3454,8 @@ export const register: Register = (on, options) => {
   // Other mods may draw above the prompt too: their rows stay under ours.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const below = await next(e)
-    const view: DuetView | null = await read($, viewAtom)
-    const prefs: DuetPrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
+    const view: TwiceView | null = await read($, viewAtom)
+    const prefs: TwicePrefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
     // The end stays until the person hides it or writes again, for ten minutes at most.
     const end = endShown(view)
     const seen = await read($, seenEndAtom)
@@ -3470,19 +3480,19 @@ export const register: Register = (on, options) => {
     } else if (view.phase === 'escalated') {
       const escalation = escalationFor(view, await read($, escalationsAtom))
       const sent = answered(view, escalation)
-      line = sent ? `${locale.sentStatus} · agent-duet`
-        : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · agent-duet` : locale.bandEscalated(escalationDetail(view, escalation))
+      line = sent ? `${locale.sentStatus} · difftwice`
+        : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · difftwice` : locale.bandEscalated(escalationDetail(view, escalation))
       color = sent ? 'success' : 'warning'
     } else if (view.phase === 'codex-failed') {
       line = locale.bandFailed(view.failure)
       color = 'error'
     } else if (view.phase === 'done' || ownerEnded(view)) {
       const status = paneStatus(view)
-      line = mismatch ? status.text : ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · agent-duet · r${view.round}/${view.maxRounds}`
+      line = mismatch ? status.text : ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · difftwice · r${view.round}/${view.maxRounds}`
       color = status.tone
     }
     // the others go into a count; the pane lists them
-    const others = ((await read($, listAtom)) ?? []).filter((v: DuetView) => activeInPane(v) && v.id !== view.id).length
+    const others = ((await read($, listAtom)) ?? []).filter((v: TwiceView) => activeInPane(v) && v.id !== view.id).length
     if (others) line = locale.bandOthers(line, others)
     return (
       <Box flexDirection="column">
@@ -3502,7 +3512,7 @@ export const register: Register = (on, options) => {
   // A terminal outside fullscreen takes no clicks there, so it gets plain text.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const below = await next(e)
-    const view: DuetView | null = await read($, viewAtom)
+    const view: TwiceView | null = await read($, viewAtom)
     if (!view?.isMine || !activeInPane(view)) return below
     const { Box, Button, Text } = $.ui.resolve(e)
     const active = ((await read($, listAtom)) ?? []).filter(activeInPane)
@@ -3512,7 +3522,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="row" alignItems="center" gap={1}>
         {isPressable
-          ? <Button key="duet-footer" label={label} plain dimColor onPress={() => pressPane($)} />
+          ? <Button key="difftwice-footer" label={label} plain dimColor onPress={() => pressPane($)} />
           : <Text dimColor>{label}</Text>}
         {below}
       </Box>
@@ -3535,7 +3545,7 @@ export const register: Register = (on, options) => {
 
     const prefs = { ...DEFAULT_PREFS, ...(await read($, prefsAtom)) }
     const { expanded, toggle } = await paneFolds($)
-    const diag: DuetDiag = (await read($, diagAtom)) ?? { root: '', error: '' }
+    const diag: TwiceDiag = (await read($, diagAtom)) ?? { root: '', error: '' }
     const settings = settingsBlock($, kit, prefs, !!expanded.settings, toggle)
     const tasks = list.some(task => task.id !== view?.id) ? taskList($, kit, list, width, escalations, view) : null
     if (!view) return (
@@ -3543,9 +3553,9 @@ export const register: Register = (on, options) => {
         {tasks ?? <Text size="heading" weight="semibold" wrap="wrap">{locale.noSessions}</Text>}
         <Text wrap="wrap">{locale.emptyHint}</Text>
         <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
-        <Text mono>/duet doctor</Text>
+        <Text mono>/difftwice doctor</Text>
         <Box flexDirection="column">
-          {['/agent-duet code', '/agent-duet plan', '/agent-duet audit'].map((cmd) => <Text key={cmd} mono>{cmd}</Text>)}
+          {['/difftwice:run code', '/difftwice:run plan', '/difftwice:run audit'].map((cmd) => <Text key={cmd} mono>{cmd}</Text>)}
         </Box>
         <Text dimColor size="caption" wrap="wrap">{locale.lookingIn(diag.root || '…')}</Text>
         {diag.error ? <Text color="error" wrap="wrap">{locale.readError(diag.error)}</Text> : null}
@@ -3608,7 +3618,7 @@ export const register: Register = (on, options) => {
     if (!view) return <Box flexDirection="column">
       <Text>{locale.noSessions}</Text>
       <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
-      <Text>/agent-duet code · /duet doctor</Text>
+      <Text>/difftwice:run code · /difftwice doctor</Text>
     </Box>
     const escalation = escalationFor(view, escalations)
     const status = paneStatus(view, escalation)

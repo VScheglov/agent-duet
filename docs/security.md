@@ -8,7 +8,7 @@
 - For a review, `--sandbox inherit` keeps your Codex settings. Codex may be able to edit files. Only the prompt tells the reviewer not to edit, commit or change external systems. A build requests `workspace-write` when no mode or profile is set. The `Model:` line in `status`, summaries and reports shows the mode when known. An explicit mode applies on every turn. See [Engine differences](engines.md#engine-differences).
 - **agy's read-only is a promise plus a check after the turn, not an enforced sandbox.** It denies `write_file`, but shell commands can write. Before and after each read-only turn, the runner fingerprints tracked and untracked non-ignored files under the working directory in a Git repository; outside Git, it scans a capped set of files. It records and warns about detected changes without undoing them. Ignored files, paths outside the working directory, files beyond the cap, and changes reverted before the check can go unnoticed. The check cannot make untrusted code safe to run.
 - **MCP permissions are separate from shell permissions.** In agy 1.5.10 read-only mode, a matching Antigravity grant lets the whole MCP tool run. Without a grant, headless agy denies the call, and the turn fails if no usable answer follows. A granted tool uses its configured access, which can include writes to external systems. Only the prompt prohibits those writes. Codex's shell sandbox applies to shell commands. Its MCP tools use their configured access and the prompt forbids writes through them too.
-- **macOS keychain and temporary `HOME`.** Keep the real `HOME` when starting agy, claude, gh, Git credential helpers or `security`. Since 1.5.9 agy stores its OAuth token in the macOS keychain. When it cannot read that token it can open Google sign-in in your browser. For tests, pin `AGENT_DUET_AGY_BIN` to a fake and use a disposable `AGENT_DUET_AGY_HOME`. For claude and gh, supply `CLAUDE_CODE_OAUTH_TOKEN` or `GH_TOKEN` when available. If macOS shows a “keychain not found” dialog, click **Cancel**. “Reset to Defaults” creates a new keychain. Linking `~/Library/Keychains` into a test home gives the process access to your whole keychain.
+- **macOS keychain and temporary `HOME`.** Keep the real `HOME` when starting agy, claude, gh, Git credential helpers or `security`. Since 1.5.9 agy stores its OAuth token in the macOS keychain. When it cannot read that token it can open Google sign-in in your browser. For tests, pin `DIFFTWICE_AGY_BIN` to a fake and use a disposable `DIFFTWICE_AGY_HOME`. For claude and gh, supply `CLAUDE_CODE_OAUTH_TOKEN` or `GH_TOKEN` when available. If macOS shows a “keychain not found” dialog, click **Cancel**. “Reset to Defaults” creates a new keychain. Linking `~/Library/Keychains` into a test home gives the process access to your whole keychain.
 
 ### Someone else's code
 
@@ -24,7 +24,7 @@ A review covers the files as submitted. The runner lists changes detected during
 
 ### What runs in your sessions
 
-Typing `/agent-duet` lets Claude run the plugin's runner without asking until that turn ends. Each round runs in the background, so Claude answers in a later turn. In Manual mode (`default` in the settings), Claude Code asks for permission again before sending that answer. Choosing “don't ask again” saves a rule for that runner command (such as `reply`) in this project. In auto mode, where new terminal and VS Code sessions start, a classifier reviews commands and these questions don't appear.
+Typing `/difftwice:run` lets Claude run the plugin's runner without asking until that turn ends. Each round runs in the background, so Claude answers in a later turn. In Manual mode (`default` in the settings), Claude Code asks for permission again before sending that answer. Choosing “don't ask again” saves a rule for that runner command (such as `reply`) in this project. In auto mode, where new terminal and VS Code sessions start, a classifier reviews commands and these questions don't appear.
 
 To allow all commands of the installed runner in every project, add this rule to `permissions.allow` in `~/.claude/settings.json`. Replace `/Users/you` with the full path to your home folder and keep `*` in place of the plugin version.
 
@@ -32,7 +32,7 @@ To allow all commands of the installed runner in every project, add this rule to
 {
   "permissions": {
     "allow": [
-      "Bash(\"/Users/you/.claude/plugins/cache/agent-duet/agent-duet/*/scripts/duet.mjs\" *)"
+      "Bash(\"/Users/you/.claude/plugins/cache/difftwice/difftwice/*/scripts/difftwice.mjs\" *)"
     ]
   }
 }

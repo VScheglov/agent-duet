@@ -1,11 +1,11 @@
-// The stopping policy for agent-duet negotiations.
+// The stopping policy for difftwice negotiations.
 //
-// duet.mjs calls decideNextStep() after each Codex reply and follows its decision:
+// difftwice.mjs calls decideNextStep() after each Codex reply and follows its decision:
 //   continue — Claude responds to open issues, followed by another round;
 //   done     — negotiations are complete, and Claude presents the result;
 //   escalate — stop: the runner asks about disputes or continuing the session.
 //
-// Safeguards in duet.mjs (no need to repeat them here):
+// Safeguards in difftwice.mjs (no need to repeat them here):
 //   • continue on the last round (round >= maxRounds) becomes escalate;
 //   • continue with no open issues becomes done (or escalate if there are parked issues);
 //   • an exception or malformed result here becomes escalate with the error text.

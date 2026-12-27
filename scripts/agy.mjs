@@ -5,11 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { duetEnv } from './config.mjs';
+import { twiceEnv } from './config.mjs';
 import { confirmVerification } from './verification.mjs';
 
-export const AGY_BIN = duetEnv('AGY_BIN') || 'agy';
-export const AGY_HOME = duetEnv('AGY_HOME') || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+export const AGY_BIN = twiceEnv('AGY_BIN') || 'agy';
+export const AGY_HOME = twiceEnv('AGY_HOME') || path.join(os.homedir(), '.gemini', 'antigravity-cli');
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const LEVEL_SUFFIX = /-(low|medium|high|xhigh|max)$/i;
 const CATALOG_UNAVAILABLE = 'agy models unavailable; model check skipped (check the network or VPN)';
@@ -39,7 +39,7 @@ function logStat() {
 // normal tool lookup as soon as agy starts the conversation, or on any exit.
 export function agyStartup() {
   const before = logStat();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-duet-agy-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'difftwice-agy-'));
   const attempted = path.join(dir, 'attempted');
   const openers = process.platform === 'darwin' ? ['open'] : ['xdg-open', 'termux-open-url'];
   const close = () => {

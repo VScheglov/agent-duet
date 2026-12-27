@@ -1,25 +1,30 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
-  "name": "agent-duet",
+  "name": "difftwice",
   "version": "0.24.1",
   "engines": {
     "claude-code": ">=2.1.300"
   },
-  "description": "agent-duet: Claude ↔ Codex or agy review, build and audit loop with per-issue negotiation and a live pane",
+  "description": "DiffTwice: Claude ↔ Codex or agy review, build and audit loop with per-issue negotiation and a live pane",
   "types": "./types/index.d.ts",
   "author": {
     "name": "Vladimir Scheglov",
     "url": "https://github.com/VScheglov"
   },
-  "homepage": "https://github.com/VScheglov/agent-duet",
-  "repository": "https://github.com/VScheglov/agent-duet",
+  "homepage": "https://github.com/VScheglov/difftwice",
+  "repository": "https://github.com/VScheglov/difftwice",
   "license": "MIT",
   "userConfig": {
     "language": {
       "type": "string",
       "title": "Language",
       "description": "Interface language: auto uses the first nonempty LC_ALL, LC_MESSAGES or LANG, then the first macOS AppleLanguages entry; falls back to English.",
-      "options": ["auto", "en", "ru", "zh"],
+      "options": [
+        "auto",
+        "en",
+        "ru",
+        "zh"
+      ],
       "default": "auto"
     }
   },
@@ -30,8 +35,5 @@
     "review",
     "delegation",
     "mod"
-  ],
-  "skills": [
-    "./"
   ]
 }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BELOW, lines } from './mod-engine.mjs';
 
-export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, DUET, git, duet, scriptCodex, turn, sessionId }) {
+export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, TWICE, git, twice, scriptCodex, turn, sessionId }) {
   const startReview = async () => {
     const cwd = fs.mkdtempSync(path.join(tmp, 'after-commit-'));
     const run = (...args) => git(['-C', cwd, ...args]);
@@ -18,13 +18,13 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
       cwd,
       onProcess(argv, options) {
         if (argv[2] !== 'verify') return;
-        const { code, out, err } = duet(argv.slice(2), '', options.env, options.cwd);
+        const { code, out, err } = twice(argv.slice(2), '', options.env, options.cwd);
         calls.push({ argv, options, code, err });
         return { exitCode: code, stdout: out, stderr: err };
       },
     });
     scriptCodex([turn('approve', [])]);
-    const start = duet(['start', '--kind', 'code'], '', { AGENT_DUET_HOME: stateHome, FIXTURE_DECISIONS: '{"1":"done"}' }, cwd);
+    const start = twice(['start', '--kind', 'code'], '', { DIFFTWICE_HOME: stateHome, FIXTURE_DECISIONS: '{"1":"done"}' }, cwd);
     assert.equal(start.code, 0, start.err);
     const id = sessionId(start.out);
     const saved = () => JSON.parse(fs.readFileSync(path.join(stateHome, id, 'state.json'))).approval.commit;
@@ -61,7 +61,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     assert.match(stale.context.at(-1), /"second"/);
     assert.match(stale.context.at(-1), /working files/i);
     assert.deepEqual(saved().stale.paths, ['second']);
-    assert.deepEqual(engine.atoms.get('agent-duet:view')?.comparison?.commit, saved());
+    assert.deepEqual(engine.atoms.get('difftwice:view')?.comparison?.commit, saved());
     stageOlder('older still');
     assert.deepEqual(await bash(), ok, 'the same file is still stale');
     edit('second', 'unreviewed');
@@ -74,7 +74,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     run('add', 'second');
     assert.deepEqual(await bash(), ok);
     assert.equal(saved().same, 2);
-    assert.equal(engine.atoms.get('agent-duet:view')?.comparison?.canVerify, false);
+    assert.equal(engine.atoms.get('difftwice:view')?.comparison?.canVerify, false);
     const amend = value => engine.bash('git add second && git commit --amend -m fixture', {}, () => {
       edit('second', value);
       run('add', 'second');
@@ -84,7 +84,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     const changed = await amend('late edit');
     assert.match(changed.context.at(-1), /"second"/);
     assert.deepEqual(saved().other.paths, ['second']);
-    assert.equal(engine.atoms.get('agent-duet:view')?.comparison?.canVerify, true);
+    assert.equal(engine.atoms.get('difftwice:view')?.comparison?.canVerify, true);
     assert.deepEqual(await amend('approved'), ok);
     assert.equal(saved().same, 2);
     assert.deepEqual(await bash(), ok);
@@ -99,19 +99,19 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     });
     assert.match(replaced.context.at(-1), /"second"/);
     assert.deepEqual(saved().other.paths, ['second']);
-    assert.equal(engine.atoms.get('agent-duet:view')?.comparison?.canVerify, true);
+    assert.equal(engine.atoms.get('difftwice:view')?.comparison?.canVerify, true);
     for (const { argv, options, code, err } of calls) {
-      assert.deepEqual(argv, ['node', DUET, 'verify', '--session', id, '--json', '--committed']);
-      assert.equal(options.env.AGENT_DUET_HOME, stateHome);
+      assert.deepEqual(argv, ['node', TWICE, 'verify', '--session', id, '--json', '--committed']);
+      assert.equal(options.env.DIFFTWICE_HOME, stateHome);
       assert.equal(options.timeoutMs, 15000);
       assert.equal(options.cwd, undefined);
       assert.equal(code, 0, err);
     }
   });
 
-  await test('/duet verify clears a full result after reset and brings the button back', async () => {
+  await test('/difftwice verify clears a full result after reset and brings the button back', async () => {
     const { run, commit, engine, calls, saved } = await startReview();
-    const comparison = () => engine.atoms.get('agent-duet:view')?.comparison;
+    const comparison = () => engine.atoms.get('difftwice:view')?.comparison;
     await engine.bash('git add first second && git commit', {}, () => {
       run('add', 'first', 'second');
       commit();
@@ -124,7 +124,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     });
     assert.equal(calls.length, 1, 'reset itself does not trigger a comparison');
     assert.equal(saved().same, 2);
-    const { text } = await engine.command('duet', 'verify');
+    const { text } = await engine.command('difftwice', 'verify');
     assert.equal(text, '✓ The approved files are unchanged in the working folder\nNothing is staged for the commit yet');
     assert.equal(saved(), undefined);
     assert.equal(comparison()?.canVerify, true);
@@ -135,7 +135,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     const { cwd, run, commit, edit, engine, calls } = await startReview();
     const same = '✓ The approved files are unchanged in the working folder';
     const answers = async (...expected) => {
-      const { text } = await engine.command('duet', 'verify');
+      const { text } = await engine.command('difftwice', 'verify');
       assert.equal(text, expected.join('\n'));
       await engine.press(await engine.render('Pane'), 'verify');
       const pane = lines(await engine.render('Pane'));
@@ -177,23 +177,23 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     fs.mkdirSync(path.join(topic, 'sub'));
     engine.setCwd(path.join(topic, 'sub'));
     await engine.tick();
-    assert.equal((await engine.command('duet', 'verify')).text, ['No finished code review for topic',
-      `Another checkout has one: reviewed · ${cwd}`, 'To compare it, use the button in /duet'].join('\n'));
+    assert.equal((await engine.command('difftwice', 'verify')).text, ['No finished code review for topic',
+      `Another checkout has one: reviewed · ${cwd}`, 'To compare it, use the button in /difftwice'].join('\n'));
     assert.equal(calls.length, 0);
     await engine.press(await engine.render('Pane'), 'verify');
     const pane = lines(await engine.render('Pane')).join('').replaceAll('\n', '');
     assert.ok(pane.includes(`Review from another checkout: reviewed · ${cwd}✓ The approved files`), pane);
     run('checkout', '-q', '--detach');
-    assert.ok((await engine.command('duet', 'verify')).text.includes(`checkout has one: ${cwd}\n`), 'a detached HEAD has only a folder');
+    assert.ok((await engine.command('difftwice', 'verify')).text.includes(`checkout has one: ${cwd}\n`), 'a detached HEAD has only a folder');
     // With reftable the HEAD file names no real branch.
     const headFile = path.join(cwd, '.git/HEAD'), detached = fs.readFileSync(headFile);
     fs.writeFileSync(headFile, 'ref: refs/heads/.invalid\n');
-    assert.ok((await engine.command('duet', 'verify')).text.includes(`checkout has one: ${cwd}\n`));
+    assert.ok((await engine.command('difftwice', 'verify')).text.includes(`checkout has one: ${cwd}\n`));
     fs.writeFileSync(headFile, detached);
     engine.setCwd(cwd);
     run('add', 'first', 'second');
     commit();
-    const { text } = await engine.command('duet', 'verify');
+    const { text } = await engine.command('difftwice', 'verify');
     assert.equal(text, `✓ Commit ${saved().head.slice(0, 7)} holds exactly what was approved`);
     assert.ok(calls.every(({ argv }) => argv[4] === id));
   });
@@ -259,7 +259,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
         const { context } = await engine.bash('git commit');
         assert.equal(context?.length, 1);
         const [note] = context;
-        assert.ok(note.startsWith(`agent-duet ${sid}:`), note);
+        assert.ok(note.startsWith(`difftwice ${sid}:`), note);
         assert.match(note, owner);
         for (const name of names.slice(0, 5)) assert.ok(note.includes(JSON.stringify(name)), note);
         assert.doesNotMatch(note, /omitted/);

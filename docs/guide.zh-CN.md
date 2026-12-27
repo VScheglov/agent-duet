@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    you(["你"]) -->|"/agent-duet code"| review["引擎审查：<br/>问题 C1…Cn"]
+    you(["你"]) -->|"/difftwice:run code"| review["引擎审查：<br/>问题 C1…Cn"]
     review --> answer["Claude 逐条回应：<br/>已修复 · 有异议 · 需要你"]
     answer --> recheck{"引擎<br/>复核"}
     recheck -->|"需要下一轮"| answer
@@ -17,11 +17,11 @@ flowchart LR
 
 流程由脚本而不是模型掌控：引擎的轮次、问题记录、快照和[停止规则](#停止策略scriptspolicymjs)。模型只负责判断。在 build 模式下角色互换：引擎编写，Claude 提出问题。
 
-插件由两部分组成。**运行器**（`scripts/duet.mjs`）负责运行引擎的每一轮并记录每个会话，由 Claude 代你执行。Claude Code **模块**（`hooks/register.tsx`）负责绘制面板、状态条和通知，并添加循环钩子和提交保护钩子。
+插件由两部分组成。**运行器**（`scripts/difftwice.mjs`）负责运行引擎的每一轮并记录每个会话，由 Claude 代你执行。Claude Code **模块**（`hooks/register.tsx`）负责绘制面板、状态条和通知，并添加循环钩子和提交保护钩子。
 
 ## 为什么需要它
 
-第二个模型能发现第一个模型漏掉的问题。但要得到这份第二意见，通常得把改动复制到另一个聊天窗口，再把回答粘贴回来，还要自己充当裁判。agent-duet 把整个循环放在 Claude Code 里完成：
+第二个模型能发现第一个模型漏掉的问题。但要得到这份第二意见，通常得把改动复制到另一个聊天窗口，再把回答粘贴回来，还要自己充当裁判。DiffTwice 把整个循环放在 Claude Code 里完成：
 
 - **不用复制粘贴。** Claude 把你的计划、改动或文件交给引擎（Codex 或 agy），拿回结构化的问题列表。
 - **逐条跟踪问题。** Claude 可以修复问题、给出反对的依据，或交给你决定。报告也会列出尚未解决的问题。
@@ -30,26 +30,26 @@ flowchart LR
 
 ## 一分钟上手
 
-运行 `/duet demo`，从第 3 轮审查结束时开始体验。你可以选择 CSV 中的电话号码，也可以保留原来的号码。演示无需第二个账号，不消耗令牌，也不会更改项目。用 `/duet doctor` 检查配置。
+运行 `/difftwice demo`，从第 3 轮审查结束时开始体验。你可以选择 CSV 中的电话号码，也可以保留原来的号码。演示无需第二个账号，不消耗令牌，也不会更改项目。用 `/difftwice doctor` 检查配置。
 
 1. 在一个 git 仓库里做些改动，然后对 Claude Code 说：
 
    ```
-   /agent-duet code
+   /difftwice:run code
    ```
 
    也可以直接说：“让 Codex 审查代码”。
-2. Claude 会说明要交给引擎的内容，并在后台启动这一轮。`/duet` 打开实时面板。
+2. Claude 会说明要交给引擎的内容，并在后台启动这一轮。`/difftwice` 打开实时面板。
 3. 如果还需要下一轮审查，Claude 会逐条回应尚未解决的问题，再把答复发给引擎复核。双方僵持不下时，你会看到双方的意见和两个选项。
 4. 报告会列出所做的改动、引擎撤回的意见，以及审查通过后仍未解决的 Medium 和 Low 级别问题。
 
 还可以试试：
 
 ```
-/agent-duet plan     在写代码之前审查计划
-/agent-duet build    引擎在独立 worktree 中实现任务，Claude 审查
-/agent-duet audit    只读审计，输出发现报告
-/agent-duet code --engine agy    同样的审查，用 agy 代替 Codex
+/difftwice:run plan     在写代码之前审查计划
+/difftwice:run build    引擎在独立 worktree 中实现任务，Claude 审查
+/difftwice:run audit    只读审计，输出发现报告
+/difftwice:run code --engine agy    同样的审查，用 agy 代替 Codex
 ```
 
 全部命令和选项见[使用](#使用)。
@@ -62,41 +62,41 @@ flowchart LR
 | **Build**：引擎在独立的 worktree 和分支中实现 Claude 写的规格 | [build 模式](#build-模式引擎编写claude-审查) |
 | **审计**：一次性只读报告，附带证据 | [audit 模式](#audit-模式引擎只检查不修改) |
 | **两个引擎**，Codex 或 agy，按会话选择 | [引擎差异](engines.zh-CN.md#引擎差异) |
-| **实时面板**、输入框上方状态行、通知和声音 | [`/duet` 面板](pane.zh-CN.md#duet-面板与保护措施) |
+| **实时面板**、输入框上方状态行、通知和声音 | [`/difftwice` 面板](pane.zh-CN.md#difftwice-面板与保护措施) |
 | **长时间运行**：每轮可达数小时，中断后可恢复，多个任务排队 | [长时间运行、重试与并行任务](#长时间运行重试与并行任务) |
 | **核对双方的说法**：你的要求、已批准的内容、引文、测试运行 | [验证与完整性检查](verification.zh-CN.md#验证与完整性检查) |
 | 代码审查期间提供**提交保护**，最长持续到上次更新后的 12 小时 | [提交保护](pane.zh-CN.md#提交保护) |
 | **三种界面语言**：英语、俄语、简体中文 | [语言](pane.zh-CN.md#语言) |
 
-**令牌用量。** 在 `/duet` 中展开「详情」，可查看任务总用量和引擎每轮的用量。`227k 令牌 + 5.1M 缓存读取` 中，第一个数字是未命中缓存的输入令牌与输出令牌之和，第二个数字是从缓存读取的令牌数。继续同一对话时，本轮先前的尝试也计入用量。用 `retry --fresh` 放弃的尝试不计入用量。面板不计算费用。
+**令牌用量。** 在 `/difftwice` 中展开「详情」，可查看任务总用量和引擎每轮的用量。`227k 令牌 + 5.1M 缓存读取` 中，第一个数字是未命中缓存的输入令牌与输出令牌之和，第二个数字是从缓存读取的令牌数。继续同一对话时，本轮先前的尝试也计入用量。用 `retry --fresh` 放弃的尝试不计入用量。面板不计算费用。
 
 Claude 的总量只统计任务等待 Claude 答复期间开始的回合，包括子代理的回合。任务连续 12 小时没有更新时，面板会将其视为非活跃任务，暂停计入新回合，直到任务恢复。编写规格和响应你的决定而开始的回合不计入总量。在计入的回合中提出的无关问题也会算在内。`≥` 表示统计不完整，例如多个任务同时等待 Claude 答复时。
 
 ## 使用
 
 ```
-/agent-duet plan                      审查 plan mode 或当前对话中的计划
-/agent-duet code                      审查未提交的改动（包括 untracked 文件）
-/agent-duet code --base main          审查从与 main 的 merge-base 起的整个分支
-/agent-duet file docs/spec.md         审查任意文件：测试用例、SQL、规格、配置
-/agent-duet build                     让引擎在独立 worktree 中实现任务
-/agent-duet audit                     一次性只读审计，输出发现报告
-/agent-duet code -- 检查迁移          `--` 后面的文字指定审查重点
-/agent-duet code --engine agy         开始会话时选择 agy
-/agent-duet status                    当前进度（压缩上下文后也适用）
-/duet                                 # 打开实时面板
-/duet verify                          # 将文件和提交与批准的版本比对
-/duet demo                            # 体验内置示例
-/duet doctor                          # 检查配置
+/difftwice:run plan                      审查 plan mode 或当前对话中的计划
+/difftwice:run code                      审查未提交的改动（包括 untracked 文件）
+/difftwice:run code --base main          审查从与 main 的 merge-base 起的整个分支
+/difftwice:run file docs/spec.md         审查任意文件：测试用例、SQL、规格、配置
+/difftwice:run build                     让引擎在独立 worktree 中实现任务
+/difftwice:run audit                     一次性只读审计，输出发现报告
+/difftwice:run code -- 检查迁移          `--` 后面的文字指定审查重点
+/difftwice:run code --engine agy         开始会话时选择 agy
+/difftwice:run status                    当前进度（压缩上下文后也适用）
+/difftwice                                 # 打开实时面板
+/difftwice verify                          # 将文件和提交与批准的版本比对
+/difftwice demo                            # 体验内置示例
+/difftwice doctor                          # 检查配置
 ```
 
 也可以直接说：“让 Codex 审查代码”“让 agy 审查代码”“让 agy 实现”“用 agy 做审计”。
 
-`"<base>/scripts/duet.mjs" doctor [--json]`（其中 `<base>` 为插件目录）执行十项本地检查，涵盖 Node、Git、通过 `ps` 读取进程标识、Codex、agy 设置、默认引擎、状态目录、Git 分支及更改、每轮时限和代理语言。退出码 0 表示成功或有警告，1 表示检查失败，2 表示用法错误。Node 版本低于 22 时检查失败，无法启动新一轮。如果 Codex 报告尚未登录，默认引擎的检查会失败，可选引擎则只会发出警告。检查不会调用模型。
+`"<base>/scripts/difftwice.mjs" doctor [--json]`（其中 `<base>` 为插件目录）执行十项本地检查，涵盖 Node、Git、通过 `ps` 读取进程标识、Codex、agy 设置、默认引擎、状态目录、Git 分支及更改、每轮时限和代理语言。退出码 0 表示成功或有警告，1 表示检查失败，2 表示用法错误。Node 版本低于 22 时检查失败，无法启动新一轮。如果 Codex 报告尚未登录，默认引擎的检查会失败，可选引擎则只会发出警告。检查不会调用模型。
 
 引擎检查会显示沙盒模式及其来源，超时检查会显示每轮时限及其来源。配置值无效或与 Codex 权限冲突会导致检查失败。未安装默认引擎时检查失败，未安装可选引擎则标记为 `info`，不影响退出码。对于 agy，`doctor` 会离线检查推理强度及其与模型名中固定级别的冲突。
 
-`doctor` 会显示模型、推理强度和各自的来源。默认引擎优先使用 `AGENT_DUET_*`，然后是 `CODEX_DUET_*`，最后是引擎自身的设置。对于 Codex，这也包括受信任项目中的 `.codex/config.toml`。如果默认引擎为 Codex 且缓存非空，环境变量指定的模型不在缓存中或推理强度不兼容都会导致检查失败。默认引擎为 agy 时，Codex 模型的问题只会触发警告。如果缓存中没有 `config.toml` 指定的模型，`doctor` 会提示无法验证该模型。你仍然可以使用自己的提供商启动回合。当缓存非空时，通过 `--model` 或环境变量显式指定的模型必须在缓存中。`doctor` 不会运行 agy 来验证其模型。如果只有暂存区与 HEAD 不同，工作文件就没有可审查的更改。`doctor` 会说明如何审查暂存版本。
+`doctor` 会显示模型、推理强度和各自的来源。默认引擎优先使用 `DIFFTWICE_*`，然后是[旧名称](configuration.zh-CN.md#环境变量)，最后是引擎自身的设置。对于 Codex，这也包括受信任项目中的 `.codex/config.toml`。如果默认引擎为 Codex 且缓存非空，环境变量指定的模型不在缓存中或推理强度不兼容都会导致检查失败。默认引擎为 agy 时，Codex 模型的问题只会触发警告。如果缓存中没有 `config.toml` 指定的模型，`doctor` 会提示无法验证该模型。你仍然可以使用自己的提供商启动回合。当缓存非空时，通过 `--model` 或环境变量显式指定的模型必须在缓存中。`doctor` 不会运行 agy 来验证其模型。如果只有暂存区与 HEAD 不同，工作文件就没有可审查的更改。`doctor` 会说明如何审查暂存版本。
 
 **谁来运行命令。** 你只需与 Claude 对话，Claude 通过运行器的子命令推进会话：`start`、`reply`、`review`、`retry`、`verify`、`finish`、`discard` 和 `status`。本文提到这些子命令时，都由 Claude 替你运行：直接提出要求即可，例如“重试中断的那一轮”或“完成 build”。
 
@@ -104,7 +104,7 @@ Claude 的总量只统计任务等待 Claude 答复期间开始的回合，包�
 
 在 `plan`、`code` 和 `file` 模式下，Claude 会通过 `--focus` 传递 `--` 后的文字。build 的重点请写进规格，audit 的重点请写进任务说明。这两种模式都会拒绝 `--focus`。
 
-**引擎**在会话开始时用 `--engine codex|agy` 选择。省略时先取 `AGENT_DUET_ENGINE`，再默认为 `codex`。会话会固定使用所选引擎：`reply`、`review` 和 `retry` 都不能更换，要换引擎请新建会话。0.12.0 之前的会话没有引擎字段，仍按 Codex 会话处理。
+**引擎**在会话开始时用 `--engine codex|agy` 选择。省略时先取 `DIFFTWICE_ENGINE`，再默认为 `codex`。会话会固定使用所选引擎：`reply`、`review` 和 `retry` 都不能更换，要换引擎请新建会话。0.12.0 之前的会话没有引擎字段，仍按 Codex 会话处理。
 
 **两个引擎的启动选项。** 所有模式都接受 `--engine`、`--language`、`--model`、`--effort` 和 `--timeout-min`（每轮时限，默认不限制）。审查和 build 还接受 `--max-rounds N`（默认 10）和 `--sandbox`（默认 `inherit`）。audit 只运行一轮，拒绝 `--max-rounds`，且 `--sandbox` 只接受 `read-only`。要更改沙箱模式，请启动新会话。`reply`、`review` 和 `retry` 可以更换模型、推理级别和时限。各引擎如何理解这些选项，见[引擎差异](engines.zh-CN.md#引擎差异)。
 
@@ -155,15 +155,15 @@ reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open +
 ## build 模式：引擎编写，Claude 审查
 
 ```
-/agent-duet build                     “交给 Codex……”“让 Codex 实现……”
-/agent-duet build --engine agy        “交给 agy……”“让 agy 实现……”
+/difftwice:run build                     “交给 Codex……”“让 Codex 实现……”
+/difftwice:run build --engine agy        “交给 agy……”“让 agy 实现……”
 ```
 
 1. Claude 编写规格：目标、范围、约束、验收标准和验证方法。
-2. 运行器从 HEAD 创建独立的 worktree 和 `agent-duet/<id>` 分支。你的工作区不会被改动，引擎也看不到未提交的内容。
+2. 运行器从 HEAD 创建独立的 worktree 和 `difftwice/<id>` 分支。你的工作区不会被改动，引擎也看不到未提交的内容。
 3. 引擎实现功能、运行测试，并报告做了什么、验证了什么、还有哪些不确定。
-4. Claude 查看本轮 diff，亲自在 worktree 中运行测试，并提出 C1…Cn 等问题。引擎修复或提出异议。[停止策略](#停止策略scriptspolicymjs)与审查模式相同；僵局交给你裁决（也会显示在 `/duet` 面板中）。
-5. 全部达成一致并经你同意后，`finish` 将改动提交到分支并删除 worktree；分支由你自己合并。Conventional Commits 格式的标题（`feat: …`、`fix(scope)!: …`）原样作为提交主题；其他标题会加上 `agent-duet: ` 前缀，已有该前缀时不重复添加。提交正文注明完成实现的引擎以及 Claude 的审查。`discard` 会同时删除 worktree 和分支。
+4. Claude 查看本轮 diff，亲自在 worktree 中运行测试，并提出 C1…Cn 等问题。引擎修复或提出异议。[停止策略](#停止策略scriptspolicymjs)与审查模式相同；僵局交给你裁决（也会显示在 `/difftwice` 面板中）。
+5. 全部达成一致并经你同意后，`finish` 将改动提交到分支并删除 worktree；分支由你自己合并。Conventional Commits 格式的标题（`feat: …`、`fix(scope)!: …`）原样作为提交主题；其他标题会加上 `difftwice: ` 前缀，已有该前缀时不重复添加。提交正文注明完成实现的引擎以及 Claude 的审查。`discard` 会同时删除 worktree 和分支。
 
 在记录审查、启动引擎的每一轮、完成或丢弃构建之前，运行器都会确认注册的 worktree 仍检出 build 分支，且分支指向预期的提交。如果任务排到执行名额后检查失败，请恢复预期的工作树和分支，再运行 `retry`。本轮停止或失败后，如果工作树与上次审查的快照一致，且没有待记录的已保存答复，你也可以按现状结束。若文件有差异，运行器会列出这些文件，供你选择 `retry`、`finish --unreviewed` 或 `discard`。对于已经完成或丢弃的 build，`discard` 会拒绝操作。
 
@@ -187,15 +187,15 @@ reply ─► 引擎（同一会话，resume）：resolved · withdrawn · open +
 
 Claude 写下复现方法，并提出另一条规则：只看每次 `git commit` 本身改了什么。Codex 在第 2 轮修复了问题，还自己找出了更多情况，例如在同一秒内切换分支。Claude 认为其中一处做法比自己的方案更好，重新检查了所有情况，然后关闭了问题。现在这些情况都有[测试](../tests/commits.mjs)覆盖。
 
-批准的文件与[这次提交](https://github.com/VScheglov/agent-duet/commit/c934b86bf35c60de9db72b4b48c4dca62bc1d917)完全一致。
+批准的文件与[这次提交](https://github.com/VScheglov/difftwice/commit/c934b86bf35c60de9db72b4b48c4dca62bc1d917)完全一致。
 
 **没有发现的问题。** 验证标签一直是 `partial`，因为命令日志无法确认每一项检查。发布之后，Codex 的一次独立审计发现，只暂存了部分已批准的文件时，面板仍显示“可以提交”。0.24.1 已修复。
 
 ## audit 模式：引擎只检查，不修改
 
 ```
-/agent-duet audit                     “用 Codex 做审计……”“让 Codex 检查……并给出报告”
-/agent-duet audit --engine agy        “用 agy 做审计……”
+/difftwice:run audit                     “用 Codex 做审计……”“让 Codex 检查……并给出报告”
+/difftwice:run audit --engine agy        “用 agy 做审计……”
 ```
 
 这是一次性报告，不进行协商：审计代码、数据、参考文档或策略，而 Claude 不必花 token 逐条回复发现。如果 Claude 不能自行修改被检查的对象，例如只有经你批准才能修改的参考文档，审查模式就不合适：几乎每个发现都要交给你。build 模式也不合适，因为审计不能修改任何内容。
@@ -205,7 +205,7 @@ Claude 写下复现方法，并提出另一条规则：只看每次 `git commit`
 3. 只执行一轮。输出包括结论、A1…An 等发现（严重程度、位置、证据、建议、置信度），以及检查过和未检查的内容。Claude 的摘要中每个发现占一行，其余内容保存在会话的 `report.md` 中。
 4. 无需回复：audit 模式不接受 `reply` 和 `review`。如需换个角度，请用更明确的任务新建审计。发现仍只是引擎的判断：采用某个发现前，Claude 会先核实，或告诉你它尚未核实。
 
-排队、`/duet` 面板（显示结论和发现）、每轮时限以及 `retry`，都与其他模式相同。
+排队、`/difftwice` 面板（显示结论和发现）、每轮时限以及 `retry`，都与其他模式相同。
 
 ## 长时间运行、重试与并行任务
 
@@ -215,4 +215,4 @@ Claude 写下复现方法，并提出另一条规则：只看每次 `git commit`
 
 如果本轮失败、停止、在排队时被取消或因运行器退出而中断，请查看 `status`。只要已完成至少一轮且显示**按现状结束**选项，你就可以让 Claude 接受当前结果。之前的答复仍然有效，报告会列出未经复查的修改。对于代码审查，请先查看本次尝试期间发生变化的文件。若已保存构建答复，`retry` 会记录该答复，无需再付费运行一轮。
 
-**同时处理多个任务。** 可以同时委派多个任务：每个 build 都有独立的 worktree 和分支。同一台机器最多同时运行十轮引擎任务（`AGENT_DUET_MAX_PARALLEL`），其余任务按顺序在队列中等待（阶段为 `queued`），有空位时自动启动。每个正在运行的一轮都会启动其引擎配置中的所有 MCP 服务器，因此没有队列时，十个任务就可能产生数百个进程。只有引擎工作时才占用名额，Claude 审查期间不占用。在无人值守会话中，排队时间计入后台命令的时限。
+**同时处理多个任务。** 可以同时委派多个任务：每个 build 都有独立的 worktree 和分支。同一台机器最多同时运行十轮引擎任务（`DIFFTWICE_MAX_PARALLEL`），其余任务按顺序在队列中等待（阶段为 `queued`），有空位时自动启动。每个正在运行的一轮都会启动其引擎配置中的所有 MCP 服务器，因此没有队列时，十个任务就可能产生数百个进程。只有引擎工作时才占用名额，Claude 审查期间不占用。在无人值守会话中，排队时间计入后台命令的时限。

@@ -120,15 +120,15 @@ export async function matchingTests(test, dir) {
     for (const shell of ['sh', 'zsh']) {
       const settings = shell === 'sh' ? cases.slice(0, 4) : cases;
       const failures = settings.map(setting => [
-        setting + '\n' + (setting === 'set -u' ? 'echo "$DUET_UNSET"' : 'false'), 'printf ran', 'unconfirmed',
+        setting + '\n' + (setting === 'set -u' ? 'echo "$TWICE_UNSET"' : 'false'), 'printf ran', 'unconfirmed',
       ]);
-      failures.push(['set -u', 'printf ran "$DUET_UNSET"', 'unconfirmed'], ['set -e', 'test -f missing', 'confirmed']);
+      failures.push(['set -u', 'printf ran "$TWICE_UNSET"', 'unconfirmed'], ['set -e', 'test -f missing', 'confirmed']);
       if (shell === 'zsh') failures.push(['set -euo pipefail', 'test -f missing', 'confirmed'],
         ['setopt errexit nounset', 'test -f missing', 'confirmed']);
       for (const [prefix, last, expected] of failures) {
         const command = prefix + '\n' + last;
         const r = spawnSync(shell, [...(shell === 'zsh' ? ['-f'] : []), '-c', command],
-          { cwd: dir, encoding: 'utf8', env: { ...process.env, DUET_UNSET: undefined } });
+          { cwd: dir, encoding: 'utf8', env: { ...process.env, TWICE_UNSET: undefined } });
         if (shell === 'zsh' && r.error?.code === 'ENOENT') break;
         assert.ok(r.status > 0 && !r.stdout.includes('ran'), `${shell} ${command}: ${r.stderr}`);
         fs.writeFileSync(file, JSON.stringify({ type: 'item.completed', item: {
@@ -180,11 +180,11 @@ export async function matchingTests(test, dir) {
       events: [[`${prefix}; npm test`, 1]], want: 'unconfirmed',
     })),
     ...['set -u', 'set -euo pipefail', 'set -o nounset; set -e', 'setopt NO_UNSET'].map(setting => ({
-      name: `expansion after ${setting} can fail before the check runs`, claim: 'npm test "$DUET_UNSET"', outcome: 'failed',
-      events: [[`${setting}; npm test "$DUET_UNSET"`, 1]], want: 'unconfirmed',
+      name: `expansion after ${setting} can fail before the check runs`, claim: 'npm test "$TWICE_UNSET"', outcome: 'failed',
+      events: [[`${setting}; npm test "$TWICE_UNSET"`, 1]], want: 'unconfirmed',
     })),
-    { name: 'a single-quoted dollar after nounset is literal', claim: "npm test '$DUET_UNSET'", outcome: 'failed',
-      events: [["set -u; npm test '$DUET_UNSET'", 1]], want: 'confirmed' },
+    { name: 'a single-quoted dollar after nounset is literal', claim: "npm test '$TWICE_UNSET'", outcome: 'failed',
+      events: [["set -u; npm test '$TWICE_UNSET'", 1]], want: 'confirmed' },
     ...['set -u', 'set -xe', 'set -o nounset', 'set -o pipefail -e', 'set -unknown', 'set --errexit',
       'command set -eu', 'builtin setopt ERR_EXIT', 'unsetopt unset', 'command -- unsetopt NO_ERR_EXIT',
       'command builtin trap "exit 3" ZERR', 'emulate -L sh', "FOO=a 'set' '-e'"].map(setting => ({
@@ -447,8 +447,8 @@ async function recheckTests(test, file) {
     });
   }
   await test('recheck: compare the full logged command and cwd across snapshot copies', () => {
-    const first = '/tmp/duet-review.aB3dE6g8/tree';
-    const next = '/tmp/duet-review.q2R4s6T8/tree';
+    const first = '/tmp/difftwice-review.aB3dE6g8/tree';
+    const next = '/tmp/difftwice-review.q2R4s6T8/tree';
     const command = `cd '${first}/app' && npm test`;
     const evidence = { ...run(0, command, 2, { cwd: first }), issue: 'C1' };
     const rerun = run(0, `cd '${next}/app' && npm   test`, 0, { cwd: next });
@@ -456,15 +456,15 @@ async function recheckTests(test, file) {
       state: 'passed', round: 1, checks: [{ command, note: '', exit: 2, again: { round: 2, exit: 0 } }],
     });
     const fromRoot = (path, exit) => ({ ...codexRun(0, `cd '${path}' && node tree/check.js`, exit), issue: 'C1' });
-    assert.equal(closed([fromRoot('/tmp/duet-review.aB3dE6g8', 1)], [fromRoot('/tmp/duet-review.q2R4s6T8', 0)]).state, 'passed');
+    assert.equal(closed([fromRoot('/tmp/difftwice-review.aB3dE6g8', 1)], [fromRoot('/tmp/difftwice-review.q2R4s6T8', 0)]).state, 'passed');
     for (const different of [
       run(0, command, 0), run(0, command, 0, { cwd: next + '/app' }),
       run(0, command + ' test_other', 0, { cwd: next }),
-      ...['/var/tmp/duet-review.q2R4s6T8/tree', '/tmp/duet-review.q2R4s6T89/tree',
-        '/tmp/my-duet-review.q2R4s6T8/tree', '/tmp/duet-review.q2R4s6T8/other'].map(path =>
+      ...['/var/tmp/difftwice-review.q2R4s6T8/tree', '/tmp/difftwice-review.q2R4s6T89/tree',
+        '/tmp/my-difftwice-review.q2R4s6T8/tree', '/tmp/difftwice-review.q2R4s6T8/other'].map(path =>
         run(0, command.replace(first, path), 0, { cwd: first })),
     ]) assert.equal(closed([evidence], [different]).state, 'none');
-    for (const pattern of ['check duet-review.ID', 'cd /tmp/my-duet-review.ID/tree', 'cd /tmp/duet-review.IDx/tree']) {
+    for (const pattern of ['check difftwice-review.ID', 'cd /tmp/my-difftwice-review.ID/tree', 'cd /tmp/difftwice-review.IDx/tree']) {
       const before = { ...codexRun(0, pattern.replace('ID', 'aB3dE6g8'), 1), issue: 'C1' };
       const after = codexRun(0, pattern.replace('ID', 'q2R4s6T8'), 0);
       assert.equal(closed([before], [after]).state, 'none');
@@ -494,7 +494,7 @@ async function recheckTests(test, file) {
     assert.equal(issueRecheck(history, { id: 'C1', closedRound: 2 }).state, 'none');
   });
   await test('recheck: the literal mktemp template does not name a previous copy', () => {
-    const command = 'dir=$(mktemp -d /tmp/duet-review.XXXXXXXX) && node check "$dir"';
+    const command = 'dir=$(mktemp -d /tmp/difftwice-review.XXXXXXXX) && node check "$dir"';
     const before = { ...codexRun(0, command, 1), issue: 'C1' };
     assert.equal(closed([before], [codexRun(0, command, 0)]).state, 'passed');
   });
@@ -511,7 +511,7 @@ async function recheckTests(test, file) {
   });
   await test('recheck: linked controls on an old version cannot replace the evidence or confirm a fix', () => {
     const trees = ['a', 'b', 'c'].map(c => c.repeat(40));
-    for (const target of [i => trees[i], i => `/tmp/duet-review.${'abc'[i].repeat(8)}/tree`,
+    for (const target of [i => trees[i], i => `/tmp/difftwice-review.${'abc'[i].repeat(8)}/tree`,
       i => `/tmp/20261226-124032-dcf5/snapshots/r${i + 1}/0.md`]) {
       const check = (i, exit) => ({ ...codexRun(0, 'node check ' + target(i), exit), issue: 'C1' });
       const history = rounds([check(0, 1)], [check(0, 1)], [check(0, 0)]);
@@ -531,7 +531,7 @@ async function recheckTests(test, file) {
   for (const where of ['command', 'cwd']) {
     await test(`recheck: ignore controls in earlier copies named in the ${where}, even before the failure`, () => {
       const copy = (i, name, exit) => {
-        const dir = '/tmp/duet-review.' + name.repeat(8) + '/tree';
+        const dir = '/tmp/difftwice-review.' + name.repeat(8) + '/tree';
         return where === 'cwd' ? run(i, 'npm test', exit, { cwd: dir }) : codexRun(i, `cd ${dir} && npm test`, exit);
       };
       const before = copy(0, 'a', 0);
@@ -546,7 +546,7 @@ async function recheckTests(test, file) {
     });
   }
   await test('recheck: a pass in a different copy first seen in the same round does not erase a regression', () => {
-    const copy = (index, name, exit) => codexRun(index, `cd /tmp/duet-review.${name}/tree && npm test`, exit);
+    const copy = (index, name, exit) => codexRun(index, `cd /tmp/difftwice-review.${name}/tree && npm test`, exit);
     const regression = { ...copy(0, 'aaaaaaaa', 1), issue: 'C1' };
     const control = copy(1, 'bbbbbbbb', 0);
     const next = copy(0, 'cccccccc', 0);
@@ -557,7 +557,7 @@ async function recheckTests(test, file) {
   });
   await test('recheck: a comparison against an older copy or tree keeps its original baseline', () => {
     const trees = ['a', 'b', 'c'].map(c => c.repeat(40));
-    const dir = '/tmp/duet-review.aaaaaaaa/tree';
+    const dir = '/tmp/difftwice-review.aaaaaaaa/tree';
     const before = codexRun(0, `cd ${dir} && npm test`, 0);
     for (const command of [`diff ${dir}/a.js a.js`, `git diff --exit-code ${trees[0]}`]) {
       const evidence = { ...codexRun(0, command, 1), issue: 'C1' };
@@ -573,12 +573,12 @@ async function recheckTests(test, file) {
     }
   });
   await test('recheck: running inside an older copy is not a comparison with the working files', () => {
-    const cwd = '/tmp/duet-review.aaaaaaaa/tree';
+    const cwd = '/tmp/difftwice-review.aaaaaaaa/tree';
     const before = run(0, 'npm test', 0, { cwd });
     for (const check of [codexRun(0, `cd '${cwd}' && npm test`, 1), run(0, 'npm test', 1, { cwd }),
       codexRun(0, `set -e; cd "${cwd}" && npm test`, 1),
-      codexRun(0, `cd -- "${cwd}" && node test /tmp/duet-review.bbbbbbbb/tree/a.js`, 1),
-      run(0, 'node test /tmp/duet-review.bbbbbbbb/tree/a.js', 1, { cwd })]) {
+      codexRun(0, `cd -- "${cwd}" && node test /tmp/difftwice-review.bbbbbbbb/tree/a.js`, 1),
+      run(0, 'node test /tmp/difftwice-review.bbbbbbbb/tree/a.js', 1, { cwd })]) {
       assert.equal(closed([before], [{ ...check, issue: 'C1' }], []), null);
     }
   });

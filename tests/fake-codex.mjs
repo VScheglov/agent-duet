@@ -44,8 +44,8 @@ if (args[0] === 'app-server') {
   let initialized = false;
   for await (const line of createInterface({ input: process.stdin })) {
     const { method, params, id } = JSON.parse(line);
-    if (method === 'initialize' && params.clientInfo.name === 'agent-duet') {
-      respond(id, { userAgent: `agent-duet/${setup.version ?? '0.179.0'} (test)` });
+    if (method === 'initialize' && params.clientInfo.name === 'difftwice') {
+      respond(id, { userAgent: `difftwice/${setup.version ?? '0.179.0'} (test)` });
     } else if (method === 'initialized') initialized = true;
     else if (!initialized) process.exit(1);
     else if (method === 'config/read' && params.includeLayers === false && params.cwd === process.cwd()) {
@@ -95,8 +95,8 @@ function stubbornDescendant(kind) {
     setTimeout(() => process.exit(1), 20000);`;
   const detached = kind === 'detached';
   if (detached) fs.mkdirSync('nested', { recursive: true });
-  const args = detached ? ['-e', 'setTimeout(() => {}, 60000)', '--', '--api-key=duet-test-marker']
-    : kind === 'writer' ? ['-e', writer, '--', '--api-key=duet-test-marker']
+  const args = detached ? ['-e', 'setTimeout(() => {}, 60000)', '--', '--api-key=difftwice-test-marker']
+    : kind === 'writer' ? ['-e', writer, '--', '--api-key=difftwice-test-marker']
     : ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"];
   const child = spawn(process.execPath, args, {
     detached, cwd: detached ? 'nested' : undefined,

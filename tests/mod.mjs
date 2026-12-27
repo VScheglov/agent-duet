@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Self-test for the mod (hooks/register.tsx) on a stand-in engine: node tests/mod.mjs
-// The sessions it reads are real ones, made by scripts/duet.mjs against the fake Codex.
+// The sessions it reads are real ones, made by scripts/difftwice.mjs against the fake Codex.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -45,8 +45,8 @@ async function openDetails(engine) {
 }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DUET = path.join(HERE, '..', 'scripts', 'duet.mjs');
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-duet-mod-')));
+const TWICE = path.join(HERE, '..', 'scripts', 'difftwice.mjs');
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'difftwice-mod-')));
 const repo = path.join(tmp, 'repo');
 const elsewhere = path.join(tmp, 'elsewhere');
 const insideSpace = path.join(repo, 'in with space');
@@ -57,20 +57,20 @@ const fakeState = path.join(tmp, 'codex-calls.json');
 const decisions = JSON.stringify({ 1: 'continue', 2: 'escalate', 3: 'done' });
 
 const baseEnv = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:AGENT|CODEX)_DUET_/.test(key))),
-  AGENT_DUET_ENGINE: 'codex',
-  AGENT_DUET_TEST_PORTABLE: process.env.AGENT_DUET_TEST_PORTABLE,
-  AGENT_DUET_HOME: home,
-  AGENT_DUET_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'),
-  AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'),
-  AGENT_DUET_AGY_HOME: path.join(tmp, 'agy-home'),
-  AGENT_DUET_POLICY: path.join(HERE, 'fixture-policy.mjs'),
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:DIFFTWICE|AGENT_DUET|CODEX_DUET)_/.test(key))),
+  DIFFTWICE_ENGINE: 'codex',
+  DIFFTWICE_TEST_PORTABLE: process.env.DIFFTWICE_TEST_PORTABLE,
+  DIFFTWICE_HOME: home,
+  DIFFTWICE_CODEX_BIN: path.join(HERE, 'fake-codex.mjs'),
+  DIFFTWICE_AGY_BIN: path.join(HERE, 'fake-agy.mjs'),
+  DIFFTWICE_AGY_HOME: path.join(tmp, 'agy-home'),
+  DIFFTWICE_POLICY: path.join(HERE, 'fixture-policy.mjs'),
   FAKE_CODEX_SCRIPT: scriptFile,
   FAKE_CODEX_STATE: fakeState,
   FIXTURE_DECISIONS: decisions,
   CODEX_HOME: path.join(tmp, 'no-codex-home'), // no model catalog, none of the owner's defaults
-  AGENT_DUET_MODEL: '',
-  AGENT_DUET_EFFORT: '',
+  DIFFTWICE_MODEL: '',
+  DIFFTWICE_EFFORT: '',
   CLAUDE_CODE_SESSION_ID: 'claude-me', // the session the stand-in engine is, unless a call says otherwise
 };
 
@@ -88,8 +88,8 @@ function scriptCodex(steps) {
   fs.writeFileSync(scriptFile, JSON.stringify(steps));
   fs.rmSync(fakeState, { force: true });
 }
-function duet(args, input = '', env = {}, cwd = repo) {
-  const r = spawnSync(process.execPath, [DUET, ...args], { cwd, input, env: { ...baseEnv, ...env }, encoding: 'utf8' });
+function twice(args, input = '', env = {}, cwd = repo) {
+  const r = spawnSync(process.execPath, [TWICE, ...args], { cwd, input, env: { ...baseEnv, ...env }, encoding: 'utf8' });
   assertRunnerCommands(r.stdout);
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
@@ -97,14 +97,14 @@ function git(args) {
   const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
 }
-const sessionId = (out) => /agent-duet (\d{8}-\d{6}-[0-9a-f]{4})/.exec(out)?.[1];
+const sessionId = (out) => /difftwice (\d{8}-\d{6}-[0-9a-f]{4})/.exec(out)?.[1];
 const stateFile = (sid) => path.join(home, sid, 'state.json');
 const rewrite = (sid, change) => {
   const st = JSON.parse(fs.readFileSync(stateFile(sid), 'utf8'));
   fs.writeFileSync(stateFile(sid), JSON.stringify({ ...st, ...change(st), updatedAt: new Date().toISOString() }));
 };
 const footer = async (E, options) => lines(await E.render('SessionMode', options));
-const RUNNER = `"${DUET}"`;
+const RUNNER = `"${TWICE}"`;
 
 let passed = 0;
 async function test(name, fn) {
@@ -133,8 +133,8 @@ async function waitFor(check, timeoutMs = 2000) {
 
 const compiled = compile(path.join(HERE, '..', 'hooks', 'register.tsx'), tmp);
 // installed from a marketplace, the plugin lives in a folder of the engine's choosing, not in ~/.claude/skills
-const installed = path.join(tmp, 'plugins', 'cache', 'agent-duet', 'agent-duet', '0.10.0');
-const E = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, root: installed });
+const installed = path.join(tmp, 'plugins', 'cache', 'difftwice', 'difftwice', '0.10.0');
+const E = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), DIFFTWICE_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, root: installed });
 // The Claude app's sounds, as register.tsx names them; the stub says they exist whatever this machine has.
 const APP_SFX = '/Applications/Claude.app/Contents/Resources/ion-dist/audio/voice/sfx';
 const APP_SOUNDS = ['tool_approval_needed.mp3', 'enter_voice_mode.mp3', 'disconnected.mp3'];
@@ -145,13 +145,15 @@ let id;
 
 await test('rename: legacy language settings survive, with explicit new language and auto taking precedence', async () => {
   for (const [options, pluginConfigs, expected] of [
-    [{ language: 'auto' }, { 'codex-duet@skills-dir': { options: { language: 'ru' } } }, /Сессий agent-duet не найдено/],
-    [{ language: 'auto' }, { 'codex-duet@codex-duet': { options: { language: 'zh' } } }, /未找到 agent-duet 会话/],
-    [{ language: 'en' }, { 'codex-duet@skills-dir': { options: { language: 'ru' } } }, /No agent-duet sessions found/],
-    [{ language: 'auto' }, { 'agent-duet@skills-dir': { options: { language: 'auto' } }, 'codex-duet@skills-dir': { options: { language: 'ru' } } }, /No agent-duet sessions found/],
+    [{ language: 'auto' }, { 'agent-duet@skills-dir': { options: { language: 'ru' } } }, /Сессий difftwice не найдено/],
+    [{ language: 'auto' }, { 'codex-duet@codex-duet': { options: { language: 'zh' } } }, /未找到 difftwice 会话/],
+    [{ language: 'auto' }, { 'codex-duet@skills-dir': { options: { language: 'ru' } }, 'agent-duet@agent-duet': { options: { language: 'zh' } } }, /未找到 difftwice 会话/],
+    [{ language: 'auto' }, { 'agent-duet@skills-dir': { options: { language: 'ru' } }, 'agent-duet@agent-duet': { options: { language: 'zh' } } }, /No difftwice sessions found/],
+    [{ language: 'en' }, { 'agent-duet@skills-dir': { options: { language: 'ru' } } }, /No difftwice sessions found/],
+    [{ language: 'auto' }, { 'difftwice@skills-dir': { options: { language: 'auto' } }, 'agent-duet@skills-dir': { options: { language: 'ru' } } }, /No difftwice sessions found/],
   ]) {
     const m = await boot(compiled, {
-      env: { HOME: os.homedir(), AGENT_DUET_HOME: path.join(tmp, 'language-rename'), LC_ALL: 'en_US.UTF-8' },
+      env: { HOME: os.homedir(), DIFFTWICE_HOME: path.join(tmp, 'language-rename'), LC_ALL: 'en_US.UTF-8' },
       cwd: repo, options, settings: { pluginConfigs },
     });
     assert.match(lines(await m.render('Pane')).join('\n'), expected);
@@ -165,13 +167,13 @@ await test('the pane publishes its resolved language on first use and after each
     if (fs.existsSync(entry)) fs.utimesSync(entry, 1, 1);
     const engine = await boot(compiled, {
       cwd: repo, options: { language: option },
-      env: { HOME: os.homedir(), AGENT_DUET_HOME: root, LANG: 'ru_RU.UTF-8' },
+      env: { HOME: os.homedir(), DIFFTWICE_HOME: root, LANG: 'ru_RU.UTF-8' },
     });
     assert.equal(fs.readFileSync(path.join(root, 'pane-language'), 'utf8').trim(), expected);
     assert.equal(fs.readFileSync(entry, 'utf8').trim(), expected);
     assert.ok(fs.statSync(entry).mtimeMs > 1000);
     await engine.tick();
-    assert.deepEqual(engine.atoms.get('agent-duet:list'), []);
+    assert.deepEqual(engine.atoms.get('difftwice:list'), []);
     assert.doesNotMatch(lines(await engine.render('Pane')).join('\n'), /pane-language/);
   }
 });
@@ -181,12 +183,12 @@ await test('two Claude windows publish independent languages in either order, wi
   for (const order of [windows, [...windows].reverse()]) {
     const root = path.join(tmp, `windows-${order[0][0]}`);
     const publish = (sessionId, language) => boot(compiled, {
-      cwd: repo, sessionId, options: { language }, env: { HOME: os.homedir(), AGENT_DUET_HOME: root },
+      cwd: repo, sessionId, options: { language }, env: { HOME: os.homedir(), DIFFTWICE_HOME: root },
     });
     const start = (owner, variable, ...args) => {
       scriptCodex([turn('approve', [])]);
-      const r = duet(['start', '--kind', 'file', '--subject', 'a.js', ...args], '', {
-        AGENT_DUET_HOME: root, CLAUDE_CODE_SESSION_ID: owner, AGENT_DUET_LANGUAGE: variable,
+      const r = twice(['start', '--kind', 'file', '--subject', 'a.js', ...args], '', {
+        DIFFTWICE_HOME: root, CLAUDE_CODE_SESSION_ID: owner, DIFFTWICE_LANGUAGE: variable,
       });
       assert.equal(r.code, 0, r.err);
       return JSON.parse(fs.readFileSync(path.join(root, sessionId(r.out), 'state.json'), 'utf8')).language;
@@ -198,7 +200,7 @@ await test('two Claude windows publish independent languages in either order, wi
       id: '.pane-languages', owner: order[0][0], cwd: repo, kind: 'code', phase: 'awaiting-author', updatedAt: new Date().toISOString(),
     }));
     await first.tick();
-    assert.deepEqual(first.atoms.get('agent-duet:list'), []);
+    assert.deepEqual(first.atoms.get('difftwice:list'), []);
     assert.ok(!first.reads.includes(decoy));
     for (const [owner, language] of windows) assert.equal(start(owner), language);
     assert.equal(start(undefined), order[1][1]);
@@ -226,7 +228,7 @@ await test('publishing a window language leaves linked directories and files alo
       fs.mkdirSync(entries);
       fs.symlinkSync(target, path.join(entries, 'claude-me'));
     }
-    await boot(compiled, { cwd: repo, options: { language: 'en' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: root } });
+    await boot(compiled, { cwd: repo, options: { language: 'en' }, env: { HOME: os.homedir(), DIFFTWICE_HOME: root } });
     assert.equal(fs.readFileSync(target, 'utf8'), 'zh');
     assert.equal(fs.readFileSync(path.join(root, 'pane-language'), 'utf8').trim(), 'en');
   }
@@ -235,46 +237,62 @@ await test('publishing a window language leaves linked directories and files alo
 await test('the pane and status keep the completed Codex model when config.toml changes', async () => {
   const codex = path.join(tmp, 'model-history');
   const config = path.join(codex, 'config.toml');
-  const env = { AGENT_DUET_HOME: path.join(tmp, 'model-state'), CODEX_HOME: codex };
+  const env = { DIFFTWICE_HOME: path.join(tmp, 'model-state'), CODEX_HOME: codex };
   fs.mkdirSync(codex);
   fs.writeFileSync(config, 'model = "test-a"\n');
   scriptCodex([turn('approve', [])]);
-  const start = duet(['start', '--kind', 'file', '--subject', 'a.js'], '', env);
+  const start = twice(['start', '--kind', 'file', '--subject', 'a.js'], '', env);
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
   fs.writeFileSync(config, 'model = "test-b"\n');
-  const status = duet(['status', '--session', sid], '', env);
+  const status = twice(['status', '--session', sid], '', env);
   assert.equal(status.code, 0, status.err);
   assert.match(status.out, /Model: test-a \(config\)/);
   const engine = await boot(compiled, { cwd: repo, options: { language: 'en' }, env: { HOME: os.homedir(), ...env } });
-  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  assert.equal(engine.atoms.get('difftwice:view').id, sid);
   assert.match(lines(await openDetails(engine)).join('\n'), /Model: test-a \(from config\)/);
 });
 
-await test('rename: mod prefers the new home, falls back without moving, and follows the migrated link', async () => {
+await test('rename: the pane reads the same folder as the runner and never creates another', async () => {
   const xdg = path.join(tmp, 'mod-roots');
-  const legacy = path.join(xdg, 'codex-duet');
-  const current = path.join(xdg, 'agent-duet');
-  fs.mkdirSync(legacy, { recursive: true });
-  const old = await boot(compiled, { env: { HOME: os.homedir(), XDG_STATE_HOME: xdg }, cwd: repo });
-  assert.equal(old.atoms.get('agent-duet:diag').root, legacy);
-  assert.equal(fs.lstatSync(legacy).isSymbolicLink(), false, 'the mod must not migrate');
-  fs.renameSync(legacy, current);
-  fs.symlinkSync(current, legacy);
-  await old.tick();
-  assert.equal(old.atoms.get('agent-duet:diag').root, current, 'an already loaded mod picks up migration');
-  assert.ok(fs.existsSync(path.join(current, '.ui-trace.json')));
-  fs.unlinkSync(legacy);
-  fs.mkdirSync(legacy);
-  const both = await boot(compiled, { env: { HOME: os.homedir(), XDG_STATE_HOME: xdg }, cwd: repo });
-  assert.equal(both.atoms.get('agent-duet:diag').root, current);
-  assert.equal(fs.existsSync(path.join(legacy, '.ui-trace.json')), false);
-  for (const env of [
-    { CODEX_DUET_HOME: legacy },
-    { CODEX_DUET_HOME: legacy, AGENT_DUET_HOME: current },
-  ]) {
-    const m = await boot(compiled, { env: { HOME: os.homedir(), ...env }, cwd: repo });
-    assert.equal(m.atoms.get('agent-duet:diag').root, env.AGENT_DUET_HOME ?? legacy);
+  const at = async (env) => (await boot(compiled, { env: { HOME: os.homedir(), ...env }, cwd: repo })).atoms.get('difftwice:diag').root;
+  for (const name of ['codex-duet', 'agent-duet', 'difftwice']) {
+    fs.mkdirSync(path.join(xdg, name), { recursive: true });
+    const before = fs.readdirSync(xdg);
+    assert.equal(await at({ XDG_STATE_HOME: xdg }), path.join(xdg, name), 'the newest folder that exists');
+    assert.deepEqual(fs.readdirSync(xdg), before);
+  }
+  // 0.13.0 to 0.24.1 moved codex-duet and left a link behind.
+  const moved = path.join(tmp, 'mod-moved');
+  fs.mkdirSync(path.join(moved, 'agent-duet'), { recursive: true });
+  fs.symlinkSync(path.join(moved, 'agent-duet'), path.join(moved, 'codex-duet'));
+  assert.equal(await at({ XDG_STATE_HOME: moved }), path.join(moved, 'agent-duet'));
+  const [first, second, third] = ['difftwice', 'agent-duet', 'codex-duet'].map((name) => path.join(xdg, name));
+  assert.equal(await at({ CODEX_DUET_HOME: third }), third);
+  assert.equal(await at({ CODEX_DUET_HOME: third, AGENT_DUET_HOME: second }), second);
+  assert.equal(await at({ CODEX_DUET_HOME: third, AGENT_DUET_HOME: second, DIFFTWICE_HOME: first }), first);
+});
+
+await test('a command name that is already taken leaves the rest of the pane working', async () => {
+  const env = { HOME: os.homedir(), DIFFTWICE_HOME: path.join(tmp, 'taken-command') };
+  for (const [taken, registered] of [[[], ['difftwice']], [['difftwice'], ['difftwice-pane']], [['difftwice', 'difftwice-pane'], []]]) {
+    const m = await boot(compiled, { env, cwd: repo, options: { language: 'en' }, taken });
+    assert.deepEqual(m.commands, registered);
+    assert.equal(m.atoms.get('difftwice:diag').root, env.DIFFTWICE_HOME, 'the pane goes on reading sessions');
+    for (const name of registered) assert.match((await m.command(name, 'help')).text, /difftwice verify/);
+  }
+});
+
+await test('asking the pane command for a review names the command that starts one', async () => {
+  const env = { HOME: os.homedir(), DIFFTWICE_HOME: path.join(tmp, 'start-hint') };
+  for (const language of ['en', 'ru', 'zh']) {
+    const m = await boot(compiled, { env, cwd: repo, options: { language } });
+    for (const args of ['code', 'code --base main -- focus on the locks', 'plan', 'file docs/a.md', 'build', 'audit', 'status']) {
+      const { text } = await m.command('difftwice', args);
+      assert.ok(text.includes(`/difftwice:run ${args}`), text);
+    }
+    assert.ok((await m.command('difftwice', 'help')).text.startsWith('/difftwice:run code — '), 'help starts with the review');
+    assert.deepEqual(m.submitted, [], 'nothing reaches the model');
   }
 });
 
@@ -282,36 +300,39 @@ await test('rename: live atom preferences and choices carry over once, with new 
   const prefs = { band: false, sound: false, toasts: true, score: false };
   const choices = { 'session:C1': 'claude' };
   const initialState = new Map([
-    ['codex-duet:prefs', prefs], ['codex-duet:focus', 'session'],
-    ['codex-duet:choices', choices], ['codex-duet:expanded', { settings: true }],
+    ['agent-duet:prefs', prefs], ['agent-duet:focus', 'session'],
+    ['agent-duet:choices', choices], ['agent-duet:expanded', { settings: true }],
   ]);
-  const env = { HOME: os.homedir(), AGENT_DUET_HOME: path.join(tmp, 'prefs-root'), CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(tmp, 'empty-cache') };
+  const env = { HOME: os.homedir(), DIFFTWICE_HOME: path.join(tmp, 'prefs-root'), CLAUDE_CODE_PLUGIN_CACHE_DIR: path.join(tmp, 'empty-cache') };
   const first = await boot(compiled, { env, cwd: repo, initialState });
-  assert.deepEqual(first.atoms.get('agent-duet:prefs'), prefs);
+  assert.deepEqual(first.atoms.get('difftwice:prefs'), prefs);
   assert.deepEqual(first.stored.get('prefs'), prefs, 'the imported prefs survive the next session');
-  assert.deepEqual(first.atoms.get('agent-duet:choices'), choices);
-  assert.equal(first.atoms.get('agent-duet:focus'), 'session');
-  assert.deepEqual(first.atoms.get('agent-duet:expanded'), { settings: true });
-  await first.command('duet', 'sound on');
+  assert.deepEqual(first.atoms.get('difftwice:choices'), choices);
+  assert.equal(first.atoms.get('difftwice:focus'), 'session');
+  assert.deepEqual(first.atoms.get('difftwice:expanded'), { settings: true });
+  await first.command('difftwice', 'sound on');
   const second = await boot(compiled, { env, cwd: repo, initialState, store: first.stored });
-  assert.equal(second.atoms.get('agent-duet:prefs').sound, true, 'a reload must not import old prefs again');
+  assert.equal(second.atoms.get('difftwice:prefs').sound, true, 'a reload must not import old prefs again');
   const newPrefs = { band: true, sound: true, toasts: false, score: true };
   const explicit = await boot(compiled, { env, cwd: repo, initialState, store: new Map([['prefs', newPrefs]]) });
-  assert.deepEqual(explicit.atoms.get('agent-duet:prefs'), newPrefs);
+  assert.deepEqual(explicit.atoms.get('difftwice:prefs'), newPrefs);
 });
 
 await test('rename: persisted legacy preferences also carry over in a new Claude session', async () => {
   const cache = path.join(tmp, 'legacy-store-cache');
   fs.mkdirSync(path.join(cache, 'store'), { recursive: true });
   const prefs = { band: false, sound: false, score: false, toasts: false };
-  const oldStore = path.join(cache, 'store', 'codex-duet_skills-dir-012345abcdef.json');
+  const oldest = path.join(cache, 'store', 'codex-duet_skills-dir-012345abcdef.json');
+  fs.writeFileSync(oldest, JSON.stringify({ prefs: { ...prefs, band: true } }));
+  fs.utimesSync(oldest, 1, 1);
+  const oldStore = path.join(cache, 'store', 'agent-duet_skills-dir-012345abcdef.json');
   fs.writeFileSync(oldStore, JSON.stringify({ prefs }));
-  const env = { HOME: os.homedir(), AGENT_DUET_HOME: path.join(tmp, 'persisted-root'), CLAUDE_CODE_PLUGIN_CACHE_DIR: cache };
+  const env = { HOME: os.homedir(), DIFFTWICE_HOME: path.join(tmp, 'persisted-root'), CLAUDE_CODE_PLUGIN_CACHE_DIR: cache };
   const first = await boot(compiled, { env, cwd: repo });
-  assert.deepEqual(first.atoms.get('agent-duet:prefs'), prefs);
+  assert.deepEqual(first.atoms.get('difftwice:prefs'), prefs);
   assert.deepEqual(first.stored.get('prefs'), prefs);
   const second = await boot(compiled, { env, cwd: repo, store: first.stored });
-  assert.deepEqual(second.atoms.get('agent-duet:prefs'), prefs);
+  assert.deepEqual(second.atoms.get('difftwice:prefs'), prefs);
   assert.deepEqual(JSON.parse(fs.readFileSync(oldStore, 'utf8')), { prefs }, 'legacy storage is read-only');
 });
 
@@ -321,7 +342,7 @@ await test('no session: nothing above the prompt or in the footer, the pane says
   const tree = await E.render('Pane');
   await E.press(tree, 'settings');
   const pane = lines(await E.render('Pane'));
-  assert.ok(pane.includes('Сессий agent-duet не найдено.'), pane.join('\n'));
+  assert.ok(pane.includes('Сессий difftwice не найдено.'), pane.join('\n'));
   assert.equal(byKey(await E.render('Pane'), 'pref-sound').props.label, 'Выкл');
   assert.ok(pane.includes('[▶ Прослушать]'));
   await E.press(await E.render('Pane'), 'settings');
@@ -334,49 +355,49 @@ await test("round 1 ends: toast and suggestion, no sound; band and footer show C
     turn('approve', [issue('C1', 'open', 'high', { reply: 'I still disagree' })]),
   ]);
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 2;\n');
-  const r = duet(['start', '--kind', 'code']);
+  const r = twice(['start', '--kind', 'code']);
   assert.equal(r.code, 0, r.err);
   id = sessionId(r.out);
   await E.tick();
   assert.deepEqual(E.sounds, []);
   assert.ok(E.toasts.some((t) => /раунд 1: открыто 2, из них critical\/high: 1/.test(t)), E.toasts.join('\n'));
-  assert.deepEqual(E.suggested, ['продолжай agent-duet']);
+  assert.deepEqual(E.suggested, ['продолжай difftwice']);
   const band = await E.render('AbovePrompt');
   assert.match(lines(band)[0], /ход Claude: 2 замечания/);
   assert.equal(band.children.at(-1), BELOW);
-  assert.deepEqual(await footer(E), ['[Duet r1 ✍️]']);
-  assert.deepEqual(await footer(E, { surface: 'terminal' }), ['Duet r1 ✍️'], 'no clicks outside fullscreen: plain text');
+  assert.deepEqual(await footer(E), ['[DiffTwice r1 ✍️]']);
+  assert.deepEqual(await footer(E, { surface: 'terminal' }), ['DiffTwice r1 ✍️'], 'no clicks outside fullscreen: plain text');
   assert.equal((await E.render('SessionMode')).children.at(-1), BELOW);
 });
 
-await test('the Pane button, the footer button and /duet show a pane the engine already holds open', async () => {
+await test('the Pane button, the footer button and /difftwice show a pane the engine already holds open', async () => {
   const calls = () => E.paneCalls.splice(0);
-  E.dropPane('agent-duet'); // the person closed it by hand
+  E.dropPane('difftwice'); // the person closed it by hand
   calls();
   await E.press(await E.render('AbovePrompt'), 'open-pane');
   assert.deepEqual(calls(), ['open'], 'a closed pane is simply opened');
   // Held open but out of sight: another open would only retitle it, so it is closed and opened anew.
   await E.press(await E.render('AbovePrompt'), 'open-pane');
   assert.deepEqual(calls(), ['close', 'open']);
-  await E.press(await E.render('SessionMode'), 'duet-footer');
+  await E.press(await E.render('SessionMode'), 'difftwice-footer');
   assert.deepEqual(calls(), ['close', 'open']);
-  assert.equal((await E.command('duet')).text, 'Панель agent-duet открыта.');
+  assert.equal((await E.command('difftwice')).text, 'Панель difftwice открыта.');
   assert.deepEqual(calls(), ['close', 'open']);
-  assert.ok(E.closed.length && E.closed.every((id) => id === 'agent-duet'));
+  assert.ok(E.closed.length && E.closed.every((id) => id === 'difftwice'));
   // A pane that waits undrawn says why: a toast after a press, the reply of the command.
   const toasts = E.toasts.length;
   E.setOpenResult({ isPlaced: false, reason: 'needs 144 columns, has 100' });
   await E.press(await E.render('AbovePrompt'), 'open-pane');
   assert.equal(E.toasts.length, toasts + 1);
-  assert.equal(E.toasts.at(-1), 'Панель agent-duet открыта, но не показана: needs 144 columns, has 100');
-  assert.equal((await E.command('duet')).text, 'Панель agent-duet открыта, но не показана: needs 144 columns, has 100');
+  assert.equal(E.toasts.at(-1), 'Панель difftwice открыта, но не показана: needs 144 columns, has 100');
+  assert.equal((await E.command('difftwice')).text, 'Панель difftwice открыта, но не показана: needs 144 columns, has 100');
   assert.equal(E.toasts.length, toasts + 1, 'the command answers in its reply, without a toast');
   assert.ok(E.openArgs.every(args => !Object.hasOwn(args, 'focus')));
   E.setOpenResult({ isPlaced: true });
 
   // An engine without $.ui.panes() keeps the plain open.
   const old = await boot(compiled, {
-    options: { language: 'ru' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, root: installed, hasPanes: false,
+    options: { language: 'ru' }, env: { HOME: os.homedir(), DIFFTWICE_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, root: installed, hasPanes: false,
   });
   old.paneCalls.splice(0);
   await old.press(await old.render('AbovePrompt'), 'open-pane');
@@ -394,13 +415,13 @@ await test('commit guard: no commit, push or stash in the reviewed repository; e
 
 await test('commit guard ignores Git in a quoted runner answer but blocks a chained commit', async () => {
   const command = (suffix = '') => [
-    `"${installed}/scripts/duet.mjs" reply --session ${id} --responses - <<'DUET_REPLY'${suffix}`,
+    `"${installed}/scripts/difftwice.mjs" reply --session ${id} --responses - <<'TWICE_REPLY'${suffix}`,
     'changes: Documented git commit, git push and git stash.',
     '## C1',
     'action: fixed',
     'note: `git commit`, `git push`, `git stash`',
     '  $(git commit) $(git push) $(git stash)',
-    'DUET_REPLY',
+    'TWICE_REPLY',
   ].join('\n');
   assert.equal((await E.bash(command())).result, 'core reached');
   const blocked = await E.bash(command(' && git commit'));
@@ -519,7 +540,7 @@ await test('commit guard: every write passes when no session is guarded', async 
   const emptyHome = path.join(tmp, 'unguarded');
   fs.mkdirSync(emptyHome);
   const unguarded = await boot(compiled, {
-    cwd: repo, env: { HOME: os.homedir(), AGENT_DUET_HOME: emptyHome },
+    cwd: repo, env: { HOME: os.homedir(), DIFFTWICE_HOME: emptyHome },
   });
   await unguarded.tick();
   for (const action of writeActions) {
@@ -773,8 +794,8 @@ for (const [command, dirs] of [
 
 await test("context note: on the person's own messages in the Claude session that drives the review", async () => {
   const typed = await E.prompt('как дела?');
-  assert.match(typed.context.join('\n'), new RegExp(`^\\[agent-duet\\] Активная сессия ревью ${id}`));
-  assert.ok(typed.context.join('\n').includes(`: "${installed}/scripts/duet.mjs" status --session ${id}`), 'the runner where the plugin is installed');
+  assert.match(typed.context.join('\n'), new RegExp(`^\\[difftwice\\] Активная сессия ревью ${id}`));
+  assert.ok(typed.context.join('\n').includes(`: "${installed}/scripts/difftwice.mjs" status --session ${id}`), 'the runner where the plugin is installed');
   assert.ok((await E.prompt('с телефона', 'bridge')).context, 'Remote Control is the person too');
   assert.equal((await E.prompt('<task-notification>', 'task-notification')).context, undefined);
   E.setCwd(elsewhere);
@@ -785,7 +806,7 @@ await test("context note: on the person's own messages in the Claude session tha
 await test('Stop hold: Claude ran the runner and stopped while the loop waits on it: sent back once', async () => {
   await E.bash(`${RUNNER} status --session ${id}`);
   const r = await E.stop();
-  assert.match(r.block ?? '', new RegExp(`^agent-duet ${id}: раунд 1/10 закончен, открыто 2: .*reply`));
+  assert.match(r.block ?? '', new RegExp(`^difftwice ${id}: раунд 1/10 закончен, открыто 2: .*reply`));
   assert.equal((await E.stop({ stop_hook_active: true })).block, undefined);
 });
 
@@ -808,8 +829,8 @@ await test("Stop hold: the person's message the loop did not answer lets Claude 
 });
 
 await test('escalation: decision cue and toast, footer asks for you, the pane sends the chosen side to Claude', async () => {
-  await E.command('duet', 'sound on');
-  const r = duet(['reply', '--session', id, '--responses', '-'], responses([
+  await E.command('difftwice', 'sound on');
+  const r = twice(['reply', '--session', id, '--responses', '-'], responses([
     { id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep caller checks', plain: 'The caller already checks each entry.' },
     { id: 'C2', action: 'fixed', note: 'done' },
   ]));
@@ -818,13 +839,13 @@ await test('escalation: decision cue and toast, footer asks for you, the pane se
   assert.deepEqual(E.sounds, ['tool_approval_needed.mp3']);
   assert.ok(E.toasts.some((t) => /нужно твоё решение — C1/.test(t)));
   assert.match(lines(await E.render('AbovePrompt'))[0], /ждёт твоего решения: C1/);
-  assert.deepEqual(await footer(E), ['[Duet 🙋 нужен ты]']);
+  assert.deepEqual(await footer(E), ['[DiffTwice 🙋 нужен ты]']);
   assert.equal((await E.stop()).block, undefined, 'escalated: the owner moves next');
   const pane = await E.render('Pane');
   assert.match(lines(byKey(pane, 'pick-codex-C1'))[0], /Guard the call/);
   assert.match(lines(byKey(pane, 'pick-claude-C1'))[0], /Keep caller checks/);
   await E.press(pane, 'pick-codex-C1');
-  assert.match(E.submitted.at(-1), new RegExp(`^agent-duet ${id}: мои решения[\\s\\S]*C1: прав Codex`));
+  assert.match(E.submitted.at(-1), new RegExp(`^difftwice ${id}: мои решения[\\s\\S]*C1: прав Codex`));
   assert.match(E.submitted.at(-1), /«Guard the call»/);
 });
 
@@ -852,20 +873,20 @@ await test('the sound toggle: off silences the cues, toasts stay; the setting is
   pane = await E.render('Pane');
   await E.press(pane, 'pref-sound');
   assert.equal(E.stored.get('prefs').sound, false);
-  const r = duet(['reply', '--session', id, '--responses', '-'], responses([{ id: 'C1', action: 'fixed', note: 'owner: guard the call' }]));
+  const r = twice(['reply', '--session', id, '--responses', '-'], responses([{ id: 'C1', action: 'fixed', note: 'owner: guard the call' }]));
   assert.equal(r.code, 0, r.err);
   await E.tick();
   assert.deepEqual(E.sounds, ['tool_approval_needed.mp3'], 'no done cue while muted');
   assert.ok(E.toasts.some((t) => /ревью завершено за 3/.test(t)));
   assert.match(lines(await E.render('AbovePrompt'))[0], /✅ готово · проверка: неизвестно/, 'a recently finished review shows its verification');
   assert.equal(await E.render('SessionMode'), BELOW);
-  assert.match((await E.command('duet', 'sound on')).text, /Звук.*вкл/i);
+  assert.match((await E.command('difftwice', 'sound on')).text, /Звук.*вкл/i);
 });
 
-await test("/duet sound test: the Claude app's sounds in turn; without the app or a working afplay, the plugin's own", async () => {
+await test("/difftwice sound test: the Claude app's sounds in turn; without the app or a working afplay, the plugin's own", async () => {
   const hear = async () => {
     const before = E.sounds.length;
-    assert.match((await E.command('duet', 'sound test')).text, /эскалация → конец ревью → сбой/);
+    assert.match((await E.command('difftwice', 'sound test')).text, /эскалация → конец ревью → сбой/);
     await waitFor(() => E.sounds.length >= before + 3);
     return E.sounds.slice(before);
   };
@@ -882,12 +903,12 @@ let failed;
 await test('a failed round sounds the error cue', async () => {
   scriptCodex([{ fail: 'simulated network error' }]);
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 3;\n');
-  const r = duet(['start', '--kind', 'code']);
+  const r = twice(['start', '--kind', 'code']);
   assert.equal(r.code, 1);
   failed = sessionId(r.out + r.err) ?? fs.readdirSync(home).filter((n) => n !== id && fs.existsSync(stateFile(n))).at(-1);
   await E.tick();
   assert.equal(E.sounds.at(-1), 'disconnected.mp3');
-  assert.deepEqual(await footer(E), ['[Duet ⚠️ сбой]']);
+  assert.deepEqual(await footer(E), ['[DiffTwice ⚠️ сбой]']);
 });
 
 await test('a running turn: the band names its model, the pane shows it and wraps what Codex says', async () => {
@@ -1048,7 +1069,7 @@ await test('a runner gone mid-round: error cue and toast once, footer asks for r
   assert.ok(E.toasts.some((t) => /процесс раунда 1 пропал/.test(t)));
   await E.tick();
   assert.equal(E.sounds.length, before + 1, 'once per round');
-  assert.deepEqual(await footer(E), ['[Duet ⚠️ retry]']);
+  assert.deepEqual(await footer(E), ['[DiffTwice ⚠️ retry]']);
   const pane = await openDetails(E);
   assert.ok(byKey(pane, 'failure'));
   assert.equal(byKey(pane, 'now'), undefined, 'a dead runner has no live indicator');
@@ -1059,7 +1080,7 @@ await test("build: Codex works in a worktree outside the project, yet the hold a
   // as initBuildSubject leaves it: the session's cwd is its worktree, under the session's own folder
   const worktree = path.join(home, failed, 'worktree');
   rewrite(failed, () => ({
-    kind: 'build', cwd: worktree, subject: { repo, worktree, branch: 'agent-duet/x' }, phase: 'awaiting-review', round: 1, pending: null,
+    kind: 'build', cwd: worktree, subject: { repo, worktree, branch: 'difftwice/x' }, phase: 'awaiting-review', round: 1, pending: null,
   }));
   await E.tick();
   await E.bash(`${RUNNER} status --session ${failed}`);
@@ -1067,7 +1088,7 @@ await test("build: Codex works in a worktree outside the project, yet the hold a
   assert.ok((await E.prompt('как там build?')).context, "the note reaches the owner's messages in the project");
   assert.match((await E.bash(`git -C ${worktree} commit -m x`)).deny ?? '', /сборки.*finish/, 'no commits in the worktree: finish makes them');
   assert.equal((await E.bash('git commit -m x')).result, 'core reached', "the project's own checkout stays the owner's");
-  assert.deepEqual(await footer(E), ['[Duet r1 🔍]']);
+  assert.deepEqual(await footer(E), ['[DiffTwice r1 🔍]']);
 });
 
 let foreign;
@@ -1081,7 +1102,7 @@ await test("another Claude session's review: no band, footer, toasts, sounds or 
   ]);
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 5;\n');
   const before = [E.toasts.length, E.sounds.length, E.opened.length];
-  const r = duet(['start', '--kind', 'code'], '', { CLAUDE_CODE_SESSION_ID: 'claude-other' });
+  const r = twice(['start', '--kind', 'code'], '', { CLAUDE_CODE_SESSION_ID: 'claude-other' });
   assert.equal(r.code, 0, r.err);
   foreign = sessionId(r.out);
   await E.tick();
@@ -1097,18 +1118,18 @@ await test("another Claude session's review: no band, footer, toasts, sounds or 
 });
 
 await test('a reply from this session takes the review over: band, footer and cues come here', async () => {
-  const r = duet(['reply', '--session', foreign, '--responses', '-'], responses([{ id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep checks', plain: 'The caller already checks each entry.' }]));
+  const r = twice(['reply', '--session', foreign, '--responses', '-'], responses([{ id: 'C1', action: 'disputed', note: 'not reachable', choice: 'Keep checks', plain: 'The caller already checks each entry.' }]));
   assert.equal(r.code, 0, r.err);
   const before = E.sounds.length;
   await E.tick();
   assert.deepEqual(E.sounds.slice(before), ['tool_approval_needed.mp3'], 'round 2 escalates, and the cue sounds here now');
   assert.match(lines(await E.render('AbovePrompt'))[0], /ждёт твоего решения: C1/);
-  assert.deepEqual(await footer(E), ['[Duet 🙋 нужен ты]']);
+  assert.deepEqual(await footer(E), ['[DiffTwice 🙋 нужен ты]']);
   assert.ok(!lines(await E.render('Pane')).some((l) => l.includes('другая сессия')));
 });
 
 await test('a review from before owners shows in other windows of its project, but an old change is not news', async () => {
-  const other = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, sessionId: 'claude-third' });
+  const other = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), DIFFTWICE_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, sessionId: 'claude-third' });
   await other.tick();
   assert.equal(await other.render('AbovePrompt'), BELOW);
   // no owner, last written an hour ago: a review from before 0.6.0 that a fresh session meets for the first time
@@ -1116,7 +1137,7 @@ await test('a review from before owners shows in other windows of its project, b
   delete st.owner;
   st.updatedAt = new Date(Date.now() - 3_600_000).toISOString();
   fs.writeFileSync(stateFile(foreign), JSON.stringify(st));
-  const late = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), AGENT_DUET_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, sessionId: 'claude-fourth' });
+  const late = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), DIFFTWICE_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, sessionId: 'claude-fourth' });
   await late.tick();
   assert.match(lines(await late.render('AbovePrompt'))[0], /ждёт твоего решения: C1/, 'shown here, as before owners');
   assert.deepEqual([late.sounds.length, late.toasts.length], [0, 0], 'an hour-old state is history, not a cue');
@@ -1126,7 +1147,7 @@ await test('a review from before owners shows in other windows of its project, b
   fs.writeFileSync(stateFile(foreign), JSON.stringify(waiting));
   assert.equal((await late.stop()).block, undefined, 'a session that never ran the runner is left alone');
   await late.bash(`${RUNNER} status --session ${foreign}`);
-  assert.match((await late.stop()).block ?? '', new RegExp(`^agent-duet ${foreign}:`));
+  assert.match((await late.stop()).block ?? '', new RegExp(`^difftwice ${foreign}:`));
 });
 
 await test('the commit guard covers every running review, not only the one this session shows', async () => {
@@ -1147,7 +1168,7 @@ const craft = (sid, fields) => {
     ...base, id: sid, owner: 'claude-me', issues: {}, rounds: [], decision: null, updatedAt: new Date().toISOString(), ...fields,
   }));
 };
-const buildOf = (branch, prefix = 'agent-duet') => ({
+const buildOf = (branch, prefix = 'difftwice') => ({
   kind: 'build', cwd: path.join(home, `wt-${branch}`),
   subject: { repo, worktree: path.join(home, `wt-${branch}`), branch: `${prefix}/${branch}` },
 });
@@ -1158,7 +1179,7 @@ await test('several tasks: the pane lists them, a row opens its details, footer 
   const codexModel = { model: 'gpt-6.1-sol', effort: 'max', fromConfig: ['model', 'effort'] };
   craft(T.one, { ...buildOf('task-one'), phase: 'awaiting-codex', round: 0, pending: { round: 1, startedAt: ago(65_000), codexModel } });
   craft(T.two, { ...buildOf('task-two', 'codex-duet'), phase: 'queued', round: 0, pending: { round: 1, queuedAt: ago(30_000) } });
-  craft(T.three, { ...buildOf('task-three'), phase: 'escalated', round: 2, decision: { action: 'escalate', reason: 'r', issues: ['C1'] } });
+  craft(T.three, { ...buildOf('task-three', 'agent-duet'), phase: 'escalated', round: 2, decision: { action: 'escalate', reason: 'r', issues: ['C1'] } });
   for (const sid of [T.one, T.two]) fs.writeFileSync(path.join(home, sid, 'lock'), '42424242');
   await E.tick();
   const rows = lines(await E.render('Pane'));
@@ -1174,7 +1195,7 @@ await test('several tasks: the pane lists them, a row opens its details, footer 
   const selected = byKey(detail, `task-${T.two}`);
   assert.ok(selected.props.label.startsWith('▸'));
   assert.ok(nodes(selected).some((n) => n.type === 'Text' && n.props.weight === 'semibold'));
-  assert.match((await footer(E))[0], /^\[Duet ×\d+ ⏳1 ⏸1 🙋\]$/);
+  assert.match((await footer(E))[0], /^\[DiffTwice ×\d+ ⏳1 ⏸1 🙋\]$/);
   // The footer label is the one compact indicator; the host status (prefixed with the plugin's name) only gets cleared.
   assert.ok(E.statuses.every((s) => s === undefined), E.statuses.join('\n'));
   assert.match(lines(await E.render('AbovePrompt'))[0], / · ещё задач: \d+$/);
@@ -1186,8 +1207,8 @@ await test('cues per task: each toast names its task, and one read sounds once, 
   craft(T.three, { ...buildOf('task-three'), phase: 'done', round: 3 });
   await E.tick();
   const toasts = E.toasts.slice(before.toasts);
-  assert.ok(toasts.includes('task-one: agent-duet: нужно твоё решение — C2. Панель: /duet'), toasts.join('\n'));
-  assert.ok(toasts.includes('task-three: agent-duet: ревью завершено за 3 раунда ✓'), toasts.join('\n'));
+  assert.ok(toasts.includes('task-one: difftwice: нужно твоё решение — C2. Панель: /difftwice'), toasts.join('\n'));
+  assert.ok(toasts.includes('task-three: difftwice: ревью завершено за 3 раунда ✓'), toasts.join('\n'));
   assert.deepEqual(E.sounds.slice(before.sounds), ['tool_approval_needed.mp3'], 'two cues raised, one played: the decision');
 });
 
@@ -1197,7 +1218,7 @@ await test('the Stop hold names every task that waits on Claude', async () => {
   await E.tick();
   await E.bash(`${RUNNER} status --session ${T.one}`);
   const block = (await E.stop()).block ?? '';
-  assert.match(block, /^agent-duet: твоего хода ждут \d+ сессии — /);
+  assert.match(block, /^difftwice: твоего хода ждут \d+ сессии — /);
   assert.match(block, /task-one: ревью раунда 1\/10/);
   assert.match(block, /task-two: ревью раунда 1\/10/);
 });
@@ -1233,18 +1254,18 @@ await test('an audit: the list names it by its task; done, the pane shows its re
   assert.match(finding, /Stale outcome survives a recheck/);
   assert.match(finding, /ledger.py:38-44/);
   assert.ok(!pane.includes('Счёт по замечаниям') && !pane.some((l) => l.startsWith('Замечания')), 'nothing to negotiate or score');
-  assert.ok(E.toasts.slice(before).some((t) => t.endsWith('agent-duet: аудит готов, находок 2 ✓')), E.toasts.slice(before).join('\n'));
+  assert.ok(E.toasts.slice(before).some((t) => t.endsWith('difftwice: аудит готов, находок 2 ✓')), E.toasts.slice(before).join('\n'));
 });
 
 // Language choices use their own session folders so the owner's shell locale and the preceding reviews
 // cannot decide what these engines display. The text written by Codex and the policy remains untouched.
 const LANGUAGE_TEXT = {
   en: {
-    empty: /No agent-duet sessions found\./,
+    empty: /No difftwice sessions found\./,
     pane: /Issues/,
     band: /Claude’s turn: 2 issues/,
     toast: /round 1/,
-    footer: /Duet 🙋 your decision/,
+    footer: /DiffTwice 🙋 your decision/,
     sent: 'Sent to Claude',
     context: /Active review session/,
     hold: /round 1\/10 is complete, 2 open/,
@@ -1254,7 +1275,7 @@ const LANGUAGE_TEXT = {
     ownerMarker: /Owner decision: fix/,
   },
   ru: {
-    empty: /Сессий agent-duet не найдено\./,
+    empty: /Сессий difftwice не найдено\./,
     pane: /Замечания/,
     band: /ход Claude/,
     toast: /раунд 1/,
@@ -1268,11 +1289,11 @@ const LANGUAGE_TEXT = {
     ownerMarker: /Решение владельца: исправить/,
   },
   zh: {
-    empty: /未找到 agent-duet 会话。/,
+    empty: /未找到 difftwice 会话。/,
     pane: /问题[\s\S]*已关闭[\s\S]*0 \/ 2/,
     band: /轮到 Claude：2 个问题/,
     toast: /第 1 轮/,
-    footer: /Duet 🙋 等你决定/,
+    footer: /DiffTwice 🙋 等你决定/,
     sent: '已发送给 Claude',
     context: /活跃审查会话/,
     hold: /第 1\/10 轮已完成，还有 2 个未解决问题/,
@@ -1288,7 +1309,7 @@ async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptio
   fs.mkdirSync(stateHome);
   const engine = await boot(compiled, {
     options, defaultsResult, cwd: repo, ...bootOptions,
-    env: { HOME: os.homedir(), AGENT_DUET_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME, ...localeEnv },
+    env: { HOME: os.homedir(), DIFFTWICE_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME, ...localeEnv },
   });
   const sid = '20991231-123456-abcd';
   const write = (fields = {}, sessionId = sid) => {
@@ -1334,7 +1355,7 @@ await test('rounds count only new input and output since the last usage in that 
     const rounds = records.map(([usage, threadId], i) => ({ n: i + 1, usage, threadId }));
     write({ engine: delegate, round: rounds.length, rounds });
     await engine.tick();
-    return engine.atoms.get('agent-duet:view').rounds.map(r => [r.tokens, r.cached]);
+    return engine.atoms.get('difftwice:view').rounds.map(r => [r.tokens, r.cached]);
   };
   const codex = [[165490, 2937010], [226513, 5143565], [102748, 2946757]];
   assert.deepEqual(await figures('codex', codexRounds.map(u => [u, 'one'])), codex);
@@ -1412,7 +1433,7 @@ await test('Claude usage follows the owner and round at turn start, even between
     assert.deepEqual(readUsage(stateHome, sid), {
       version: 1, rounds: { 1: { ...claudeUsage, turns: 1, incomplete: false } },
     });
-    const reloaded = await boot(compiled, { options: { language: 'en' }, cwd: repo, env: { ...baseEnv, AGENT_DUET_HOME: stateHome } });
+    const reloaded = await boot(compiled, { options: { language: 'en' }, cwd: repo, env: { ...baseEnv, DIFFTWICE_HOME: stateHome } });
     const prefix = task.kind === 'build' ? '≥' : ''; // the second build verdict has no record
     assert.ok(lines(await openDetails(reloaded)).includes(`Tokens: Claude ${prefix}331 + 5k cached`));
     write(task);
@@ -1554,7 +1575,7 @@ await test('unreadable or foreign counts and write failures never reach the turn
     await engine.settle();
     await engine.tick();
     assert.ok(lines(await openDetails(engine)).includes('Tokens: Codex 165k + 2.9M cached'));
-    assert.equal(engine.atoms.get('agent-duet:diag').error, '');
+    assert.equal(engine.atoms.get('difftwice:diag').error, '');
   }
   assert.ok(failures > 0);
 });
@@ -1622,7 +1643,7 @@ await test('Details keeps the last Claude total during slow reads but drops miss
   }));
   const totals = async () => {
     await engine.tick();
-    return engine.atoms.get('agent-duet:view').claudeTokens;
+    return engine.atoms.get('difftwice:view').claudeTokens;
   };
   const original = { tokens: 331, cached: 4500, incomplete: false };
   save(0);
@@ -1793,16 +1814,16 @@ await test('a failed or stalled snapshot leaves a lower bound for the previously
 const escalation = (...issues) => ({ phase: 'escalated', decision: { action: 'escalate', reason: 'Two positions differ', issues } });
 const cells = (s) => [...s].reduce((n, ch) => n + (/[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]/u.test(ch) ? 2 : 1), 0);
 
-await test('/duet accepts whole lines copied from every README, including the original comments', async () => {
+await test('/difftwice accepts whole lines copied from every README, including the original comments', async () => {
   for (const [language, file] of [['en', 'README.md'], ['ru', 'README.ru.md'], ['zh', 'README.zh-CN.md']]) {
     const { engine } = await languageEngine({ language });
-    const run = async args => (await engine.command('duet', args)).text;
+    const run = async args => (await engine.command('difftwice', args)).text;
     const usage = await run('help');
     const readme = fs.readFileSync(path.join(HERE, '..', file), 'utf8');
     const commands = [...readme.matchAll(/^```[^\n]*\n([^]*?)^```/gm)]
-      .flatMap(([, block]) => block.split('\n')).map(line => line.trimStart()).filter(line => /^\/duet(?:\s|$)/.test(line));
+      .flatMap(([, block]) => block.split('\n')).map(line => line.trimStart()).filter(line => /^\/difftwice(?:\s|$)/.test(line));
     assert.ok(commands.length >= 2, file);
-    for (const line of commands) assert.notEqual(await run(line.slice('/duet'.length)), usage, line);
+    for (const line of commands) assert.notEqual(await run(line.slice('/difftwice'.length)), usage, line);
 
     const opened = await run('');
     assert.equal(await run('demo          # Try a decision without spending tokens'), opened);
@@ -1811,7 +1832,7 @@ await test('/duet accepts whole lines copied from every README, including the or
     assert.ok(byKey(await engine.render('Pane'), 'demo'));
     const calls = engine.procs.length;
     assert.notEqual(await run('doctor        # Check your setup'), usage);
-    assert.deepEqual(engine.procs.slice(calls), [`node ${DUET} doctor --json`]);
+    assert.deepEqual(engine.procs.slice(calls), [`node ${TWICE} doctor --json`]);
     await run('sound on # text');
     assert.equal(engine.stored.get('prefs').sound, true);
     await run('sound off\t#mute on');
@@ -1938,15 +1959,15 @@ await test('only the demo scrolls to the start, on open and after a choice, even
     };
     const { engine, write } = await languageEngine({ language: 'en' }, {}, undefined, { scroll });
     const pane = () => engine.render('Pane');
-    await engine.command('duet');
+    await engine.command('difftwice');
     await engine.press(await pane(), 'demo');
     await engine.hotkey(await pane(), '1');
     assert.match(paneText(await pane()), /Your decision.*0123/);
-    await engine.command('duet', 'demo');
+    await engine.command('difftwice', 'demo');
     await engine.press(await pane(), 'pick-claude-C3');
     assert.match(paneText(await pane()), /Your decision.*0456/);
     assert.deepEqual(engine.toasts, []);
-    assert.deepEqual(seen, scroll ? Array(4).fill({ in: 'agent-duet', to: 'start' }) : []);
+    assert.deepEqual(seen, scroll ? Array(4).fill({ in: 'difftwice', to: 'start' }) : []);
     await engine.press(await pane(), 'leave-demo');
     write(escalation('C1'));
     await engine.tick();
@@ -1990,14 +2011,14 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
       const draw = (placement = 'dock') => engine.render('Pane', { bodyColumns: 44, placement });
       const effects = () => [engine.procs, engine.writes, engine.toasts, engine.sounds, engine.submitted, engine.statuses].map(a => a.length);
       const before = effects();
-      await engine.command('duet');
+      await engine.command('difftwice');
       assert.equal(engine.openArgs.at(-1).focus, undefined);
-      assert.match(paneText(await draw()), /\/duet doctor/);
+      assert.match(paneText(await draw()), /\/difftwice doctor/);
       await engine.press(await draw(), 'demo');
       assert.ok(paneText(await draw('widget')).includes(chip));
       for (const [digit, phone] of [['1', '0123'], ['2', '0456']]) {
-        await engine.command('duet', 'demo');
-        assert.equal(engine.opened.at(-1), 'agent-duet');
+        await engine.command('difftwice', 'demo');
+        assert.equal(engine.opened.at(-1), 'difftwice');
         assert.equal(engine.openArgs.at(-1).focus, true);
         const pane = await draw();
         assert.ok(paneText(pane).includes(chip));
@@ -2024,11 +2045,11 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
           const choose = paneText(byKey(first, 'demo-choose'));
           const exit = paneText(byKey(first, 'demo-hint'));
           assert.match(choose, /1.*2.*(click the pane|щёлкни по панели|点击面板)/);
-          assert.match(exit, /\/duet,? .*(leave the demo|выйти из демо|退出演示)/);
+          assert.match(exit, /\/difftwice,? .*(leave the demo|выйти из демо|退出演示)/);
           assert.match(history, /twice|дважды|两次/);
           for (const key of ['round-limit', 'picks-left', 'send-decisions', 'round-receipt']) assert.equal(byKey(first, key), undefined);
           assert.ok(byKey(first, 'pick-codex-C3') && byKey(first, 'pick-claude-C3'));
-          assert.doesNotMatch(history, /\/duet doctor/);
+          assert.doesNotMatch(history, /\/difftwice doctor/);
         }
         assert.equal(await engine.render('AbovePrompt'), BELOW);
         assert.equal(await engine.render('SessionMode'), BELOW);
@@ -2042,11 +2063,11 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         assert.ok(paneText(result).includes(`${chip} · ${agent} ·`));
         const text = paneText(result);
         assert.equal(lines(byKey(result, 'demo-hint')).length, 1);
-        assert.match(text, /C3 · .*020 7946[\s\S]*\/duet,? [\s\S]*C1 · Claude[\s\S]*C2 · Codex/);
+        assert.match(text, /C3 · .*020 7946[\s\S]*\/difftwice,? [\s\S]*C1 · Claude[\s\S]*C2 · Codex/);
         assert.match(text, /C1 · .*Claude.*Codex/);
         assert.match(text, /C2 · .*Codex/);
         assert.match(text, new RegExp(`C3 · .*020 7946 ${phone}`));
-        assert.match(text, /\/agent-duet code[\s\S]*\/duet doctor/);
+        assert.match(text, /\/difftwice:run code[\s\S]*\/difftwice doctor/);
         const outcome = {
           en: ['Use the phone from the CSV', 'Keep the saved phone'],
           ru: ['Взять новый из CSV', 'Сохранить старый телефон'],
@@ -2086,17 +2107,17 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
       }
       await engine.press(await draw(), 'leave-demo');
       assert.ok(byKey(await draw(), 'demo'));
-      await engine.command('duet', 'demo');
-      await engine.command('duet');
+      await engine.command('difftwice', 'demo');
+      await engine.command('difftwice');
       assert.ok(byKey(await draw(), 'demo'));
       assert.equal(engine.openArgs.at(-1).focus, undefined);
       assert.deepEqual(effects(), before);
       assert.equal((await engine.prompt('hello')).context, undefined);
       assert.deepEqual(await engine.stop(), {});
-      await engine.command('duet', 'demo');
+      await engine.command('difftwice', 'demo');
       write(escalation('C1'));
       await engine.tick();
-      assert.equal(engine.atoms.get('agent-duet:list').length, 1);
+      assert.equal(engine.atoms.get('difftwice:list').length, 1);
       const taskOrder = ['esc-C3', 'demo-hint', `task-${sid}`, 'demo-history'];
       const checkTask = async () => {
         const pane = await engine.render('Pane', { surface: 'terminal', bodyColumns: 81 });
@@ -2107,11 +2128,11 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
       await checkTask();
       if (!rejectRich) {
         assert.match(paneText(await engine.render('AbovePrompt')), /C1/);
-        assert.match(paneText(await engine.render('SessionMode')), /Duet/);
+        assert.match(paneText(await engine.render('SessionMode')), /DiffTwice/);
         await engine.press(await draw(), `task-${sid}`);
         assert.ok(byKey(await draw(), 'pick-codex-C1'));
         assert.equal(byKey(await draw(), 'demo-chip'), undefined);
-        await engine.command('duet', 'demo');
+        await engine.command('difftwice', 'demo');
         await engine.press(await engine.render('AbovePrompt'), 'open-pane');
         assert.ok(byKey(await draw(), 'pick-codex-C1'));
         assert.equal(engine.openArgs.at(-1).focus, undefined);
@@ -2129,39 +2150,39 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         return response;
       },
     });
-    response = spawnSync(process.execPath, [DUET, 'doctor', '--json'], { cwd: repo, encoding: 'utf8',
-      env: { ...baseEnv, AGENT_DUET_HOME: stateHome, AGENT_DUET_CODEX_BIN: path.join(tmp, 'missing'),
-        AGENT_DUET_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), AGENT_DUET_AGY_HOME: path.join(tmp, 'agy') } });
+    response = spawnSync(process.execPath, [TWICE, 'doctor', '--json'], { cwd: repo, encoding: 'utf8',
+      env: { ...baseEnv, DIFFTWICE_HOME: stateHome, DIFFTWICE_CODEX_BIN: path.join(tmp, 'missing'),
+        DIFFTWICE_AGY_BIN: path.join(HERE, 'fake-agy.mjs'), DIFFTWICE_AGY_HOME: path.join(tmp, 'agy') } });
     response.exitCode = response.status;
-    const result = (await engine.command('duet', 'doctor')).text;
+    const result = (await engine.command('difftwice', 'doctor')).text;
     assert.equal(result.split('\n').length, 10, result);
     assert.ok(result.includes(engineLabel));
     assert.match(result, /✗ .*--engine agy/);
-    assert.deepEqual(calls[0].argv, ['node', DUET, 'doctor', '--json']);
+    assert.deepEqual(calls[0].argv, ['node', TWICE, 'doctor', '--json']);
     assert.equal(calls[0].options.cwd, repo);
-    assert.deepEqual(calls[0].options.env, { AGENT_DUET_HOME: stateHome, CLAUDE_CODE_SESSION_ID: 'claude-me' });
+    assert.deepEqual(calls[0].options.env, { DIFFTWICE_HOME: stateHome, CLAUDE_CODE_SESSION_ID: 'claude-me' });
     const data = JSON.parse(response.stdout);
     const check = id => data.checks.find(c => c.id === id);
     Object.assign(check('ps'), { status: 'fail', values: { readable: false }, next: { key: 'ps', values: {} } });
     Object.assign(check('directory'), { status: 'warn', next: { key: 'indexOnly', values: {} } });
-    Object.assign(check('codex').values, { model: 'test', modelSource: 'AGENT_DUET_MODEL', effort: 'low', effortSource: 'config.toml' });
+    Object.assign(check('codex').values, { model: 'test', modelSource: 'DIFFTWICE_MODEL', effort: 'low', effortSource: 'config.toml' });
     check('codex').next = { key: 'effort', values: { efforts: ['high'] } };
     response.stdout = JSON.stringify(data);
-    const details = (await engine.command('duet', 'doctor')).text;
+    const details = (await engine.command('difftwice', 'doctor')).text;
     assert.match(details, /✗ ps .*PATH/);
-    assert.match(details, /test \(AGENT_DUET_MODEL\).*low \(config.toml\).*--effort high/);
+    assert.match(details, /test \(DIFFTWICE_MODEL\).*low \(config.toml\).*--effort high/);
     assert.match(details, /⚠ .*HEAD.*git restore --worktree.*--base/);
     assert.ok(details.includes({ en: 'model not checked', ru: 'модель не проверена', zh: '未检查模型' }[language]));
     Object.assign(check('codex').values, { listed: false, model: 'custom', modelSource: 'config.toml' });
     Object.assign(check('codex'), { status: 'warn', next: { key: 'uncachedModel', values: { models: ['other'] } } });
     response.stdout = JSON.stringify(data);
-    const warning = (await engine.command('duet', 'doctor')).text;
+    const warning = (await engine.command('difftwice', 'doctor')).text;
     assert.match(warning, /⚠ Codex .*custom \(config\.toml\)/);
     assert.doesNotMatch(warning, /--model other/);
     assert.ok(warning.includes({ en: 'cannot verify', ru: 'нельзя проверить', zh: '无法验证' }[language]));
     const render = async () => {
       response.stdout = JSON.stringify(data);
-      return (await engine.command('duet', 'doctor')).text;
+      return (await engine.command('difftwice', 'doctor')).text;
     };
     Object.assign(check('codex'), { status: 'fail', next: { key: 'login', values: {} } });
     Object.assign(check('codex').values, { signedIn: false, found: true });
@@ -2180,32 +2201,32 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
     assert.doesNotMatch(await render(), /--sandbox workspace-write/);
     Object.assign(check('agy'), { status: 'info', next: null });
     check('agy').values.found = false;
-    Object.assign(check('engine').values, { sandbox: 'bogus', sandboxSource: 'AGENT_DUET_SANDBOX' });
+    Object.assign(check('engine').values, { sandbox: 'bogus', sandboxSource: 'DIFFTWICE_SANDBOX' });
     Object.assign(check('engine'), { status: 'fail', next: { key: 'sandbox', values: { sandboxes: ['inherit', 'read-only'] } } });
-    Object.assign(check('timeout').values, { timeoutMin: 'abc', timeoutSource: 'AGENT_DUET_TIMEOUT_MIN' });
+    Object.assign(check('timeout').values, { timeoutMin: 'abc', timeoutSource: 'DIFFTWICE_TIMEOUT_MIN' });
     Object.assign(check('timeout'), { status: 'fail', next: { key: 'timeoutMin', values: {} } });
     check('directory').next = { key: 'review', values: { base: 'main' } };
     const settings = await render();
     assert.match(settings, /^– agy .*(not installed, optional|не установлен, необязателен|未安装，可选)/m);
-    assert.match(settings, /✗ .*bogus \(AGENT_DUET_SANDBOX\).*inherit.*read-only/);
+    assert.match(settings, /✗ .*bogus \(DIFFTWICE_SANDBOX\).*inherit.*read-only/);
     assert.doesNotMatch(settings, /BASH_MAX_TIMEOUT_MS/);
-    assert.match(settings, /✗ .*abc \(AGENT_DUET_TIMEOUT_MIN\).*0/);
-    assert.match(settings, /--base main.*--kind file --subject <path>[.。].*Claude Code.*\/duet demo/);
+    assert.match(settings, /✗ .*abc \(DIFFTWICE_TIMEOUT_MIN\).*0/);
+    assert.match(settings, /--base main.*--kind file --subject <path>[.。].*Claude Code.*\/difftwice demo/);
     check('engine').next = { key: 'permissions', values: { permissions: 'default_permissions' } };
     Object.assign(check('agy'), { status: 'fail', next: { key: 'agy', values: {} } });
     const missing = await render();
     assert.match(missing, /✗ .*default_permissions.*--sandbox inherit.*default_permissions/);
-    assert.match(missing, /✗ agy .*AGENT_DUET_AGY_BIN/);
+    assert.match(missing, /✗ agy .*DIFFTWICE_AGY_BIN/);
     check('codex').values.found = false;
     Object.assign(check('codex'), { status: 'info', next: null });
-    Object.assign(check('agy').values, { found: true, effort: 'turbo', effortSource: 'AGENT_DUET_EFFORT' });
+    Object.assign(check('agy').values, { found: true, effort: 'turbo', effortSource: 'DIFFTWICE_EFFORT' });
     check('agy').next = { key: 'agyEffort', values: { efforts: ['low', 'medium', 'high'] } };
     const levels = await render();
     assert.match(levels, /^– Codex /m);
-    assert.match(levels, /✗ agy .*turbo \(AGENT_DUET_EFFORT\).*low.*medium.*high/);
+    assert.match(levels, /✗ agy .*turbo \(DIFFTWICE_EFFORT\).*low.*medium.*high/);
     for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
       response = { exitCode, stdout, stderr: 'secret' };
-      const failure = (await engine.command('duet', 'doctor')).text;
+      const failure = (await engine.command('difftwice', 'doctor')).text;
       assert.ok(failure.endsWith(` · node ${RUNNER} doctor`));
       assert.doesNotMatch(failure, /secret/);
     }
@@ -2309,7 +2330,7 @@ for (const [language, names, details] of [
     for (const filename of APP_SOUNDS) engine.setFile(`${APP_SFX}/${filename}`, false);
     await engine.press(await engine.render('Pane'), 'settings');
     const keys = ['band', 'toasts', 'sound'];
-    const usage = (await engine.command('duet', 'help')).text;
+    const usage = (await engine.command('difftwice', 'help')).text;
     assert.doesNotMatch(usage, /\bscore\b/);
     for (const [index, key] of keys.entries()) {
       const original = key !== 'sound';
@@ -2319,14 +2340,14 @@ for (const [language, names, details] of [
       }
       assert.ok(usage.includes(key) && usage.includes(names[index]), usage);
       for (const [value, state] of [['on', true], ['off', false]]) {
-        const answer = (await engine.command('duet', `${key} ${value}`)).text;
+        const answer = (await engine.command('difftwice', `${key} ${value}`)).text;
         assert.ok(answer.includes(names[index]), answer);
         assert.equal(engine.stored.get('prefs')[key], state);
       }
     }
     const prefs = { ...engine.stored.get('prefs') };
     for (const value of ['off', 'on']) {
-      const answer = (await engine.command('duet', `score ${value}`)).text;
+      const answer = (await engine.command('difftwice', `score ${value}`)).text;
       assert.match(answer, details);
       assert.ok(!answer.includes('\n'), answer);
       assert.deepEqual(engine.stored.get('prefs'), prefs);
@@ -2369,7 +2390,7 @@ await test('an owned escalation stays actionable after 12 hours without extendin
   assert.ok(byKey(pane, `task-${fresh}`));
   assert.equal(byKey(pane, `task-${foreign}`), undefined);
   assert.match(paneText(await engine.render('AbovePrompt')), /1 more task/);
-  assert.deepEqual(await footer(engine), ['[Duet ×2 🙋]']);
+  assert.deepEqual(await footer(engine), ['[DiffTwice ×2 🙋]']);
   assert.equal((await engine.bash('git commit')).result, 'core reached');
   const context = (await engine.prompt('Progress?')).context.join('\n');
   assert.ok(context.includes(fresh) && !context.includes(sid) && !context.includes(foreign));
@@ -2394,7 +2415,7 @@ await test('an owned escalation stays actionable after 12 hours without extendin
   // An old decision still occupies the band and footer when it is the only task left.
   write({ phase: 'done', updatedAt: old }, fresh);
   await engine.tick();
-  assert.deepEqual(await footer(engine), ['[Duet 🙋 your decision]']);
+  assert.deepEqual(await footer(engine), ['[DiffTwice 🙋 your decision]']);
   assert.match(paneText(await engine.render('AbovePrompt')), /C1/);
 });
 
@@ -2435,7 +2456,7 @@ await test('an ordinary author turn suggests continuing, a stop with an owner qu
   assert.deepEqual(engine.suggested, []);
   write({ round: 2 });
   await engine.tick();
-  assert.deepEqual(engine.suggested, ['continue agent-duet']);
+  assert.deepEqual(engine.suggested, ['continue difftwice']);
 });
 
 await test('each issue puts the buttons or receipt before the reason and the two positions', async () => {
@@ -2510,7 +2531,7 @@ await test('the continuation card and runner warn about the same uncovered reque
     write({ phase: 'escalated', round, maxRounds: round, brief: 'brief.md', issues: {}, ...fields,
       decision: { action: 'escalate', question: 'continue', cause: 'revise', reason: 'Changes requested', issues: [] } });
     await engine.tick();
-    const run = (...args) => duet(args, '', { AGENT_DUET_HOME: stateHome });
+    const run = (...args) => twice(args, '', { DIFFTWICE_HOME: stateHome });
     const status = run('status', '--session', sid);
     assert.equal(status.code, 0, status.err);
     const question = status.out.split('### Continue')[1];
@@ -2830,7 +2851,7 @@ await test('one disputed issue accepts one ruling per escalation, by button or h
       const firstPress = byHotkey ? engine.hotkey(pane, digit) : engine.press(pane, `pick-${side}-C1`);
       await Promise.all([firstPress, engine.hotkey(pane, digit === '1' ? '2' : '1')]);
       assert.equal(engine.submitted.length, before + 1);
-      assert.ok(engine.submitted.at(-1).startsWith(`agent-duet ${sid}: my decisions`));
+      assert.ok(engine.submitted.at(-1).startsWith(`difftwice ${sid}: my decisions`));
       assert.ok(engine.submitted.at(-1).includes(`C1: ${name} is right`));
       // The old pane may still have queued click and key events after the submit has completed.
       await engine.press(pane, `pick-${side}-C1`);
@@ -2901,20 +2922,20 @@ await test('the band, footer and Claude note follow the outstanding decisions, i
   await press('pick-claude-C2');
   await press('send-decisions');
   const sent = await engine.render('AbovePrompt');
-  assert.ok(nodes(sent).some(n => n.props.color === 'success' && paneText(n).includes('Sent to Claude · agent-duet')));
-  assert.match((await footer(engine)).join(''), /Duet · Sent to Claude/);
+  assert.ok(nodes(sent).some(n => n.props.color === 'success' && paneText(n).includes('Sent to Claude · difftwice')));
+  assert.match((await footer(engine)).join(''), /DiffTwice · Sent to Claude/);
   assert.match(await note(), /the owner has already sent the decision/);
   write({}, 'second');
   await engine.tick();
   const both = (await footer(engine)).join('');
-  assert.match(both, /Duet ×2/);
+  assert.match(both, /DiffTwice ×2/);
   assert.doesNotMatch(both, /🙋/);
   write(escalation('C1'), 'second');
   const tasks = await note();
   assert.match(tasks, /the owner has already sent the decision/);
   assert.match(tasks, /waiting for the owner’s decision/);
   assert.doesNotMatch(tasks, /your decision/);
-  assert.match((await footer(engine)).join(''), /Duet ×2 🙋/);
+  assert.match((await footer(engine)).join(''), /DiffTwice ×2 🙋/);
 });
 
 await test('the plain demo lists actual tasks with their decision receipts', async () => {
@@ -2922,7 +2943,7 @@ await test('the plain demo lists actual tasks with their decision receipts', asy
   write(escalation('C1'));
   await engine.tick();
   await engine.press(await engine.render('Pane'), 'pick-codex-C1');
-  await engine.command('duet', 'demo');
+  await engine.command('difftwice', 'demo');
   assert.match(byKey(await engine.render('Pane'), `task-${sid}`).props.label, /Sent to Claude/);
 });
 
@@ -2956,7 +2977,7 @@ await test('partial decisions survive switching tasks and reloading the module; 
   assert.doesNotMatch(paneText(sentWidget), /decision needed|needs your decision/i);
 
   const reloaded = await boot(compiled, { options: { language: 'en' }, cwd: repo, initialState: engine.atoms,
-    env: { HOME: os.homedir(), AGENT_DUET_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME } });
+    env: { HOME: os.homedir(), DIFFTWICE_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME } });
   await reloaded.press(await reloaded.render('Pane'), `task-${sid}`);
   let pane = await reloaded.render('Pane');
   const first = byKey(pane, 'esc-C1');
@@ -3135,7 +3156,7 @@ await test('an empty pane gives example commands, lookup location, settings and 
   const pane = await engine.render('Pane');
   const examples = nodes(pane).filter((n) => n.type === 'Code' || (n.type === 'Text' && n.props.mono));
   const commands = examples.map((n) => n.props.source ?? paneText(n)).join('\n');
-  assert.ok((commands.match(/\/agent-duet\b/g) ?? []).length >= 2, commands);
+  assert.ok((commands.match(/\/difftwice:run\b/g) ?? []).length >= 2, commands);
   const looking = nodes(pane).find((n) => n.type === 'Text' && paneText(n).includes(stateHome));
   assert.ok(looking?.props.dimColor || ['subtle', 'inactive'].includes(looking?.props.color));
   assert.match(paneText(pane), /Settings/i);
@@ -3155,7 +3176,7 @@ for (const source of ['clear', 'fork', undefined]) {
     const sounds = engine.sounds.length;
     await engine.reset('new-id', source);
     await engine.tick();
-    const atom = name => engine.atoms.get(`agent-duet:${name}`);
+    const atom = name => engine.atoms.get(`difftwice:${name}`);
     assert.equal(atom('diag').root, stateHome);
     assert.equal(atom('list').length, 2);
     assert.equal(atom('focus'), sid);
@@ -3165,14 +3186,14 @@ for (const source of ['clear', 'fork', undefined]) {
     assert.match(paneText(await engine.render('SessionMode')), /×2/);
     assert.equal(engine.sounds.length, sounds, 'a reset does not replay a decision');
     assert.equal(fs.readFileSync(path.join(stateHome, '.pane-languages', 'new-id'), 'utf8'), 'en');
-    await engine.command('duet', 'band off');
+    await engine.command('difftwice', 'band off');
     assert.deepEqual(store.get('prefs'), { ...prefs, band: false });
     assert.equal((await engine.stop()).block, undefined, 'an earlier conversation cannot pull Claude back');
     assert.ok((await engine.prompt('Continue')).context.join('').includes('waiting'));
     await engine.press(await engine.render('Pane'), 'pick-codex-C1');
     assert.ok(engine.submitted.at(-1).includes(sid));
     await engine.press(await engine.render('Pane'), 'task-waiting');
-    const reloaded = await boot(compiled, { options: { language: 'en' }, env: { AGENT_DUET_HOME: stateHome },
+    const reloaded = await boot(compiled, { options: { language: 'en' }, env: { DIFFTWICE_HOME: stateHome },
       cwd: repo, initialState: engine.atoms, sessionId: 'new-id', store });
     assert.ok(paneText(await openDetails(reloaded)).includes('waiting'));
     assert.ok((await reloaded.prompt('Continue')).context.join('').includes(sid));
@@ -3189,13 +3210,13 @@ await test('a reset without an event restores settings before a toggle and prese
   write({ ...buildOf('hidden'), phase: 'codex-failed', pending: { startedAt: ago(5000), error: 'failed' } });
   await engine.tick();
   await engine.reset('next');
-  await engine.command('duet', 'sound on');
+  await engine.command('difftwice', 'sound on');
   assert.deepEqual(store.get('prefs'), { ...prefs, sound: true });
   await engine.tick();
   await engine.press(await engine.render('Pane'), 'hide');
   await engine.reset('last', 'clear');
   await engine.tick();
-  assert.ok(engine.atoms.get('agent-duet:hiddenFailures')[sid]);
+  assert.ok(engine.atoms.get('difftwice:hiddenFailures')[sid]);
   assert.equal(byKey(await engine.render('Pane'), 'hide'), undefined);
   assert.ok((await engine.prompt('Retry')).context.join('').includes(sid));
 });
@@ -3203,7 +3224,7 @@ await test('a reset without an event restores settings before a toggle and prese
 function failAtomOnce(atoms, key) {
   const has = atoms.has.bind(atoms);
   atoms.has = name => {
-    if (name !== `agent-duet:${key}`) return has(name);
+    if (name !== `difftwice:${key}`) return has(name);
     delete atoms.has;
     throw new Error(`${key} unavailable`);
   };
@@ -3223,18 +3244,18 @@ await test('events before and during session.start restore a hot reload before w
   const events = [
     api => api.turnStart({ turnId: 'early' }), api => api.bash(`${RUNNER} reply --session waiting`),
     api => api.prompt('notice', 'task-notification'), api => api.stop(),
-    api => api.prompt('hello'), api => api.command('duet', 'sound on'),
+    api => api.prompt('hello'), api => api.command('difftwice', 'sound on'),
   ];
   for (const timing of ['beforeStart', 'duringStart']) {
     for (const event of events) {
       const initialState = structuredClone(snapshot);
-      initialState.delete('agent-duet:prefs');
+      initialState.delete('difftwice:prefs');
       const prefs = { band: false, sound: false, toasts: false };
       const store = new Map([['prefs', prefs]]);
-      const fresh = await boot(compiled, { env: { AGENT_DUET_HOME: stateHome }, options: { language: 'en' },
+      const fresh = await boot(compiled, { env: { DIFFTWICE_HOME: stateHome }, options: { language: 'en' },
         cwd: repo, sessionId: 'B', initialState, store, [timing]: async api => { await event(api); await api.settle(); } });
       for (const key of ['sessions', 'focus', 'hiddenFailures']) {
-        const name = `agent-duet:${key}`;
+        const name = `difftwice:${key}`;
         assert.deepEqual(fresh.atoms.get(name), snapshot.get(name), `${timing} ${event} ${key}`);
       }
       assert.equal(store.get('prefs').band, false);
@@ -3246,12 +3267,12 @@ await test('events before and during session.start restore a hot reload before w
   for (const key of ['focus', 'hiddenFailures']) {
     const initialState = structuredClone(snapshot);
     failAtomOnce(initialState, key);
-    const fresh = await boot(compiled, { env: { AGENT_DUET_HOME: stateHome }, options: { language: 'en' },
+    const fresh = await boot(compiled, { env: { DIFFTWICE_HOME: stateHome }, options: { language: 'en' },
       cwd: repo, sessionId: 'B', initialState,
       beforeStart: api => assert.rejects(api.prompt('notice', 'task-notification'), /unavailable/),
     });
-    assert.equal(fresh.atoms.get('agent-duet:focus'), sid);
-    assert.deepEqual(fresh.atoms.get('agent-duet:hiddenFailures'), snapshot.get('agent-duet:hiddenFailures'));
+    assert.equal(fresh.atoms.get('difftwice:focus'), sid);
+    assert.deepEqual(fresh.atoms.get('difftwice:hiddenFailures'), snapshot.get('difftwice:hiddenFailures'));
     assert.ok(byKey(await fresh.render('Pane'), 'pick-codex-C1'));
   }
 });
@@ -3267,7 +3288,7 @@ await test('a failed atom read cannot turn resume into clear, and late clear or 
   await engine.turnStart({ turnId: 'y' });
   await engine.turnComplete({ turnId: 'y', usage: claudeUsage });
   assert.ok(!fs.existsSync(usagePath(stateHome, sid)));
-  const sessions = () => engine.atoms.get('agent-duet:sessions');
+  const sessions = () => engine.atoms.get('difftwice:sessions');
   for (const source of ['clear', 'fork']) {
     const parent = sessions().current;
     const child = `after-${source}`;
@@ -3287,14 +3308,14 @@ await test('a settings toggle uses the value shown in this window even if the sh
   const second = await open();
   const button = async () => byKey(await second.render('Pane'), 'pref-sound').props.label;
   const toggle = async () => second.press(await second.render('Pane'), 'pref-sound');
-  await first.command('duet', 'sound off');
+  await first.command('difftwice', 'sound off');
   await second.press(await second.render('Pane'), 'settings');
   assert.equal(await button(), 'On');
   await toggle();
   assert.equal(await button(), 'Off');
   assert.equal(store.get('prefs').sound, false);
-  await first.command('duet', 'band off');
-  assert.match((await second.command('duet', 'band')).text, /off/i);
+  await first.command('difftwice', 'band off');
+  assert.match((await second.command('difftwice', 'band')).text, /off/i);
   assert.equal(store.get('prefs').band, false);
   store.set = () => { throw new Error('read-only store'); };
   await toggle();
@@ -3307,8 +3328,8 @@ await test('a settings toggle reads saved preferences even if only the preferenc
   const prefs = { band: false, sound: false, toasts: false };
   const store = new Map([['prefs', prefs]]);
   const { engine } = await languageEngine({ language: 'en' }, {}, undefined, { store });
-  engine.atoms.delete('agent-duet:prefs');
-  await engine.command('duet', 'sound');
+  engine.atoms.delete('difftwice:prefs');
+  await engine.command('difftwice', 'sound');
   assert.deepEqual(store.get('prefs'), { ...prefs, sound: true });
 });
 
@@ -3455,14 +3476,14 @@ await test('a late resume event corrects an inferred parent without erasing a kn
 
 await test('returning to an old conversation does not announce a decision made while another window drove it', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
-  await engine.command('duet', 'sound on');
+  await engine.command('difftwice', 'sound on');
   write();
   await engine.tick();
   await engine.reset('Y', 'resume');
   const ownedAt = ago(-1000);
   write({ ...escalation('C1'), updatedAt: ago(3600_000), ownedAt });
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').isMine, false);
+  assert.equal(engine.atoms.get('difftwice:view').isMine, false);
   const notices = engine.toasts.length;
   await engine.reset('claude-me', 'resume');
   assert.ok(byKey(await engine.render('Pane'), 'pick-codex-C1'));
@@ -3504,7 +3525,7 @@ for (const scenario of ['queued round', 'automatic follow-up', 'retry from a ter
     // A reply from the reopened conversation claims the ledger before the next turn starts.
     write({ ...task, ownedAt: startedAt, rounds: [{ n: 1, startedAt: ago(10000) }] });
     assert.equal((await engine.prompt('Hi')).context, undefined);
-    assert.equal(engine.atoms.get('agent-duet:view').isMine, false);
+    assert.equal(engine.atoms.get('difftwice:view').isMine, false);
     await engine.turnStart({ turnId: 'stranger' });
     await engine.turnComplete({ turnId: 'stranger', usage: claudeUsage });
     assert.equal(readUsage(stateHome, sid).rounds[round].turns, 1);
@@ -3514,7 +3535,7 @@ for (const scenario of ['queued round', 'automatic follow-up', 'retry from a ter
 await test('a second window reopening an earlier id cannot hand this window a new review', async () => {
   const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
   await engine.reset('B', 'clear');
-  const other = await boot(compiled, { options: { language: 'en' }, env: { AGENT_DUET_HOME: stateHome }, cwd: repo });
+  const other = await boot(compiled, { options: { language: 'en' }, env: { DIFFTWICE_HOME: stateHome }, cwd: repo });
   const start = ago(0);
   const rounds = [{ n: 1, startedAt: start }];
   for (const fields of [
@@ -3524,7 +3545,7 @@ await test('a second window reopening an earlier id cannot hand this window a ne
   ]) {
     write(fields);
     await engine.tick();
-    assert.equal(engine.atoms.get('agent-duet:view').isMine, false);
+    assert.equal(engine.atoms.get('difftwice:view').isMine, false);
     assert.equal(await engine.render('AbovePrompt'), BELOW);
     assert.equal(await engine.render('SessionMode'), BELOW);
     const pane = await engine.render('Pane');
@@ -3557,7 +3578,7 @@ await test('an in-flight turn cannot be charged to a new turn from a reopened ow
 
 await test('a waiting review redraws even after a silent reset, including diagnostics and new cues', async () => {
   const { engine, sid, stateHome, write } = await languageEngine({ language: 'en' });
-  await engine.command('duet', 'sound on');
+  await engine.command('difftwice', 'sound on');
   write();
   await engine.tick();
   const original = paneText(await engine.render('Pane'));
@@ -3565,8 +3586,8 @@ await test('a waiting review redraws even after a silent reset, including diagno
   await engine.tick();
   assert.equal(paneText(await engine.render('Pane')), original);
   assert.match(paneText(await engine.render('AbovePrompt')), /Claude’s turn/);
-  assert.match(paneText(await engine.render('SessionMode')), /Duet r1/);
-  assert.equal(engine.atoms.get('agent-duet:diag').root, stateHome);
+  assert.match(paneText(await engine.render('SessionMode')), /DiffTwice r1/);
+  assert.equal(engine.atoms.get('difftwice:diag').root, stateHome);
   assert.equal((await engine.stop()).block, undefined);
   const notices = engine.toasts.length;
   write(escalation('C1'));
@@ -3575,9 +3596,9 @@ await test('a waiting review redraws even after a silent reset, including diagno
   assert.equal(engine.sounds.length, 1);
   await engine.reset('B'); // Atom reset before any visible id change.
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  assert.equal(engine.atoms.get('difftwice:view').id, sid);
   assert.ok(byKey(await engine.render('Pane'), 'pick-codex-C1'));
-  assert.equal(engine.atoms.get('agent-duet:prefs').sound, true);
+  assert.equal(engine.atoms.get('difftwice:prefs').sound, true);
 });
 
 await test('a round that releases its lock while Git is checking it can now be waiting for Claude', async () => {
@@ -3598,7 +3619,7 @@ await test('a round that releases its lock while Git is checking it can now be w
     fs.unlinkSync(lock);
     finish = undefined;
   };
-  assert.match((await engine.bash('git commit')).deny, /Claude’s answer.*\/duet close/);
+  assert.match((await engine.bash('git commit')).deny, /Claude’s answer.*\/difftwice close/);
 });
 
 for (const language of ['en', 'ru', 'zh']) {
@@ -3612,7 +3633,7 @@ for (const language of ['en', 'ru', 'zh']) {
     ]) {
       write({ phase: 'done', rounds: [{ n: 1, verdict: 'approve', turnAttempts, turnChanges, turnChangesTotal: 4 }] });
       await engine.tick();
-      const view = engine.atoms.get('agent-duet:view');
+      const view = engine.atoms.get('difftwice:view');
       assert.deepEqual(view.turnChanges, warn ? turnChanges : undefined);
       assert.equal(view.turnChangesTotal, warn ? 4 : undefined);
       const pane = await engine.render('Pane');
@@ -3718,7 +3739,7 @@ await test('only a missing runner releases a pending review, and every matching 
     fs.writeFileSync(lock, '42424242');
     for (const result of [
       undefined, { exitCode: 1, stdout: '', stderr: 'ps failed' },
-      { exitCode: 0, stdout: 'Mon Jan  1 00:00:00 2024 node /old/scripts/duet.mjs start', stderr: '' },
+      { exitCode: 0, stdout: 'Mon Jan  1 00:00:00 2024 node /old/scripts/difftwice.mjs start', stderr: '' },
       { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: true },
     ]) {
       ps = () => result;
@@ -3748,7 +3769,7 @@ await test('only a missing runner releases a pending review, and every matching 
   write({ ...buildOf('failed'), phase: 'codex-failed', pending });
   const denial = (await engine.bash(`git -C "${buildOf('failed').cwd}" commit`)).deny;
   assert.match(denial, /last round did not finish.*retry.*discard the build/);
-  assert.doesNotMatch(denial, /\/duet close|finish command/);
+  assert.doesNotMatch(denial, /\/difftwice close|finish command/);
 });
 
 for (const kind of ['plan', 'file', 'code']) {
@@ -3770,7 +3791,7 @@ for (const kind of ['plan', 'file', 'code']) {
     assert.doesNotMatch(paneText(await engine.render('SessionMode')), /×|failed/);
     write({ ...fresh, phase: 'done' }, 'next');
     assert.equal((await engine.bash('git commit')).result, 'core reached');
-    assert.equal(engine.atoms.get('agent-duet:view').id, 'next');
+    assert.equal(engine.atoms.get('difftwice:view').id, 'next');
     assert.equal(await engine.render('SessionMode'), BELOW);
     assert.match(paneText(await engine.render('AbovePrompt')), /done/i);
     assert.equal((await engine.prompt('Hi')).context, undefined);
@@ -3779,7 +3800,7 @@ for (const kind of ['plan', 'file', 'code']) {
     assert.ok(byKey(await engine.render('Pane'), 'dismiss'));
     write({ ...failure, round: 1, rounds: [{ n: 1 }] });
     await engine.tick();
-    assert.equal(engine.atoms.get('agent-duet:view').id, sid, 'a completed round cannot be replaced');
+    assert.equal(engine.atoms.get('difftwice:view').id, sid, 'a completed round cannot be replaced');
   });
 }
 
@@ -3798,24 +3819,24 @@ await test('a new review follows a failure across a commit, a changed --base or 
   for (const change of ['commit', '--base', 'plan', 'file']) {
     const { engine, stateHome } = await languageEngine({ language: 'en' });
     engine.setCwd(checkout);
-    const env = { AGENT_DUET_HOME: stateHome, FIXTURE_DECISIONS: '{"1":"done"}' };
+    const env = { DIFFTWICE_HOME: stateHome, FIXTURE_DECISIONS: '{"1":"done"}' };
     const doc = change === 'plan' || change === 'file';
     const args = ['start', '--kind', doc ? change : 'code'];
     scriptCodex([{ fail: 'network error' }, turn('approve', [])]);
-    const first = duet(doc ? [...args, '--subject', 'plan.md'] : args, '', env, checkout);
+    const first = twice(doc ? [...args, '--subject', 'plan.md'] : args, '', env, checkout);
     assert.equal(first.code, 1, first.err);
     assert.equal((await engine.bash('git commit')).result, 'core reached');
-    const failed = engine.atoms.get('agent-duet:view');
+    const failed = engine.atoms.get('difftwice:view');
     assert.equal(failed.phase, 'codex-failed');
     if (change === 'commit') {
       commit();
       fs.appendFileSync(file, 'Another change\n');
     }
     const extra = doc ? ['--subject', '../plan.md'] : change === '--base' ? ['--base', 'HEAD~1'] : [];
-    const second = duet([...args, ...extra], '', env, doc ? sub : checkout);
+    const second = twice([...args, ...extra], '', env, doc ? sub : checkout);
     assert.equal(second.code, 0, second.err);
     assert.equal((await engine.bash('git commit')).result, 'core reached');
-    const view = engine.atoms.get('agent-duet:view');
+    const view = engine.atoms.get('difftwice:view');
     assert.equal(view.id, sessionId(second.out), change);
     assert.equal(view.phase, 'done');
     assert.match(paneText(await engine.render('AbovePrompt')), /done/i);
@@ -3834,7 +3855,7 @@ await test('retrying a failure after another review finished takes the pane back
   write(failure);
   write({ createdAt: ago(100000), updatedAt: ago(50000), phase: 'done' }, 'next');
   await engine.tick();
-  const current = () => engine.atoms.get('agent-duet:view').id;
+  const current = () => engine.atoms.get('difftwice:view').id;
   assert.equal(current(), 'next');
   const lock = path.join(stateHome, sid, 'lock');
   for (const queuedAt of [undefined, ago(30000)]) {
@@ -3862,20 +3883,20 @@ await test('an interrupted start cannot supersede a failure until the new review
   const createdAt = ago(10000);
   write({ createdAt, phase: 'starting', round: 0, rounds: [] }, 'next');
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  assert.equal(engine.atoms.get('difftwice:view').id, sid);
   assert.match(paneText(await engine.render('AbovePrompt')), /First attempt failed/);
   assert.ok((await engine.prompt('Status?')).context.join('').includes(sid));
   await engine.press(await engine.render('Pane'), `task-${sid}`);
-  assert.equal(engine.atoms.get('agent-duet:focus'), sid);
+  assert.equal(engine.atoms.get('difftwice:focus'), sid);
   write({ createdAt }, 'next');
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:focus'), '');
-  assert.equal(engine.atoms.get('agent-duet:view').id, 'next');
+  assert.equal(engine.atoms.get('difftwice:focus'), '');
+  assert.equal(engine.atoms.get('difftwice:view').id, 'next');
 });
 
 await test('a late failure and a failed retry still announce, and the selected retry stays in the pane', async () => {
   const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
-  await engine.command('duet', 'sound on');
+  await engine.command('difftwice', 'sound on');
   const failure = firstAttempt();
   const running = { ...failure, phase: 'awaiting-codex', pending: { round: 1, startedAt: ago(20000) } };
   const newer = { createdAt: ago(10000) };
@@ -3896,7 +3917,7 @@ await test('a late failure and a failed retry still announce, and the selected r
   write({ ...newer, phase: 'awaiting-codex', pending: { round: 2, startedAt: ago(1000) } }, 'next');
   await engine.tick();
   assert.doesNotMatch(paneText(await engine.render('AbovePrompt')), /more task/);
-  assert.match(paneText(await engine.render('SessionMode')), /Duet r2/);
+  assert.match(paneText(await engine.render('SessionMode')), /DiffTwice r2/);
   assert.doesNotMatch(paneText(await engine.render('SessionMode')), /×2|🙋/);
   fs.unlinkSync(path.join(stateHome, 'next', 'lock'));
   write({ ...newer, phase: 'done' }, 'next');
@@ -3912,7 +3933,7 @@ await test('a late failure and a failed retry still announce, and the selected r
     await engine.tick();
     assert.equal(engine.sounds.length, count + 1);
     assert.ok(engine.toasts.at(-1).includes(error));
-    assert.equal(engine.atoms.get('agent-duet:focus'), sid);
+    assert.equal(engine.atoms.get('difftwice:focus'), sid);
     assert.ok(paneText(byKey(await engine.render('Pane'), 'failure')).includes(error));
   }
 });
@@ -3932,7 +3953,7 @@ for (const order of ['before', 'after']) {
     if (order === 'after') write(firstAttempt());
     const note = (await engine.prompt('Help')).context?.join('');
     assert.ok(note?.includes(sid));
-    assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+    assert.equal(engine.atoms.get('difftwice:view').id, sid);
     assert.ok(byKey(await engine.render('Pane'), 'dismiss'));
     assert.notEqual(await engine.render('AbovePrompt'), BELOW);
     assert.notEqual(await engine.render('SessionMode'), BELOW);
@@ -3948,8 +3969,8 @@ await test('the only list entry stays selectable when the displayed replacement 
   await engine.tick();
   write({ ...done, updatedAt: ago(11 * 60000) }, 'next');
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, 'next');
-  assert.deepEqual(engine.atoms.get('agent-duet:list').map(v => v.id), [sid]);
+  assert.equal(engine.atoms.get('difftwice:view').id, 'next');
+  assert.deepEqual(engine.atoms.get('difftwice:list').map(v => v.id), [sid]);
   await engine.press(await engine.render('Pane'), `task-${sid}`);
   await engine.tick();
   assert.ok(byKey(await engine.render('Pane'), 'dismiss'));
@@ -3960,13 +3981,13 @@ await test('the only list entry stays selectable when the displayed replacement 
   assert.ok(byKey(await engine.render('Pane'), 'dismiss'), 'an old replacement is not a new task after a retry');
   write({ createdAt: ago(0) }, 'latest');
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:focus'), '', 'a genuinely new review takes over');
+  assert.equal(engine.atoms.get('difftwice:focus'), '', 'a genuinely new review takes over');
 });
 
 for (const [language, working, queued, answer, decide, foreign, plain, stop, terminal] of [
   ['en', 'Codex is working', 'round is queued for Codex', 'finish the review first', 'owner must decide', 'Another Claude window', 'plain path', 'press Stop', 'terminal'],
   ['ru', 'Codex работает', 'Раунд ждёт в очереди к Codex', 'закончить ревью', 'владелец должен принять решение', 'другое окно Claude', 'явным путём', '«Стоп»', 'терминале'],
-  ['zh', 'Codex 正在工作', '本轮正在排队等待 Codex', '先完成审查', '所有者必须先在 /duet', '另一个 Claude 窗口', '明确的路径', '“停止”', '终端'],
+  ['zh', 'Codex 正在工作', '本轮正在排队等待 Codex', '先完成审查', '所有者必须先在 /difftwice', '另一个 Claude 窗口', '明确的路径', '“停止”', '终端'],
 ]) {
   await test(`${language}: Git refusal names the owner, state, target and applicable way out`, async () => {
     const { engine, stateHome, sid, write } = await languageEngine({ language });
@@ -3982,18 +4003,18 @@ for (const [language, working, queued, answer, decide, foreign, plain, stop, ter
       fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
       const running = await denial();
       assert.ok(running.includes(expected) && running.includes(stop) && running.includes(terminal), running);
-      assert.doesNotMatch(running, /\/duet close/);
+      assert.doesNotMatch(running, /\/difftwice close/);
     }
     for (const [state, expected] of [[{}, answer], [escalation('C1'), decide], [{ owner: 'other' }, foreign]]) {
       write(state);
       const waiting = await denial();
-      assert.ok(waiting.includes(expected) && waiting.includes(`/duet close ${sid}`) && waiting.includes(terminal), waiting);
+      assert.ok(waiting.includes(expected) && waiting.includes(`/difftwice close ${sid}`) && waiting.includes(terminal), waiting);
       assert.equal(waiting.includes(answer), expected === answer, waiting);
       const unknown = await denial('git -C "$PROJECT" commit');
       assert.ok(unknown.includes(plain), unknown);
-      for (const part of [expected, '/duet close', stop, terminal]) assert.ok(!unknown.includes(part), unknown);
+      for (const part of [expected, '/difftwice close', stop, terminal]) assert.ok(!unknown.includes(part), unknown);
     }
-    assert.ok((await engine.command('duet', 'help')).text.includes('/duet close'));
+    assert.ok((await engine.command('difftwice', 'help')).text.includes('/difftwice close'));
   });
 }
 
@@ -4004,7 +4025,7 @@ await test('build refusals distinguish the driving window, a failed turn and an 
     write({ ...task, ...fields });
     const text = (await engine.bash(`git -C "${task.cwd}" commit`)).deny;
     assert.ok(text.includes(sid) && text.includes(task.cwd));
-    assert.doesNotMatch(text, /\/duet close/);
+    assert.doesNotMatch(text, /\/difftwice close/);
     return text;
   };
   const waiting = { phase: 'awaiting-review' };
@@ -4020,11 +4041,11 @@ await test('build refusals distinguish the driving window, a failed turn and an 
   assert.equal((await engine.bash('git commit')).result, 'core reached');
   const unknown = (await engine.bash('git -C "$DIR" commit')).deny;
   assert.match(unknown, /a build is open.*plain path.*only in folders with an open review or build/);
-  assert.doesNotMatch(unknown, /must finish|cannot commit|\/duet close/);
+  assert.doesNotMatch(unknown, /must finish|cannot commit|\/difftwice close/);
   write({ owner: 'other', cwd: elsewhere });
   const review = (await engine.bash('git -C "$DIR" commit')).deny;
   assert.match(review, /a review is open.*plain path.*only in folders with an open review or build/);
-  assert.doesNotMatch(review, /must finish|cannot commit|\/duet close/);
+  assert.doesNotMatch(review, /must finish|cannot commit|\/difftwice close/);
   assert.equal((await engine.bash('git commit')).result, 'core reached');
 });
 
@@ -4033,7 +4054,7 @@ for (const [language, review, failed, foreign, ended, blocked] of [
   ['ru', 'ждёт ревью Claude', 'повторить его', 'другое окно Claude', 'уже отменена', 'сборка ongoing'],
   ['zh', '等待 Claude 审查', '可以重试', '另一个 Claude 窗口', '已放弃', '构建 ongoing'],
 ]) {
-  await test(`${language}: build refusals and a remaining build after /duet close name the right task`, async () => {
+  await test(`${language}: build refusals and a remaining build after /difftwice close name the right task`, async () => {
     const { engine, write, sid } = await languageEngine({ language }, {}, undefined, {
       onProcess(argv) {
         if (argv[2] !== 'discard') return;
@@ -4045,7 +4066,7 @@ for (const [language, review, failed, foreign, ended, blocked] of [
     const refusal = async fields => {
       write({ ...build, ...fields }, 'ongoing');
       const text = (await engine.bash('git commit')).deny;
-      assert.doesNotMatch(text, /。 |\/duet close/);
+      assert.doesNotMatch(text, /。 |\/difftwice close/);
       return text;
     };
     assert.ok((await refusal({ phase: 'awaiting-review' })).includes(review));
@@ -4053,12 +4074,12 @@ for (const [language, review, failed, foreign, ended, blocked] of [
     const other = await refusal({ phase: 'codex-failed', owner: 'other' });
     assert.ok(other.includes(foreign) && !other.includes(failed), other);
     write();
-    const text = (await engine.command('duet', `close ${sid}`)).text;
+    const text = (await engine.command('difftwice', `close ${sid}`)).text;
     assert.ok(text.includes(blocked) && text.includes(repo), text);
     write({ ...build, phase: 'discarded' }, 'ongoing');
-    const closed = (await engine.command('duet', 'close ongoing')).text;
+    const closed = (await engine.command('difftwice', 'close ongoing')).text;
     assert.ok(closed.includes(ended) && closed.endsWith('report.md'), closed);
-    assert.ok((await engine.command('duet', `close ${sid}`)).text.endsWith('report.md'));
+    assert.ok((await engine.command('difftwice', `close ${sid}`)).text.endsWith('report.md'));
   });
 }
 
@@ -4076,7 +4097,7 @@ await test('a build stays guarded after losing its runner and only the driving w
         fs.writeFileSync(lock, pid);
         const text = (await engine.bash('git commit')).deny;
         assert.match(text, pid ? /cannot confirm/ : /round did not finish/);
-        assert.doesNotMatch(text, /Codex is working|is queued|finish command|\/duet close/);
+        assert.doesNotMatch(text, /Codex is working|is queued|finish command|\/difftwice close/);
         if (owner === 'claude-me') assert.match(text, /Claude can retry it.*discard the build/);
         else {
           assert.match(text, /Another Claude window runs this build/);
@@ -4097,9 +4118,9 @@ await test('a reused PID holds the guard but sends the owner to close instead of
   fs.writeFileSync(path.join(stateHome, sid, 'lock'), '12345');
   const text = (await engine.bash('git commit')).deny;
   assert.match(text, /cannot confirm that this round is still running/);
-  assert.ok(text.includes(`/duet close ${sid}`));
+  assert.ok(text.includes(`/difftwice close ${sid}`));
   assert.doesNotMatch(text, /press Stop|Codex is working/);
-  assert.match((await engine.command('duet', 'close')).text, /cannot confirm the round is running.*\/duet close/);
+  assert.match((await engine.command('difftwice', 'close')).text, /cannot confirm the round is running.*\/difftwice close/);
 });
 
 await test('the Git guard skips a copied ledger whose directory does not match the recorded id', async () => {
@@ -4107,25 +4128,25 @@ await test('the Git guard skips a copied ledger whose directory does not match t
   write();
   write({ id: sid }, 'copy');
   const text = (await engine.bash('git commit')).deny;
-  assert.ok(text.includes(`/duet close ${sid}`));
+  assert.ok(text.includes(`/difftwice close ${sid}`));
   write({ phase: 'discarded' });
   assert.equal((await engine.bash('git commit')).result, 'core reached');
-  assert.match((await engine.command('duet', 'close')).text, /No open reviews/);
+  assert.match((await engine.command('difftwice', 'close')).text, /No open reviews/);
 });
 
 await test('an escalated review asks for a decision only in the driving window and only until it is sent', async () => {
   const { engine, write, sid } = await languageEngine({ language: 'en' });
   const deny = async () => (await engine.bash('git commit')).deny;
   write({ ...escalation('C1'), owner: 'other' });
-  assert.match(await deny(), /Another Claude window.*\/duet pane of that window/);
+  assert.match(await deny(), /Another Claude window.*\/difftwice pane of that window/);
   write(escalation('C1'));
   assert.match(await deny(), /waiting for the owner’s decision/);
   await engine.press(await engine.render('Pane'), 'pick-codex-C1');
   const sent = await deny();
   assert.match(sent, /owner has already sent the decision\. Claude must finish the review first/);
   assert.doesNotMatch(sent, /must decide|waiting for the owner/);
-  const list = (await engine.command('duet', 'close')).text;
-  assert.ok(list.includes(`Sent to Claude · ${repo} · /duet close ${sid}`), list);
+  const list = (await engine.command('difftwice', 'close')).text;
+  assert.ok(list.includes(`Sent to Claude · ${repo} · /difftwice close ${sid}`), list);
   write({ ...escalation('C1', 'C2') });
   assert.match(await deny(), /waiting for the owner’s decision/);
   write({ ...escalation(), issues: {}, rounds: [{ n: 1, verdict: 'approve' }] });
@@ -4145,7 +4166,7 @@ await test('the pane keeps its own last review unless another window runs a task
   for (const [cwd, expected] of [[elsewhere, sid], [repo, 'build'], [path.join(repo, 'sub'), 'build'], [repo + '-other', sid]]) {
     engine.setCwd(cwd);
     await engine.tick();
-    assert.equal(engine.atoms.get('agent-duet:view').id, expected, cwd);
+    assert.equal(engine.atoms.get('difftwice:view').id, expected, cwd);
   }
 });
 
@@ -4163,7 +4184,7 @@ await test('the pane separates a folder of projects from the repositories it con
     write({ owner: 'other', cwd: task }, 'other');
     engine.setCwd(window);
     await engine.tick();
-    assert.equal(engine.atoms.get('agent-duet:view').id, expected, `${task} in ${window}`);
+    assert.equal(engine.atoms.get('difftwice:view').id, expected, `${task} in ${window}`);
   }
 });
 
@@ -4189,7 +4210,7 @@ await test('the pane groups sibling folders and linked worktrees, excluding subm
   for (const cwd of [root, docs, inside, beside, alias]) {
     engine.setCwd(cwd);
     await engine.tick();
-    assert.equal(engine.atoms.get('agent-duet:view')?.id, sid, cwd);
+    assert.equal(engine.atoms.get('difftwice:view')?.id, sid, cwd);
   }
   write({ owner: 'other', cwd: root });
   for (const cwd of [nested, sub]) {
@@ -4205,7 +4226,7 @@ await test('the pane groups sibling folders and linked worktrees, excluding subm
   write({ owner: 'other', cwd: sub });
   engine.setCwd(subWorktree);
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view')?.id, sid);
+  assert.equal(engine.atoms.get('difftwice:view')?.id, sid);
 });
 
 await test('an ownerless review follows the worktrees of one bare repository as the window changes folders', async () => {
@@ -4222,8 +4243,8 @@ await test('an ownerless review follows the worktrees of one bare repository as 
   for (const cwd of [main, repo, topic]) {
     engine.setCwd(cwd);
     await engine.tick();
-    assert.equal(engine.atoms.get('agent-duet:view')?.id, cwd === repo ? undefined : sid, cwd);
-    assert.deepEqual(engine.atoms.get('agent-duet:list').map(v => v.id), cwd === repo ? [] : [sid]);
+    assert.equal(engine.atoms.get('difftwice:view')?.id, cwd === repo ? undefined : sid, cwd);
+    assert.deepEqual(engine.atoms.get('difftwice:list').map(v => v.id), cwd === repo ? [] : [sid]);
   }
 });
 
@@ -4233,10 +4254,10 @@ await test('a window without tasks falls back to the last review in this project
   write({ owner: 'other', cwd: elsewhere }, 'foreign');
   write({ owner: 'other', cwd: undefined }, 'unknown');
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
+  assert.equal(engine.atoms.get('difftwice:view').id, sid);
   engine.setCwd(elsewhere);
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, 'foreign');
+  assert.equal(engine.atoms.get('difftwice:view').id, 'foreign');
 });
 
 await test('ownerless reviews follow the project through symlinks and leave the task list when the window moves', async () => {
@@ -4245,12 +4266,12 @@ await test('ownerless reviews follow the project through symlinks and leave the 
   fs.symlinkSync(path.join(repo, 'sub'), alias);
   write({ owner: null, cwd: alias });
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:view').id, sid);
-  assert.equal(engine.atoms.get('agent-duet:list')[0].id, sid);
+  assert.equal(engine.atoms.get('difftwice:view').id, sid);
+  assert.equal(engine.atoms.get('difftwice:list')[0].id, sid);
   engine.setCwd(elsewhere);
   await engine.tick();
   assert.match(paneText(await engine.render('Pane')), LANGUAGE_TEXT.en.empty);
-  assert.deepEqual(engine.atoms.get('agent-duet:list'), []);
+  assert.deepEqual(engine.atoms.get('difftwice:list'), []);
   assert.equal(await engine.render('AbovePrompt'), BELOW);
 });
 
@@ -4260,15 +4281,15 @@ await test('the Git guard and queue still count other projects hidden from the p
   write({ owner: 'other', cwd: elsewhere, phase: 'queued', pending: { round: 2, queuedAt: ago(20_000) } }, 'first');
   write({ phase: 'queued', pending: { round: 2, queuedAt: ago(10_000) } });
   await engine.tick();
-  const view = engine.atoms.get('agent-duet:view');
+  const view = engine.atoms.get('difftwice:view');
   assert.equal(view.id, sid);
   assert.equal(view.queuedAhead, 1);
   assert.match((await engine.bash(`git -C "${elsewhere}" commit`)).deny, /foreign/);
 });
 
-await test('/duet close lists reviews by window and checkout, never by pane selection', async () => {
+await test('/difftwice close lists reviews by window and checkout, never by pane selection', async () => {
   const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
-  const close = async () => (await engine.command('duet', 'close')).text;
+  const close = async () => (await engine.command('difftwice', 'close')).text;
   const nested = path.join(stateHome, '.nested');
   fs.mkdirSync(path.join(nested, '.git'), { recursive: true });
   fs.writeFileSync(path.join(nested, '.git/HEAD'), 'ref: refs/heads/test');
@@ -4281,22 +4302,22 @@ await test('/duet close lists reviews by window and checkout, never by pane sele
   write({ owner: 'other', cwd: stateHome }, 'parent');
   write({ phase: 'done' }, 'finished');
   write(buildOf('build'), 'build');
-  await engine.command('duet', 'demo');
+  await engine.command('difftwice', 'demo');
   const list = await close();
-  assert.ok(list.includes(`Claude’s turn · ${elsewhere} · /duet close ${sid}`), list);
-  assert.ok(list.includes(`your decision needed · ${repo} · /duet close here`), list);
-  assert.doesNotMatch(list, /\/duet close (?:foreign|parent|finished|build)/);
+  assert.ok(list.includes(`Claude’s turn · ${elsewhere} · /difftwice close ${sid}`), list);
+  assert.ok(list.includes(`your decision needed · ${repo} · /difftwice close here`), list);
+  assert.doesNotMatch(list, /\/difftwice close (?:foreign|parent|finished|build)/);
   engine.setCwd(nested);
-  assert.doesNotMatch(await close(), /\/duet close (?:here|parent)/);
+  assert.doesNotMatch(await close(), /\/difftwice close (?:here|parent)/);
   assert.ok(!engine.procs.some(c => c.includes(' discard ')));
 });
 
 for (const caller of ['claude-me', 'other']) {
-  await test(`/duet close from ${caller} preserves the original review owner, files and report`, async () => {
+  await test(`/difftwice close from ${caller} preserves the original review owner, files and report`, async () => {
     const stateHome = path.join(tmp, `close-${caller}`);
-    const env = { ...baseEnv, AGENT_DUET_HOME: stateHome };
+    const env = { ...baseEnv, DIFFTWICE_HOME: stateHome };
     scriptCodex([turn('revise', [issue('C1', 'open')])]);
-    const start = duet(['start', '--kind', 'code'], '', env);
+    const start = twice(['start', '--kind', 'code'], '', env);
     assert.equal(start.code, 0, start.err);
     const id = sessionId(start.out);
     const file = path.join(stateHome, id, 'state.json');
@@ -4305,8 +4326,8 @@ for (const caller of ['claude-me', 'other']) {
     const owner = await boot(compiled, options);
     const engine = caller === 'claude-me' ? owner : await boot(compiled, { ...options, sessionId: caller });
     assert.ok((await engine.bash('git commit')).deny?.includes(id));
-    await engine.command('duet', 'demo');
-    const text = (await engine.command('duet', `close ${id}`)).text;
+    await engine.command('difftwice', 'demo');
+    const text = (await engine.command('difftwice', `close ${id}`)).text;
     assert.ok(text.includes(`Closed review ${id}`) && text.includes('Claude can now use Git'), text);
     const report = path.join(stateHome, id, 'report.md');
     assert.ok(text.includes(report) && fs.existsSync(report));
@@ -4314,40 +4335,40 @@ for (const caller of ['claude-me', 'other']) {
     assert.equal(JSON.parse(fs.readFileSync(file)).owner, 'claude-me');
     assert.equal(JSON.parse(fs.readFileSync(file)).phase, 'discarded');
     await owner.tick();
-    assert.ok(owner.atoms.get('agent-duet:list').some(v => v.id === id && v.phase === 'discarded'));
+    assert.ok(owner.atoms.get('difftwice:list').some(v => v.id === id && v.phase === 'discarded'));
     assert.equal((await owner.bash('git commit')).result, 'core reached');
-    assert.match((await engine.command('duet', `close ${id}`)).text, /already closed/);
+    assert.match((await engine.command('difftwice', `close ${id}`)).text, /already closed/);
     assert.equal(engine.procs.filter(cmd => cmd.includes(' discard ')).length, 1);
   });
 }
 
-await test('/duet close reports the remaining guard and never promises Git access for a file review', async () => {
+await test('/difftwice close reports the remaining guard and never promises Git access for a file review', async () => {
   const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
-  const close = async id => (await engine.command('duet', `close ${id}`)).text;
+  const close = async id => (await engine.command('difftwice', `close ${id}`)).text;
   scriptCodex([turn('revise', [issue('C1', 'open')])]);
-  const start = duet(['start', '--kind', 'code'], '', { AGENT_DUET_HOME: stateHome });
+  const start = twice(['start', '--kind', 'code'], '', { DIFFTWICE_HOME: stateHome });
   assert.equal(start.code, 0, start.err);
   write({ ...escalation('C1'), owner: 'other' });
   engine.setCwd(elsewhere);
   const text = await close(sessionId(start.out));
   assert.ok(text.includes('Closed review') && text.includes(`Review ${sid} is also open there`), text);
-  assert.ok(text.includes(`run /duet close ${sid}`), text);
-  assert.match((await engine.command('duet', 'close')).text, /No open reviews/);
+  assert.ok(text.includes(`run /difftwice close ${sid}`), text);
+  assert.match((await engine.command('difftwice', 'close')).text, /No open reviews/);
   assert.doesNotMatch(text, /can now use Git|the owner/i);
   assert.ok((await engine.bash(`git -C "${repo}" commit`)).deny?.includes(sid));
   scriptCodex([turn('revise', [issue('C1', 'open')])]);
-  const file = duet(['start', '--kind', 'file', '--subject', 'a.js'], '', { AGENT_DUET_HOME: stateHome });
+  const file = twice(['start', '--kind', 'file', '--subject', 'a.js'], '', { DIFFTWICE_HOME: stateHome });
   assert.equal(file.code, 0, file.err);
   const closed = await close(sessionId(file.out));
   assert.match(closed, /Closed review.*report.md/);
   assert.doesNotMatch(closed, /Git/);
 });
 
-await test('/duet close validates IDs and kinds, delegates busy checks and preserves other runner refusals', async () => {
+await test('/difftwice close validates IDs and kinds, delegates busy checks and preserves other runner refusals', async () => {
   let response;
   const calls = [];
   const root = path.join(tmp, 'installed !plugin');
-  const script = path.join(root, 'scripts', 'duet.mjs');
+  const script = path.join(root, 'scripts', 'difftwice.mjs');
   const { engine, sid, write, stateHome } = await languageEngine({ language: 'en' }, {}, undefined, {
     root,
     onProcess(argv, options) {
@@ -4357,12 +4378,12 @@ await test('/duet close validates IDs and kinds, delegates busy checks and prese
       return { exitCode: 2, stderr: response, stdout: '' };
     },
   });
-  const close = async id => (await engine.command('duet', `close ${id}`)).text;
+  const close = async id => (await engine.command('difftwice', `close ${id}`)).text;
   const counts = () => [engine.reads.length, engine.procs.length];
   const before = counts();
   for (const id of ['../test', '--all', 'id;', 'foo/bar', 'x'.repeat(129)]) assert.match(await close(id), /Invalid/);
   assert.deepEqual(counts(), before);
-  assert.match(await close('unknown'), /not found.*\/duet close/);
+  assert.match(await close('unknown'), /not found.*\/difftwice close/);
   write(buildOf('keep'));
   assert.match(await close(sid), /build.*finish.*discard.*deletes.*branch/);
   write({ phase: 'done' });
@@ -4371,10 +4392,10 @@ await test('/duet close validates IDs and kinds, delegates busy checks and prese
   assert.match(await close(sid), /not found/);
   assert.deepEqual(calls, []);
   write({ phase: 'awaiting-codex' });
-  response = `agent-duet: session ${sid} is busy: another call is running`;
-  assert.match(await close(sid), /running.*\/duet pane.*window.*press Stop/);
+  response = `difftwice: session ${sid} is busy: another call is running`;
+  assert.match(await close(sid), /running.*\/difftwice pane.*window.*press Stop/);
   assert.deepEqual(calls[0].argv, ['node', script, 'discard', '--session', sid]);
-  assert.deepEqual(calls[0].options.env, { AGENT_DUET_HOME: stateHome, CLAUDE_CODE_SESSION_ID: '' });
+  assert.deepEqual(calls[0].options.env, { DIFFTWICE_HOME: stateHome, CLAUDE_CODE_SESSION_ID: '' });
   response = 'cannot safely stop process group\n  123 node';
   assert.equal(await close(sid), 'cannot safely stop process group 123 node');
   response = undefined;
@@ -4383,11 +4404,11 @@ await test('/duet close validates IDs and kinds, delegates busy checks and prese
   assert.equal(JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json'))).phase, 'awaiting-codex');
 });
 
-await test('/duet close distinguishes unreadable sessions, ended builds and an abandoned start', async () => {
+await test('/difftwice close distinguishes unreadable sessions, ended builds and an abandoned start', async () => {
   const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' });
-  const close = async () => (await engine.command('duet', `close ${sid}`)).text;
+  const close = async () => (await engine.command('difftwice', `close ${sid}`)).text;
   write({ phase: 'starting', round: 0, rounds: [] });
-  assert.match((await engine.command('duet', 'close')).text, /review did not start.*\/duet close/);
+  assert.match((await engine.command('difftwice', 'close')).text, /review did not start.*\/difftwice close/);
   fs.writeFileSync(path.join(stateHome, sid, 'state.json'), '{');
   const message = await close();
   assert.ok(message.includes(`Could not read review ${sid}. It was not closed`), message);
@@ -4406,7 +4427,7 @@ await test('/duet close distinguishes unreadable sessions, ended builds and an a
 });
 
 for (const failure of ['list', 'ledger']) {
-  await test(`/duet close never uses a stale guard or suggests closing twice after a failed ${failure} read`, async () => {
+  await test(`/difftwice close never uses a stale guard or suggests closing twice after a failed ${failure} read`, async () => {
     let closed = false;
     const { engine, sid, write } = await languageEngine({ language: 'en' }, {}, undefined, {
       onProcess(argv) {
@@ -4420,14 +4441,14 @@ for (const failure of ['list', 'ledger']) {
     });
     write();
     assert.ok((await engine.bash('git commit')).deny);
-    const text = (await engine.command('duet', `close ${sid}`)).text;
+    const text = (await engine.command('difftwice', `close ${sid}`)).text;
     assert.ok(text.includes(`Closed review ${sid}`) && text.includes(`Could not check whether another review still blocks Git in ${repo}`), text);
-    assert.match(text, /run \/duet close in that folder to see open reviews/);
+    assert.match(text, /run \/difftwice close in that folder to see open reviews/);
     assert.doesNotMatch(text, /try again|can now use Git|is also open there/);
   });
 }
 
-await test('/duet close keeps its completed scan while another poll starts during a lock check', async () => {
+await test('/difftwice close keeps its completed scan while another poll starts during a lock check', async () => {
   let closed = false, overlapping, release;
   const gate = new Promise(resolve => { release = resolve; });
   const { engine, write, sid } = await languageEngine({ language: 'en' }, {}, undefined, {
@@ -4446,7 +4467,7 @@ await test('/duet close keeps its completed scan while another poll starts durin
   write();
   await engine.tick();
   try {
-    const text = (await engine.command('duet', `close ${sid}`)).text;
+    const text = (await engine.command('difftwice', `close ${sid}`)).text;
     assert.ok(overlapping);
     assert.match(text, /Claude can now use Git/);
   } finally { release(); await overlapping; }
@@ -4472,10 +4493,10 @@ await test('discard releases a code review from pane focus, commit guard, Stop h
   assert.ok((await engine.prompt('Progress?')).context?.join('').includes(sid));
   await engine.bash(`${RUNNER} status --session ${sid}`); // mark the person's prompt answered
 
-  const closed = duet(['discard', '--session', sid], '', { AGENT_DUET_HOME: stateHome });
+  const closed = twice(['discard', '--session', sid], '', { DIFFTWICE_HOME: stateHome });
   assert.equal(closed.code, 0, closed.err);
   await engine.tick();
-  assert.equal(engine.atoms.get('agent-duet:focus'), '');
+  assert.equal(engine.atoms.get('difftwice:focus'), '');
   assert.ok(await detail(rerun), 'the completed task takes focus');
   assert.equal((await engine.bash('git commit')).result, 'core reached');
   assert.equal((await engine.stop()).block, undefined);
@@ -4492,18 +4513,18 @@ await test('discard releases a code review from pane focus, commit guard, Stop h
 await test('Dismiss needs an idle, owned or ownerless failure, and toasts the runner result', async () => {
   const stateHome = path.join(tmp, 'dismiss-runners');
   const pluginRoot = path.join(tmp, 'installed Dismiss plugin');
-  fs.symlinkSync(path.dirname(path.dirname(DUET)), pluginRoot);
-  const env = { ...baseEnv, AGENT_DUET_HOME: stateHome };
+  fs.symlinkSync(path.dirname(path.dirname(TWICE)), pluginRoot);
+  const env = { ...baseEnv, DIFFTWICE_HOME: stateHome };
   scriptCodex([{ fail: 'delegate interrupted' }]);
-  const start = duet(['start', '--kind', 'audit', '--subject', '-'], '# Failed audit\n', env);
+  const start = twice(['start', '--kind', 'audit', '--subject', '-'], '# Failed audit\n', env);
   assert.equal(start.code, 1, start.err);
   const sid = /retry --session (\S+)/.exec(start.err)?.[1];
   const ledger = path.join(stateHome, sid, 'state.json');
   const failed = JSON.parse(fs.readFileSync(ledger, 'utf8'));
   const lock = path.join(stateHome, sid, 'lock');
   const write = (fields) => fs.writeFileSync(ledger, JSON.stringify({ ...failed, ...fields }));
-  const command = ['node', `${pluginRoot}/scripts/duet.mjs`, 'discard', '--session', sid];
-  const refusal = `agent-duet: session ${sid} is busy: another agent-duet call is running; wait for it to finish`;
+  const command = ['node', `${pluginRoot}/scripts/difftwice.mjs`, 'discard', '--session', sid];
+  const refusal = `difftwice: session ${sid} is busy: another difftwice call is running; wait for it to finish`;
   let calls = 0;
   const engine = await boot(compiled, { env, cwd: repo, root: pluginRoot, options: { language: 'en' }, onProcess: (argv) => {
     if (argv[2] !== 'discard') return;
@@ -4545,7 +4566,7 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
   assert.equal(JSON.parse(fs.readFileSync(ledger, 'utf8')).phase, 'codex-failed');
   await engine.press(await engine.render('Pane'), 'dismiss');
   await waitFor(() => engine.toasts.at(-1)?.includes('discarded (from codex-failed)'));
-  assert.equal(engine.toasts.at(-1), `agent-duet ${sid}: audit discarded (from codex-failed).`);
+  assert.equal(engine.toasts.at(-1), `difftwice ${sid}: audit discarded (from codex-failed).`);
   assert.equal(calls, 2);
   assert.deepEqual(JSON.parse(fs.readFileSync(ledger, 'utf8')).discard.by, { claudeSession: 'new-window-id' });
   await engine.tick();
@@ -4559,7 +4580,7 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
 
 await test('Hide preserves the failed build and its files, and expires when that build retries', async () => {
   const stateHome = path.join(tmp, 'hidden-build');
-  const env = { ...baseEnv, AGENT_DUET_HOME: stateHome };
+  const env = { ...baseEnv, DIFFTWICE_HOME: stateHome };
   // The fake implements part of the task but returns an unreadable reply. A retry in the
   // same round will fail with exactly the same error before the pane polls again.
   scriptCodex([
@@ -4568,10 +4589,10 @@ await test('Hide preserves the failed build and its files, and expires when that
     { reply: null },
     { reply: { summary: 'Ready for review', responses: [], questions: [] } },
   ]);
-  const audit = duet(['start', '--kind', 'audit', '--subject', '-'], '# Earlier audit\n', env);
+  const audit = twice(['start', '--kind', 'audit', '--subject', '-'], '# Earlier audit\n', env);
   assert.equal(audit.code, 0, audit.err);
   const spec = "# Partial build\n\n## Owner's request\n\nWrite partial.txt.\n";
-  const start = duet(['start', '--kind', 'build', '--subject', '-'], spec, env);
+  const start = twice(['start', '--kind', 'build', '--subject', '-'], spec, env);
   assert.equal(start.code, 1, start.err);
   const sid = /retry --session (\S+)/.exec(start.err)?.[1];
   assert.ok(sid, start.err);
@@ -4591,17 +4612,17 @@ await test('Hide preserves the failed build and its files, and expires when that
   assert.notEqual(await engine.render('AbovePrompt'), BELOW);
   assert.notEqual(await engine.render('SessionMode'), BELOW);
   await engine.press(pane, `task-${sid}`);
-  assert.equal(engine.atoms.get('agent-duet:focus'), sid);
+  assert.equal(engine.atoms.get('difftwice:focus'), sid);
   await engine.press(await engine.render('Pane'), 'hide');
   const toast = engine.toasts.at(-1);
   assert.ok(toast.includes(branch), toast);
   for (const word of [/branch/i, /worktree/i, /kept|keep|preserv/i, /Claude/, /retry/i, /discard/i]) assert.match(toast, word);
-  assert.ok(!engine.procs.some((cmd) => cmd.includes('/scripts/duet.mjs ')));
+  assert.ok(!engine.procs.some((cmd) => cmd.includes('/scripts/difftwice.mjs ')));
   assert.deepEqual(fs.readFileSync(ledger), bytes);
   assert.deepEqual(fs.readdirSync(sessionDir).sort(), files);
   assert.equal(fs.readFileSync(partial, 'utf8'), 'keep these edits\n');
   git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
-  assert.equal(engine.atoms.get('agent-duet:focus'), '');
+  assert.equal(engine.atoms.get('difftwice:focus'), '');
   const assertHidden = async (e) => {
     const pane = await openDetails(e);
     assert.ok(paneText(pane).includes(sessionId(audit.out)), 'focus falls back to the earlier audit');
@@ -4616,7 +4637,7 @@ await test('Hide preserves the failed build and its files, and expires when that
   assert.ok((await reload.prompt('Retry the build.')).context?.join('').includes(sid),
     'Claude still receives the hidden session ID when the owner asks to retry it');
 
-  const retry = duet(['retry', '--session', sid], '', env);
+  const retry = twice(['retry', '--session', sid], '', env);
   assert.equal(retry.code, 1, retry.err);
   assert.equal(JSON.parse(fs.readFileSync(ledger)).pending.error, failed.pending.error);
   await reload.tick();
@@ -4627,14 +4648,14 @@ await test('Hide preserves the failed build and its files, and expires when that
   await reload.press(again, 'hide');
   await assertHidden(reload);
 
-  const success = duet(['retry', '--session', sid], '', env);
+  const success = twice(['retry', '--session', sid], '', env);
   assert.equal(success.code, 0, success.err);
   await reload.tick();
   const reviewed = await reload.render('Pane');
   assert.ok(byKey(reviewed, `task-${sid}`), 'the successful retry is listed again');
   assert.equal(byKey(reviewed, 'hide'), undefined);
-  assert.deepEqual(await footer(reload), ['[Duet r1 🔍]']);
-  assert.ok(!reload.procs.some((cmd) => cmd.includes('/scripts/duet.mjs ')));
+  assert.deepEqual(await footer(reload), ['[DiffTwice r1 🔍]']);
+  assert.ok(!reload.procs.some((cmd) => cmd.includes('/scripts/difftwice.mjs ')));
 });
 
 await test('old active build survives hundreds of newer ledgers in guard, Stop and context', async () => {
@@ -4690,24 +4711,24 @@ await test('migrated build and ownerless review recognize both symlink spellings
 });
 
 await test('each live Claude session imports its own pane choices once across a shared store', async () => {
-  const env = { AGENT_DUET_HOME: path.join(tmp, 'two-panes') };
+  const env = { DIFFTWICE_HOME: path.join(tmp, 'two-panes') };
   const store = new Map();
   for (const sessionId of ['claude-a', 'claude-b']) {
     const choices = { [sessionId + ':C1']: 'claude' };
-    const initialState = new Map([['codex-duet:focus', sessionId], ['codex-duet:choices', choices],
-      ['codex-duet:expanded', { [sessionId]: true }]]);
+    const initialState = new Map([['agent-duet:focus', sessionId], ['agent-duet:choices', choices],
+      ['agent-duet:expanded', { [sessionId]: true }]]);
     const args = { env, cwd: repo, initialState, sessionId, store };
-    if (sessionId === 'claude-b') initialState.set('codex-duet:prefs', { sound: false });
+    if (sessionId === 'claude-b') initialState.set('agent-duet:prefs', { sound: false });
     const engine = await boot(compiled, args);
-    assert.equal(engine.atoms.get('agent-duet:focus'), sessionId);
-    assert.deepEqual(engine.atoms.get('agent-duet:choices'), choices);
-    assert.deepEqual(engine.atoms.get('agent-duet:expanded'), { [sessionId]: true });
-    if (sessionId === 'claude-b') assert.equal(engine.atoms.get('agent-duet:prefs').sound, false);
-    initialState.set('agent-duet:focus', '');
-    initialState.set('agent-duet:choices', {});
+    assert.equal(engine.atoms.get('difftwice:focus'), sessionId);
+    assert.deepEqual(engine.atoms.get('difftwice:choices'), choices);
+    assert.deepEqual(engine.atoms.get('difftwice:expanded'), { [sessionId]: true });
+    if (sessionId === 'claude-b') assert.equal(engine.atoms.get('difftwice:prefs').sound, false);
+    initialState.set('difftwice:focus', '');
+    initialState.set('difftwice:choices', {});
     const reload = await boot(compiled, args);
-    assert.equal(reload.atoms.get('agent-duet:focus'), '');
-    assert.deepEqual(reload.atoms.get('agent-duet:choices'), {});
+    assert.equal(reload.atoms.get('difftwice:focus'), '');
+    assert.deepEqual(reload.atoms.get('difftwice:choices'), {});
   }
 });
 
@@ -4718,7 +4739,7 @@ await test('Stop refuses a live unrelated PID and a stale button without sending
   fs.writeFileSync(lock, String(process.pid)); // the test process is alive but owns no runner lock
   await engine.tick();
   const pane = await engine.render('Pane');
-  const result = await engine.command('duet', 'stop');
+  const result = await engine.command('difftwice', 'stop');
   assert.doesNotMatch(result.text, /Stopping/);
   assert.match(result.text, /verify|belongs|ownership/i);
   assert.ok(result.text.endsWith(`\nnode ${RUNNER} stop --session ${sid}`));
@@ -4735,7 +4756,7 @@ await test('Stop with an empty lock verifies the attempt and shows the CLI refus
     const { engine, sid, write, stateHome } = await languageEngine({ language }, {}, undefined, {
       onProcess(argv, options) {
         if (argv[2] !== 'stop') return;
-        calls.push(options.env.AGENT_DUET_STOP_ATTEMPT);
+        calls.push(options.env.DIFFTWICE_STOP_ATTEMPT);
         return { exitCode, stdout: '', stderr: reason };
       },
     });
@@ -4743,7 +4764,7 @@ await test('Stop with an empty lock verifies the attempt and shows the CLI refus
     write({ phase: 'awaiting-codex', pending });
     fs.writeFileSync(path.join(stateHome, sid, 'lock'), '');
     await engine.tick();
-    const stop = async () => (await engine.command('duet', 'stop')).text;
+    const stop = async () => (await engine.command('difftwice', 'stop')).text;
     const refusal = await stop();
     assert.match(refusal, /remaining processes|оставшиеся процессы|剩余进程/);
     assert.ok(refusal.endsWith(`${reason}\nnode ${RUNNER} stop --session ${sid}`), refusal);
@@ -4760,15 +4781,15 @@ await test('Stop with an empty lock verifies the attempt and shows the CLI refus
   }
 });
 
-for (const action of ['stop', 'close']) await test(`/duet ${action} after SIGKILL verifies the surviving group`, async () => {
+for (const action of ['stop', 'close']) await test(`/difftwice ${action} after SIGKILL verifies the surviving group`, async () => {
   const stateHome = path.join(tmp, `crashed-runner-${action}`);
   const script = path.join(tmp, 'crash-script.json');
   const calls = path.join(tmp, 'crash-calls.json');
   fs.rmSync(calls, { force: true });
-  const env = { ...baseEnv, AGENT_DUET_HOME: stateHome, FAKE_CODEX_SCRIPT: script,
-    FAKE_CODEX_STATE: calls, AGENT_DUET_KILL_GRACE_MS: '150', AGENT_DUET_TIMEOUT_MS: '15000' };
+  const env = { ...baseEnv, DIFFTWICE_HOME: stateHome, FAKE_CODEX_SCRIPT: script,
+    FAKE_CODEX_STATE: calls, DIFFTWICE_KILL_GRACE_MS: '150', DIFFTWICE_TIMEOUT_MS: '15000' };
   fs.writeFileSync(script, JSON.stringify([{ hang: true, started: true, probePid: true }, turn('approve', [])]));
-  const runner = spawn(process.execPath, [DUET, 'start', '--kind', 'code'], { cwd: repo, env, stdio: 'ignore' });
+  const runner = spawn(process.execPath, [TWICE, 'start', '--kind', 'code'], { cwd: repo, env, stdio: 'ignore' });
   const active = pid => {
     try { process.kill(pid, 0); return true; } catch { return false; }
   };
@@ -4786,20 +4807,20 @@ for (const action of ['stop', 'close']) await test(`/duet ${action} after SIGKIL
     assert.ok(active(delegate));
     let expected;
     const engine = await boot(compiled, { env, cwd: repo, options: { language: 'en' },
-      onProcess(argv, options) { if (argv[2] === 'stop') expected = options.env.AGENT_DUET_STOP_ATTEMPT; },
+      onProcess(argv, options) { if (argv[2] === 'stop') expected = options.env.DIFFTWICE_STOP_ATTEMPT; },
     });
     assert.ok(byKey(await engine.render('Pane'), 'stop'));
     assert.equal((await engine.bash('git commit')).result, 'core reached');
     if (action === 'close') {
       const other = await boot(compiled, { env, cwd: repo, sessionId: 'other', options: { language: 'en' } });
-      assert.match((await other.command('duet', `close ${id}`)).text, /Closed review.*report.md/);
+      assert.match((await other.command('difftwice', `close ${id}`)).text, /Closed review.*report.md/);
       assert.equal(state().phase, 'discarded');
       assert.equal(state().owner, 'claude-me');
       assert.equal((await engine.bash('git commit')).result, 'core reached');
       assert.ok(!active(delegate) && !active(-leader));
       return;
     }
-    const stopped = await engine.command('duet', 'stop');
+    const stopped = await engine.command('difftwice', 'stop');
     assert.match(stopped.text, /Stopped round 1/);
     assert.equal(expected, JSON.stringify(['claude-me', 1, 'startedAt', pending.startedAt]));
     assert.ok(!engine.procs.some(cmd => cmd.startsWith('kill')));
@@ -4807,7 +4828,7 @@ for (const action of ['stop', 'close']) await test(`/duet ${action} after SIGKIL
     assert.equal(state().phase, 'codex-failed');
     assert.equal(state().pending.round, 1);
     assert.equal(state().pending.threadId, pending.threadId);
-    const retry = duet(['retry', '--session', id], '', env);
+    const retry = twice(['retry', '--session', id], '', env);
     assert.equal(retry.code, 0, retry.err);
     assert.equal(state().round, 1);
     assert.equal(state().rounds.length, 1);
@@ -4822,16 +4843,16 @@ await test('Stop selects the focused queued runner and revalidates the running p
   const stateHome = path.join(tmp, 'stop-runners');
   const children = [];
   const pluginAlias = path.join(tmp, 'installed plugin');
-  fs.symlinkSync(path.dirname(path.dirname(DUET)), pluginAlias);
-  const env = { ...baseEnv, AGENT_DUET_HOME: stateHome, AGENT_DUET_MAX_PARALLEL: '1',
-    AGENT_DUET_QUEUE_POLL_MS: '25', AGENT_DUET_KILL_GRACE_MS: '100', AGENT_DUET_TIMEOUT_MS: '15000',
+  fs.symlinkSync(path.dirname(path.dirname(TWICE)), pluginAlias);
+  const env = { ...baseEnv, DIFFTWICE_HOME: stateHome, DIFFTWICE_MAX_PARALLEL: '1',
+    DIFFTWICE_QUEUE_POLL_MS: '25', DIFFTWICE_KILL_GRACE_MS: '100', DIFFTWICE_TIMEOUT_MS: '15000',
     FAKE_CODEX_SCRIPT: path.join(tmp, 'stop-script.json'), FAKE_CODEX_STATE: path.join(tmp, 'stop-calls.json') };
   fs.writeFileSync(env.FAKE_CODEX_SCRIPT, JSON.stringify([{ hang: true, started: true }]));
   const records = () => fs.existsSync(stateHome) ? fs.readdirSync(stateHome).flatMap((id) => {
     try { return [JSON.parse(fs.readFileSync(path.join(stateHome, id, 'state.json'), 'utf8'))]; } catch { return []; }
   }) : [];
   const start = async (phase) => {
-    const child = spawn(process.execPath, [path.join(pluginAlias, 'scripts', 'duet.mjs'), 'start', '--kind', 'code'], { cwd: repo, env, stdio: 'ignore' });
+    const child = spawn(process.execPath, [path.join(pluginAlias, 'scripts', 'difftwice.mjs'), 'start', '--kind', 'code'], { cwd: repo, env, stdio: 'ignore' });
     children.push(child);
     await waitFor(() => records().some((s) => s.phase === phase), 4000);
     return records().find((s) => s.phase === phase).id;
@@ -4853,8 +4874,8 @@ await test('Stop selects the focused queued runner and revalidates the running p
         }
       },
     });
-    assert.equal(engine.atoms.get('agent-duet:view').id, running, 'the default differs from the row to cancel');
-    assert.match((await engine.command('duet', `close ${running}`)).text, /running.*press Stop/);
+    assert.equal(engine.atoms.get('difftwice:view').id, running, 'the default differs from the row to cancel');
+    assert.match((await engine.command('difftwice', `close ${running}`)).text, /running.*press Stop/);
     assert.ok(records().some(s => s.id === running && s.phase === 'awaiting-codex'));
     await engine.reset('after-clear', 'clear');
     const select = async (id) => engine.press(await engine.render('Pane'), `task-${id}`);
@@ -4872,12 +4893,12 @@ await test('Stop selects the focused queued runner and revalidates the running p
     fs.writeFileSync(queuedLock, String(children[0].pid));
     const mixed = await boot(compiled, { env, cwd: repo, options: { language: 'en' }, stopChildren: children });
     await mixed.press(await mixed.render('Pane'), `task-${queued}`);
-    assert.match((await mixed.command('duet', 'stop')).text, /verify/);
+    assert.match((await mixed.command('difftwice', 'stop')).text, /verify/);
     fs.writeFileSync(queuedLock, String(children[1].pid));
     await select(queued);
-    assert.match((await engine.command('duet', 'stop')).text, /There is no Codex round to stop/);
+    assert.match((await engine.command('difftwice', 'stop')).text, /There is no Codex round to stop/);
     alreadyEnded = false;
-    const stopped = await engine.command('duet', 'stop');
+    const stopped = await engine.command('difftwice', 'stop');
     assert.match(stopped.text, /Stopped round 1/);
     assert.ok(engine.procs.some(cmd => cmd.endsWith(`stop --session ${queued}`)));
     await waitFor(() => records().some((s) => s.id === queued && s.phase === 'codex-failed'));
@@ -4897,10 +4918,10 @@ await test('Stop selects the focused queued runner and revalidates the running p
 
     const otherScripts = path.join(tmp, 'different plugin', 'scripts');
     fs.mkdirSync(otherScripts, { recursive: true });
-    const otherRunner = path.join(otherScripts, 'duet.mjs');
+    const otherRunner = path.join(otherScripts, 'difftwice.mjs');
     fs.writeFileSync(otherRunner, `import { openSync } from 'node:fs';
       openSync(process.argv[3], 'r+'); process.send('ready'); setInterval(() => {}, 1000);`);
-    const other = spawn(process.execPath, [otherRunner, 'start', lock, DUET, 'retry', '--session', running],
+    const other = spawn(process.execPath, [otherRunner, 'start', lock, TWICE, 'retry', '--session', running],
       { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     children.push(other);
     let ready = false;
@@ -4910,11 +4931,11 @@ await test('Stop selects the focused queued runner and revalidates the running p
     await engine.press(runningPane, 'stop');
     assert.match(engine.toasts.at(-1), /verify/);
     const fresh = await boot(compiled, { env, cwd: repo, options: { language: 'en' }, stopChildren: children });
-    assert.match((await fresh.command('duet', 'stop')).text, /verify/);
+    assert.match((await fresh.command('difftwice', 'stop')).text, /verify/);
     assert.equal(other.signalCode, null);
     fs.writeFileSync(lock, pid);
     const foreign = await boot(compiled, { env, cwd: repo, options: { language: 'en' }, sessionId: 'claude-other', stopChildren: children });
-    assert.match((await foreign.command('duet', 'stop')).text, /another Claude session/);
+    assert.match((await foreign.command('difftwice', 'stop')).text, /another Claude session/);
     assert.ok(!nodes(await foreign.render('Pane')).some((n) => n.props.key === 'stop'));
     duringStop = () => fs.writeFileSync(lock, String(other.pid));
     await engine.press(runningPane, 'stop');
@@ -4952,13 +4973,13 @@ const requestEscalation = {
   ],
 };
 
-await test('the guard and /duet close distinguish pending and sent request decisions with no issue ids', async () => {
+await test('the guard and /difftwice close distinguish pending and sent request decisions with no issue ids', async () => {
   const { engine, write } = await languageEngine({ language: 'en' });
   write(requestEscalation);
   assert.match((await engine.bash('git commit')).deny, /owner must decide/);
   await engine.press(await engine.render('Pane'), 'request-accept');
   assert.match((await engine.bash('git commit')).deny, /already sent the decision/);
-  assert.match((await engine.command('duet', 'close')).text, /Sent to Claude ·/);
+  assert.match((await engine.command('difftwice', 'close')).text, /Sent to Claude ·/);
 });
 
 const sideLabels = {
@@ -4974,13 +4995,13 @@ await test('the demo ignores pending picks, sends and request hotkeys from earli
   for (const rejectRich of [false, true]) {
     const { engine, sid, write } = await languageEngine({ language: 'en' }, {}, undefined, { rejectRich });
     const draw = () => engine.render('Pane', { surface: 'terminal' });
-    const snapshot = () => structuredClone([engine.atoms.get('agent-duet:escalations'), engine.submitted, engine.toasts]);
+    const snapshot = () => structuredClone([engine.atoms.get('difftwice:escalations'), engine.submitted, engine.toasts]);
     write(escalation('C1', 'C2'));
     await engine.tick();
     await engine.press(await draw(), 'pick-codex-C1');
     const old = await draw();
     const pending = snapshot();
-    await engine.command('duet', 'demo');
+    await engine.command('difftwice', 'demo');
     await engine.press(old, 'pick-claude-C2');
     assert.deepEqual(snapshot(), pending);
     await engine.press(old, 'send-decisions');
@@ -4991,13 +5012,13 @@ await test('the demo ignores pending picks, sends and request hotkeys from earli
     await engine.press(await draw(), 'pick-claude-C2');
     await engine.press(await draw(), 'send-decisions');
     assert.equal(engine.submitted.length, 1);
-    assert.deepEqual(engine.atoms.get('agent-duet:escalations')[sid].sent, { C1: 'codex', C2: 'claude' });
+    assert.deepEqual(engine.atoms.get('difftwice:escalations')[sid].sent, { C1: 'codex', C2: 'claude' });
 
     write(requestEscalation);
     await engine.tick();
     const card = await draw();
     const request = snapshot();
-    await engine.command('duet', 'demo');
+    await engine.command('difftwice', 'demo');
     if (rejectRich) await engine.press(card, 'request-require');
     else await engine.hotkey(card, '1');
     assert.deepEqual(snapshot(), request);
@@ -5026,7 +5047,7 @@ await test('a same-round review without an outcome drops a pending pick even if 
   assert.match(byKey(selected, 'send-decisions').props.label, /1\/2/);
   history.push({ by: 'claude', round: 1, status: 'open', reply: 'Still checking the export.' });
   const updated = await show();
-  assert.deepEqual(engine.atoms.get('agent-duet:escalations')[sid].picked, {});
+  assert.deepEqual(engine.atoms.get('difftwice:escalations')[sid].picked, {});
   assert.doesNotMatch(paneText(updated), /Export data/);
   assert.match(paneText(updated), /Keep data/);
   await engine.press(selected, 'send-decisions');
@@ -5141,7 +5162,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
           await engine.press(ready, 'send-decisions');
           assert.equal(engine.submitted.length, 1);
           const [message] = engine.submitted;
-          assert.ok(message.startsWith(`agent-duet ${sid}:`));
+          assert.ok(message.startsWith(`difftwice ${sid}:`));
           assert.match(message, build ? /C2:.*status withdrawn, owner: true/ : /C2:.*owner-decided/);
           if (allow) {
             assert.match(message, /--max-rounds 2\b/);
@@ -5154,7 +5175,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
           const sentPane = await draw();
           assert.equal(byKey(sentPane, 'send-decisions'), undefined);
           assert.ok(byKey(sentPane, 'round-receipt'));
-          assert.equal(engine.atoms.get('agent-duet:view').maxRounds, 1);
+          assert.equal(engine.atoms.get('difftwice:view').maxRounds, 1);
         }
       });
     }
@@ -5236,7 +5257,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
       await engine.hotkey(pane, '2');
       assert.equal(engine.submitted.length, 1);
       const [message] = engine.submitted;
-      assert.ok(message.startsWith(`agent-duet ${sid}:`));
+      assert.ok(message.startsWith(`difftwice ${sid}:`));
       assert.match(message, LANGUAGE_TEXT[language].codex);
       assert.ok(message.includes(quoted(language, wideOutcome)), message);
       assert.doesNotMatch(message, /Lowercase all/);
@@ -5319,7 +5340,7 @@ for (const [language, requireLabel, acceptLabel, sent, hint] of [
         await engine.press(pane, other);
         assert.equal(engine.submitted.length, 1);
         const [message] = engine.submitted;
-        assert.ok(message.startsWith(`agent-duet ${sid}:`), message);
+        assert.ok(message.startsWith(`difftwice ${sid}:`), message);
         assert.ok(message.includes(label), message);
         if (named) assert.ok(message.includes(quoted(language, chosen)), message);
         else assert.doesNotMatch(message, /Ship CSV only/);
@@ -5424,7 +5445,7 @@ await test('accepting CSV only at 1/1 leaves Low C1 open and grants no turn', as
     assert.match(message, /CSV only/);
     assert.doesNotMatch(message, /C1|owner-decided|--max-rounds/);
     if (maxRounds === 1) assert.match(message, /request_ruling without another round. Omit issue sections/);
-    else assert.match(message, /Continue the agent-duet loop/);
+    else assert.match(message, /Continue the difftwice loop/);
   }
 });
 
@@ -5503,12 +5524,12 @@ for (const event of ['hotkey', 'click', 'send']) {
     assert.deepEqual(engine.submitted, []);
     if (batch) {
       await engine.hotkey(first, '1');
-      assert.equal(engine.atoms.get('agent-duet:escalations')[sid].picked.C1, 'claude');
+      assert.equal(engine.atoms.get('difftwice:escalations')[sid].picked.C1, 'claude');
       await engine.press(await draw(), 'pick-codex-C1');
     }
     await submit(await draw());
     assert.equal(engine.submitted.length, 1);
-    assert.ok(engine.submitted[0].startsWith(`agent-duet ${other}:`));
+    assert.ok(engine.submitted[0].startsWith(`difftwice ${other}:`));
   });
 }
 
@@ -5525,11 +5546,11 @@ await test('a stale hotkey cannot send a request decision after switching tasks'
   assert.deepEqual(engine.submitted, []);
   await engine.hotkey(await engine.render('Pane'), '2');
   assert.equal(engine.submitted.length, 1);
-  assert.ok(engine.submitted[0].startsWith(`agent-duet ${other}:`));
+  assert.ok(engine.submitted[0].startsWith(`difftwice ${other}:`));
   assert.match(paneText(await engine.render('SessionMode')), /Нужно решение по запросу/);
   await engine.press(await engine.render('Pane'), `task-${sid}`);
   await engine.hotkey(await engine.render('Pane'), '1');
-  assert.ok(engine.submitted[1].startsWith(`agent-duet ${sid}:`));
+  assert.ok(engine.submitted[1].startsWith(`difftwice ${sid}:`));
   assert.doesNotMatch(paneText(await engine.render('SessionMode')), /Нужно решение по запросу|🙋/);
 });
 
@@ -5539,7 +5560,7 @@ await test('the pane remembers the choice sent before a reload until the next qu
   await engine.tick();
   await engine.press(await engine.render('Pane'), 'request-accept');
   const reloaded = await boot(compiled, { options: { language: 'ru' }, cwd: repo, initialState: engine.atoms,
-    env: { HOME: os.homedir(), AGENT_DUET_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME } });
+    env: { HOME: os.homedir(), DIFFTWICE_HOME: stateHome, CODEX_HOME: baseEnv.CODEX_HOME } });
   const sent = await reloaded.render('Pane');
   assert.match(paneText(sent), /Принять как есть/);
   assert.equal(byKey(sent, 'request-accept'), undefined);
@@ -5670,7 +5691,7 @@ for (const language of ['en', 'ru', 'zh']) {
     // A normalized agy event keeps the Codex event shape, but its shell command is plain.
     const codexModel = { model: 'gemini-stand-in', effort: null, fromConfig: ['model', 'tier'], tier: 'priority' };
     const pending = { round: 2, startedAt: ago(1000), codexModel };
-    const build = { kind: 'build', subject: { repo, worktree: repo, branch: 'agent-duet/agy' } };
+    const build = { kind: 'build', subject: { repo, worktree: repo, branch: 'difftwice/agy' } };
     const save = (fields = {}) => write({ engine: 'agy', ...fields });
     save({ phase: 'awaiting-codex', pending });
     fs.writeFileSync(path.join(stateHome, sid, 'lock'), '42424242');
@@ -5685,7 +5706,7 @@ for (const language of ['en', 'ru', 'zh']) {
     assert.doesNotMatch(pane, /\bCodex\b|Fast|⚡/);
     assert.match(lines(await engine.render('AbovePrompt')).join('\n'), /^⏳ agy gemini-stand-in · r2\/10/);
     assert.ok(engine.toasts.some((text) => expected.started.test(text)), engine.toasts.join('\n'));
-    assert.match((await footer(engine)).join('\n'), /Duet r2 ⏳/);
+    assert.match((await footer(engine)).join('\n'), /DiffTwice r2 ⏳/);
     assert.ok((await engine.prompt('Progress?')).context.join('\n').includes(expected.thinking));
 
     save({ phase: 'queued', pending: { ...pending, queuedAt: ago(1000) } });
@@ -5695,7 +5716,7 @@ for (const language of ['en', 'ru', 'zh']) {
       assert.doesNotMatch(text, /\bCodex\b/);
     }
     assert.match(lines(await engine.render('AbovePrompt')).join('\n'), expected.queued);
-    assert.match((await footer(engine)).join('\n'), /Duet ⏸/);
+    assert.match((await footer(engine)).join('\n'), /DiffTwice ⏸/);
 
     save();
     await engine.tick();
@@ -5709,7 +5730,7 @@ for (const language of ['en', 'ru', 'zh']) {
     assert.match(lines(await engine.render('AbovePrompt')).join('\n'), /agy/);
     await engine.bash(`${RUNNER} status --session ${sid}`);
     assert.match((await engine.stop()).block, expected.hold);
-    assert.match((await footer(engine)).join('\n'), /Duet r1 🔍/);
+    assert.match((await footer(engine)).join('\n'), /DiffTwice r1 🔍/);
 
     save({ ...build, phase: 'awaiting-codex', pending });
     await engine.tick();
@@ -5729,7 +5750,7 @@ for (const language of ['en', 'ru', 'zh']) {
     await engine.press(await engine.render('Pane'), 'send-decisions');
     assert.match(engine.submitted.at(-1), /C1:.*agy.*status withdrawn, owner: true/);
     assert.doesNotMatch(engine.submitted.at(-1), /\bCodex\b/);
-    assert.ok((await footer(engine)).join('').includes(`Duet · ${LANGUAGE_TEXT[language].sent}`));
+    assert.ok((await footer(engine)).join('').includes(`DiffTwice · ${LANGUAGE_TEXT[language].sent}`));
 
     save({ phase: 'escalated', round: 2, decision: { action: 'escalate', reason: 'Owner decision', issues: ['C1'] } });
     await engine.tick();
@@ -5820,7 +5841,7 @@ for (const [language, freshLog] of [
   await test(`${language}: agy freshness uses the newest conversation DB or WAL mtime and the saved conversation id`, async () => {
     const agyHome = path.join(tmp, `agy-log-${language}`);
     const logEnv = language === 'en' ? { CODEX_DUET_AGY_HOME: agyHome }
-      : { AGENT_DUET_AGY_HOME: agyHome, CODEX_DUET_AGY_HOME: path.join(tmp, 'unused-legacy-agy-home') };
+      : { DIFFTWICE_AGY_HOME: agyHome, CODEX_DUET_AGY_HOME: path.join(tmp, 'unused-legacy-agy-home') };
     const { engine, sid, write, stateHome } = await languageEngine({ language }, logEnv);
     const threadId = `conversation-${language}`;
     const db = path.join(agyHome, 'conversations', `${threadId}.db`);
@@ -5878,7 +5899,7 @@ await test('agy freshness defaults to HOME/.gemini/antigravity-cli and can use t
 
 await test('agy freshness uses the pending conversation before normalized events arrive', async () => {
   const agyHome = path.join(tmp, 'agy-pending-log');
-  const { engine, sid, write, stateHome } = await languageEngine({ language: 'en' }, { AGENT_DUET_AGY_HOME: agyHome });
+  const { engine, sid, write, stateHome } = await languageEngine({ language: 'en' }, { DIFFTWICE_AGY_HOME: agyHome });
   const threadId = 'pending-conversation';
   const wal = path.join(agyHome, 'conversations', `${threadId}.db-wal`);
   fs.mkdirSync(path.dirname(wal), { recursive: true });
@@ -6114,8 +6135,8 @@ for (const rejectRich of [false, true, 'validation']) {
     assert.deepEqual(lines(byKey(more, 'probes')), ['[▸ agy reproduced bugs in 11 checks]']);
     await engine.press(more, 'fold-probes');
     assert.deepEqual(lines(byKey(await draw(), 'probe-0')), ['C1 · Probe 6.', 'runs a Python script (exit 1)']);
-    assert.equal(engine.atoms.get('agent-duet:expanded')[`${sid}:checks`], true);
-    assert.equal(engine.atoms.get('agent-duet:expanded')[`${sid}:probes`], true);
+    assert.equal(engine.atoms.get('difftwice:expanded')[`${sid}:checks`], true);
+    assert.equal(engine.atoms.get('difftwice:expanded')[`${sid}:probes`], true);
     write({ ...state, kind: 'plan', subject: { path: 'plan.md' }, phase: 'codex-failed', pending: { round: 2, error: 'Connection lost' } });
     await engine.tick();
     const failed = await draw();
@@ -6155,7 +6176,7 @@ for (const rejectRich of [false, 'validation']) {
       else fs.writeFileSync(lock, '42424242');
       await engine.tick();
       const pane = await engine.render('Pane');
-      assert.equal(engine.atoms.get('agent-duet:view').isProcessGone, gone);
+      assert.equal(engine.atoms.get('difftwice:view').isProcessGone, gone);
       if (gone || phase === 'codex-failed') assert.match(paneText(pane), /retry/i);
       assert.equal(byKey(pane, 'needs-a-look'), undefined);
       assert.equal(byKey(pane, 'verification-summary'), undefined);
@@ -6535,7 +6556,7 @@ for (const language of ['auto', 'en', 'ru', 'zh']) {
     assert.doesNotMatch(context, /node "/);
     await engine.bash(`${RUNNER} status --session ${sid}`);
     const hold = (await engine.stop()).block ?? '';
-    assert.ok(hold.startsWith(`agent-duet ${sid}:`), hold);
+    assert.ok(hold.startsWith(`difftwice ${sid}:`), hold);
     assert.match(hold, expected.hold);
     const deny = (await engine.bash('git commit -m test')).deny ?? '';
     assert.match(deny, expected.deny);
@@ -6545,13 +6566,13 @@ for (const language of ['auto', 'en', 'ru', 'zh']) {
     assert.match(footerText, expected.footer);
     await engine.press(await engine.render('Pane'), 'pick-codex-C1');
     const submitted = engine.submitted.at(-1);
-    assert.ok(submitted.startsWith(`agent-duet ${sid}:`), submitted);
+    assert.ok(submitted.startsWith(`difftwice ${sid}:`), submitted);
     assert.match(submitted, expected.decisions);
     assert.match(submitted, expected.codex);
     // Build reverses the roles: siding with Claude keeps the issue open with an owner ruling;
     // siding with Codex withdraws it. The structured flag stays stable in every language.
     write({
-      kind: 'build', round: 2, subject: { repo, worktree: repo, branch: 'agent-duet/localized' },
+      kind: 'build', round: 2, subject: { repo, worktree: repo, branch: 'difftwice/localized' },
       phase: 'escalated', decision: { action: 'escalate', reason: 'Owner decision needed', issues: ['C1', 'C2'] },
     });
     await engine.tick();
@@ -6559,13 +6580,13 @@ for (const language of ['auto', 'en', 'ru', 'zh']) {
     await engine.press(await engine.render('Pane'), 'pick-codex-C2');
     await engine.press(await engine.render('Pane'), 'send-decisions');
     const buildSubmitted = engine.submitted.at(-1);
-    assert.ok(buildSubmitted.startsWith(`agent-duet ${sid}:`), buildSubmitted);
+    assert.ok(buildSubmitted.startsWith(`difftwice ${sid}:`), buildSubmitted);
     assert.match(buildSubmitted, expected.decisions);
     assert.match(buildSubmitted, expected.ownerMarker);
     assert.match(buildSubmitted, /C1:.*owner: true/);
     assert.match(buildSubmitted, /C2:.*status withdrawn, owner: true/);
     if (language === 'en' || language === 'auto') {
-      const commands = await Promise.all(['', 'status', 'sound on', 'stop', 'help'].map((args) => engine.command('duet', args)));
+      const commands = await Promise.all(['', 'status', 'sound on', 'stop', 'help'].map((args) => engine.command('difftwice', args)));
       assert.doesNotMatch([
         pane, band, context, hold, deny, footerText, submitted, buildSubmitted, ...engine.toasts, ...engine.statuses,
         ...engine.suggested, ...commands.map((reply) => reply.text ?? ''),
@@ -6726,7 +6747,7 @@ for (const [language, locale] of Object.entries(localeTables)) {
         const pane = () => engine.render('Pane', { surface: 'terminal', placement: 'inline', bodyColumns, bodyRows: height });
         const firstRows = tree => demoRows(tree, bodyColumns, language).slice(0, height);
         for (const [digit, side, next] of [['1', 'codex', d.change], ['2', 'claude', d.keep]]) {
-          await engine.command('duet', 'demo');
+          await engine.command('difftwice', 'demo');
           const before = await pane();
           const rows = firstRows(before);
           assert.ok(rows[0].includes(d.chip) && rows[0].includes(d.leave), rows.join('\n'));
@@ -6747,7 +6768,7 @@ for (const [language, locale] of Object.entries(localeTables)) {
 
   await test(language + ': only a short inline terminal compacts the demo card', async () => {
     const { engine } = await languageEngine({ language });
-    await engine.command('duet', 'demo');
+    await engine.command('difftwice', 'demo');
     for (const [bodyColumns, threshold] of [[76, 13], [96, 12]]) {
       for (const [surface, placement, bodyRows, compact] of [
         ['terminal', 'inline', threshold - 1, true], ['terminal', 'inline', threshold, false],
@@ -6790,15 +6811,15 @@ await test('the demo matches a three-round code review under the shipped policy 
     review([{ ...crash, status: 'resolved', reply: d.resolved }, { ...bom, status: 'withdrawn' }, phone], 0),
     turn('revise', [phone]),
   ]);
-  const env = { AGENT_DUET_HOME: stateHome, AGENT_DUET_POLICY: path.join(HERE, '..', 'scripts', 'policy.mjs') };
+  const env = { DIFFTWICE_HOME: stateHome, DIFFTWICE_POLICY: path.join(HERE, '..', 'scripts', 'policy.mjs') };
   fs.writeFileSync(path.join(repo, 'a.js'), 'export const a = 6;\n');
-  const start = duet(['start', '--kind', 'code'], '', env);
+  const start = twice(['start', '--kind', 'code'], '', env);
   assert.equal(start.code, 0, start.err);
   const sid = sessionId(start.out);
   const ledger = () => JSON.parse(fs.readFileSync(path.join(stateHome, sid, 'state.json'), 'utf8'));
   const rounds = [ledger()];
   for (const answers of [[{ id: 'C1', action: 'fixed', note: d.fix }, { id: 'C2', action: 'disputed', note: d.quote, choice: 'Keep the reader', plain: 'The file already opens correctly.' }, dispute], [dispute]]) {
-    const reply = duet(['reply', '--session', sid, '--responses', '-'], responses(answers), env);
+    const reply = twice(['reply', '--session', sid, '--responses', '-'], responses(answers), env);
     assert.equal(reply.code, 0, reply.err);
     rounds.push(ledger());
   }
@@ -6812,18 +6833,18 @@ await test('the demo matches a three-round code review under the shipped policy 
   await engine.press(await engine.render('Pane'), 'fold-closed');
   await engine.press(await engine.render('Pane'), `fold-${sid}:C1`);
   const real = await engine.render('Pane');
-  const pending = structuredClone(engine.atoms.get('agent-duet:escalations'));
-  await engine.command('duet', 'demo');
+  const pending = structuredClone(engine.atoms.get('difftwice:escalations'));
+  await engine.command('difftwice', 'demo');
   await engine.hotkey(real, '1');
   await engine.press(real, 'pick-claude-C3');
   assert.deepEqual(engine.submitted, []);
-  assert.deepEqual(engine.atoms.get('agent-duet:escalations'), pending);
+  assert.deepEqual(engine.atoms.get('difftwice:escalations'), pending);
 
   await engine.press(await openDetails(engine), 'fold-closed');
   await engine.press(await engine.render('Pane'), 'fold-:demo::C1');
   const demo = await engine.render('Pane');
   assert.deepEqual(lines(byKey(demo, 'issue-C1')), lines(byKey(real, 'issue-C1')));
-  assert.equal(engine.atoms.get('agent-duet:demo').round, state.round);
+  assert.equal(engine.atoms.get('difftwice:demo').round, state.round);
   assert.ok(paneText(demo).includes(en.roundOf(state.round, state.maxRounds)));
   assert.deepEqual(nodes(demo).filter(n => /^round-\d+$/.test(n.props.key)).map(paneText),
     state.rounds.map(r => en.roundSummary(r.n, '1:00', r.verdict, r.open, '')));
@@ -6847,11 +6868,11 @@ await test('English uses singular and plural, Russian one/few/many, and Chinese 
     [5, 'замечаний', 'раундов'], [11, 'замечаний', 'раундов'], [21, 'замечание', 'раунд'],
   ]) {
     assert.ok(en.bandAuthor(1, 10, n).endsWith(`${n} ${n === 1 ? 'issue' : 'issues'}`));
-    assert.equal(en.toastReviewDone('', n), `agent-duet: review complete in ${n} ${n === 1 ? 'round' : 'rounds'} ✓`);
+    assert.equal(en.toastReviewDone('', n), `difftwice: review complete in ${n} ${n === 1 ? 'round' : 'rounds'} ✓`);
     assert.ok(ru.bandAuthor(1, 10, n).endsWith(`${n} ${issueWord}`));
-    assert.equal(ru.toastReviewDone('', n), `agent-duet: ревью завершено за ${n} ${roundWord} ✓`);
+    assert.equal(ru.toastReviewDone('', n), `difftwice: ревью завершено за ${n} ${roundWord} ✓`);
     assert.ok(zh.bandAuthor(1, 10, n).endsWith(`${n} 个问题`));
-    assert.equal(zh.toastReviewDone('', n), `agent-duet: 审查完成，共 ${n} 轮 ✓`);
+    assert.equal(zh.toastReviewDone('', n), `difftwice: 审查完成，共 ${n} 轮 ✓`);
   }
 });
 
@@ -6870,8 +6891,8 @@ await test('durations and the age of Codex messages use each language’s units 
   }
 });
 
-await testCommitPane({ test, languageEngine, ago, paneText, byKey, waitFor, repo, elsewhere, DUET });
-await testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, DUET, git, duet, scriptCodex, turn, sessionId });
+await testCommitPane({ test, languageEngine, ago, paneText, byKey, waitFor, repo, elsewhere, TWICE });
+await testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, TWICE, git, twice, scriptCodex, turn, sessionId });
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${passed} mod tests passed`);

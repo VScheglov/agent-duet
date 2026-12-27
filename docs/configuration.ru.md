@@ -7,19 +7,19 @@
 В Claude Code:
 
 ```
-/plugin install agent-duet --marketplace VScheglov/agent-duet
+/plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
 Или из оболочки:
 
 ```bash
-claude plugin install agent-duet --marketplace VScheglov/agent-duet
+claude plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
 ### Что нужно
 
 - Claude Code 2.1.300 или новее.
-- Установленный движок, в котором выполнен вход: [Codex CLI](https://github.com/openai/codex) с `codex` в `PATH` или agy (Antigravity CLI, проверено с 1.5.10) с `agy` в `PATH`. Другой бинарник задают `AGENT_DUET_CODEX_BIN` или `AGENT_DUET_AGY_BIN`.
+- Установленный движок, в котором выполнен вход: [Codex CLI](https://github.com/openai/codex) с `codex` в `PATH` или agy (Antigravity CLI, проверено с 1.5.10) с `agy` в `PATH`. Другой бинарник задают `DIFFTWICE_CODEX_BIN` или `DIFFTWICE_AGY_BIN`.
 - Для сборки в проекте, которого Codex ещё не знает, нужен Codex CLI 0.169 или новее.
 - Node.js 22 или новее: раннер написан на Node.
 - git для режимов code и build.
@@ -38,9 +38,9 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 Команда `/plugin install` спросит `Add marketplace?`: ответь `y` и выбери область. С областью user плагин работает во всех проектах.
 
-В приложении Claude, где `/plugin` не работает: нажми **+** рядом с полем ввода, затем **Plugins**, **Add marketplace** с `VScheglov/agent-duet` и **Add plugin**.
+В приложении Claude, где `/plugin` не работает: нажми **+** рядом с полем ввода, затем **Plugins**, **Add marketplace** с `VScheglov/difftwice` и **Add plugin**.
 
-Если `/agent-duet` и `/duet` после установки не видны, открой новую сессию или выполни `/reload-plugins`. Полное имя команды скилла `/agent-duet:agent-duet`; короткое `/agent-duet` работает, пока это имя не заняла другая команда.
+Если `/difftwice:run` и `/difftwice` после установки не видны, открой новую сессию или выполни `/reload-plugins`. `/difftwice:run` запускает работу, `/difftwice` открывает панель. Если команду `/difftwice` уже занял другой скилл или плагин, панель отзывается на `/difftwice-pane`.
 
 ### Сессии без участия пользователя
 
@@ -54,42 +54,50 @@ claude plugin install agent-duet --marketplace VScheglov/agent-duet
 
 ## Переменные окружения
 
-Используй имена `AGENT_DUET_*` из таблицы. Старые `CODEX_DUET_*` тоже работают; если заданы оба имени, побеждает новое, даже с пустым значением. Собственные `CODEX_HOME` и `~/.codex` у Codex не меняются.
+Используй имена `DIFFTWICE_*` из таблицы. Прежние `AGENT_DUET_*` и `CODEX_DUET_*` тоже работают; если заданы несколько имён, побеждает самое новое, даже с пустым значением. Собственные `CODEX_HOME` и `~/.codex` у Codex не меняются.
 
 | Переменная | Назначение |
 |---|---|
-| `AGENT_DUET_ENGINE` | Движок при старте: `codex` или `agy` (по умолчанию `codex`) |
-| `AGENT_DUET_LANGUAGE` | Язык движка в новых сессиях (`en`, `ru` или `zh`). Если значение пустое или состоит из пробельных символов, используется язык панели. Опция `start --language` имеет приоритет над переменной |
-| `AGENT_DUET_MODEL`, `AGENT_DUET_EFFORT` | Модель и уровень для движка по умолчанию. Второй движок берёт свои настройки. См. [Как выбрать модель](engines.ru.md#как-выбрать-модель) |
-| `AGENT_DUET_TIMEOUT_MIN` | Лимит на ход движка в минутах (по умолчанию 0, без лимита) |
-| `AGENT_DUET_TIMEOUT_MS` | Переопределяет лимит в миллисекундах (в основном для тестов) |
-| `AGENT_DUET_KILL_GRACE_MS` | Задержка между SIGTERM и SIGKILL или между выходом и закрытием потоков (по умолчанию 5000 мс) |
-| `AGENT_DUET_MAX_PARALLEL` | Сколько ходов движков идут на машине одновременно (по умолчанию 10); остальные ждут в очереди |
-| `AGENT_DUET_QUEUE_POLL_MS` | Период опроса очереди (по умолчанию 3000 мс) |
-| `AGENT_DUET_SANDBOX` | Песочница по умолчанию (`inherit`) |
-| `AGENT_DUET_HOME` | Каталог сессий, используется как задан; по умолчанию `$XDG_STATE_HOME/agent-duet` или `~/.local/state/agent-duet` |
-| `AGENT_DUET_POLICY` | Другой файл политики (так устроены тесты) |
-| `AGENT_DUET_CODEX_BIN` | Бинарник Codex (по умолчанию `codex`) |
-| `AGENT_DUET_AGY_BIN` | Бинарник agy (по умолчанию `agy`) |
-| `AGENT_DUET_AGY_HOME` | Где плагин читает настройки и журналы agy (по умолчанию `~/.gemini/antigravity-cli`); не перенаправляет CLI и не меняет `HOME` |
+| `DIFFTWICE_ENGINE` | Движок при старте: `codex` или `agy` (по умолчанию `codex`) |
+| `DIFFTWICE_LANGUAGE` | Язык движка в новых сессиях (`en`, `ru` или `zh`). Если значение пустое или состоит из пробельных символов, используется язык панели. Опция `start --language` имеет приоритет над переменной |
+| `DIFFTWICE_MODEL`, `DIFFTWICE_EFFORT` | Модель и уровень для движка по умолчанию. Второй движок берёт свои настройки. См. [Как выбрать модель](engines.ru.md#как-выбрать-модель) |
+| `DIFFTWICE_TIMEOUT_MIN` | Лимит на ход движка в минутах (по умолчанию 0, без лимита) |
+| `DIFFTWICE_TIMEOUT_MS` | Переопределяет лимит в миллисекундах (в основном для тестов) |
+| `DIFFTWICE_KILL_GRACE_MS` | Задержка между SIGTERM и SIGKILL или между выходом и закрытием потоков (по умолчанию 5000 мс) |
+| `DIFFTWICE_MAX_PARALLEL` | Сколько ходов движков идут на машине одновременно (по умолчанию 10); остальные ждут в очереди |
+| `DIFFTWICE_QUEUE_POLL_MS` | Период опроса очереди (по умолчанию 3000 мс) |
+| `DIFFTWICE_SANDBOX` | Песочница по умолчанию (`inherit`) |
+| `DIFFTWICE_HOME` | Каталог сессий, используется как задан; по умолчанию `$XDG_STATE_HOME/difftwice` или `~/.local/state/difftwice` |
+| `DIFFTWICE_POLICY` | Другой файл политики (так устроены тесты) |
+| `DIFFTWICE_CODEX_BIN` | Бинарник Codex (по умолчанию `codex`) |
+| `DIFFTWICE_AGY_BIN` | Бинарник agy (по умолчанию `agy`) |
+| `DIFFTWICE_AGY_HOME` | Где плагин читает настройки и журналы agy (по умолчанию `~/.gemini/antigravity-cli`); не перенаправляет CLI и не меняет `HOME` |
 
-Если Git видит `AGENT_DUET_HOME` в рабочем дереве проекта (для build — исходного репозитория), раннер откажется начать или продолжить сессию, поскольку в ревью попадут промпты, логи и отчёты. Добавь каталог в `.gitignore` или `.git/info/exclude` либо укажи в `AGENT_DUET_HOME` путь за пределами репозитория. Для каталога внутри служебных данных Git, например `.git/agent-duet`, правило игнорирования не нужно. Для `--untrusted` укажи `AGENT_DUET_HOME` за пределами всех репозиториев Git. Каталог внутри `.git` тоже не подходит.
+Если Git видит `DIFFTWICE_HOME` в рабочем дереве проекта (для build — исходного репозитория), раннер откажется начать или продолжить сессию, поскольку в ревью попадут промпты, логи и отчёты. Добавь каталог в `.gitignore` или `.git/info/exclude` либо укажи в `DIFFTWICE_HOME` путь за пределами репозитория. Для каталога внутри служебных данных Git, например `.git/difftwice`, правило игнорирования не нужно. Для `--untrusted` укажи `DIFFTWICE_HOME` за пределами всех репозиториев Git. Каталог внутри `.git` тоже не подходит.
 
-## Переход с codex-duet
+## Переход с agent-duet
 
-До версии 0.12.0 плагин назывался codex-duet. Всё переходит без ручных шагов:
+До версии 0.13.0 плагин назывался codex-duet, до 0.25.0 — agent-duet. Установи DiffTwice и удали старый плагин: если включены оба, рядом работают две панели и две защиты от коммита.
 
-- **Сессии.** При первом вызове раннер переносит старый каталог состояния по умолчанию (`…/codex-duet`, обычно `~/.local/state/codex-duet`) в новый (`…/agent-duet`) и оставляет на старом месте симлинк, чтобы старые абсолютные пути продолжали работать, например у запущенных процессов и у worktree старых build. Если оба каталога существуют, используется только новый. Каталог, явно заданный через `AGENT_DUET_HOME` или `CODEX_DUET_HOME`, никогда не переносится. Рядом с сессиями мод хранит язык интерфейса (`pane-language` и `.pane-languages/`) и файл следа для отладки (`.ui-trace.json`). Если перенос прервался, следующий запуск восстанавливает недостающую ссылку.
-- **Переменные окружения.** Имена `CODEX_DUET_*` продолжают работать; см. [Переменные окружения](#переменные-окружения).
-- **Ветки.** Ветки build с именами `codex-duet/<id>` по-прежнему распознаются; новые называются `agent-duet/<id>`.
-- **Состояние панели.** Claude Code хранит состояние мода между горячими перезагрузками. Твои настройки, выбранная задача, решения, отмеченные в панели, и развёрнутые замечания переносятся из codex-duet один раз; собственные настройки agent-duet имеют приоритет.
-- **Язык.** Язык, сохранённый для codex-duet, используется, пока ты не настроишь agent-duet, в том числе явным выбором `auto`.
+```bash
+claude plugin install difftwice --marketplace VScheglov/difftwice
+claude plugin uninstall agent-duet@agent-duet
+```
+
+Для копии в `~/.claude/skills` достаточно `git pull`, папку переименовывать не нужно. Остальное переходит само:
+
+- **Команды.** Вместо `/agent-duet code` теперь `/difftwice:run code`, вместо `/duet` — `/difftwice`.
+- **Сессии.** Они остаются на месте, обычно в `~/.local/state/agent-duet`, и новые сохраняются рядом с ними. Каталог `~/.local/state/difftwice` появляется только при новой установке. Если есть оба каталога, DiffTwice читает свой. Рядом с сессиями мод хранит язык интерфейса (`pane-language` и `.pane-languages/`) и файл следа для отладки (`.ui-trace.json`).
+- **Сборки.** Начатая раньше сборка сохраняет ветку `agent-duet/<id>` или `codex-duet/<id>`, её можно проверить, завершить или отбросить как прежде. Новые ветки называются `difftwice/<id>`.
+- **Переменные окружения.** Имена `AGENT_DUET_*` и `CODEX_DUET_*` продолжают работать; см. [Переменные окружения](#переменные-окружения).
+- **Настройки панели и язык.** Твои настройки и язык, выбранный для старого плагина, действуют, пока ты не изменишь их в DiffTwice, в том числе явным выбором `auto`.
+- **Правила разрешений.** В сохранённом правиле для раннера указан старый путь. Разреши новый, когда Claude Code спросит, или [добавь правило сам](security.ru.md#что-работает-в-твоих-сессиях).
 
 ## Отключить или удалить
 
 ```bash
-claude plugin disable agent-duet@agent-duet
-claude plugin uninstall agent-duet@agent-duet
+claude plugin disable difftwice@difftwice
+claude plugin uninstall difftwice@difftwice
 ```
 
-Клон в `~/.claude/skills` отключается так же, с именем `agent-duet@skills-dir`, а удаляется вместе с папкой.
+Клон в `~/.claude/skills` отключается так же, с именем `difftwice@skills-dir`, а удаляется вместе с папкой.

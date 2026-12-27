@@ -28,9 +28,9 @@ Codex 接受目录中的显示名称，例如 `--model "GPT-6.1 Terra"`。若 `c
 | 范围 | 做法 |
 |---|---|
 | 单次审查、构建或审计 | 告诉 Claude，例如“让 Codex 审查，用 GPT-6.1-Sol，high 级别”。轮次之间也可以更换 |
-| 所有会话 | 设置 `AGENT_DUET_MODEL` 和 `AGENT_DUET_EFFORT`。它们作用于默认引擎，即 `AGENT_DUET_ENGINE`，未设置时为 Codex。另一个引擎仍使用自身设置 |
+| 所有会话 | 设置 `DIFFTWICE_MODEL` 和 `DIFFTWICE_EFFORT`。它们作用于默认引擎，即 `DIFFTWICE_ENGINE`，未设置时为 Codex。另一个引擎仍使用自身设置 |
 | 单个项目 | 在项目的 `.codex/config.toml` 中设置 `model` 和 `model_reasoning_effort`。Codex 只在你信任的项目中读取该文件 |
-| 审查和构建使用不同模型 | 没有单独的设置。可以每次告诉 Claude，也可以把规则写进你的 `CLAUDE.md`，例如“agent-duet：构建用 GPT-6.1-Sol，审查用 GPT-6.3-Astra” |
+| 审查和构建使用不同模型 | 没有单独的设置。可以每次告诉 Claude，也可以把规则写进你的 `CLAUDE.md`，例如“DiffTwice：构建用 GPT-6.1-Sol，审查用 GPT-6.3-Astra” |
 
 如果只指定 Codex 模型，推理级别仍取自你的设置。若设置为 `max`，这一轮就以 `max` 运行。想缩短一轮的时间，请指定较低的级别。
 
@@ -53,7 +53,7 @@ Claude 使用你在 Claude Code 窗口中选择的模型。
 
 若网络故障导致无法查询目录，运行器会跳过目录校验并说明原因。只指定级别时，运行器会读取 `settings.json`，也支持带 UTF-8 BOM 的文件。提示会区分模型缺失、模型未知和设置无法读取。五个级别名称仍会校验。
 
-`AGENT_DUET_AGY_HOME` 指定插件读取 agy 设置和对话日志的目录（默认 `~/.gemini/antigravity-cli`）。它不会重定向 agy 本身：请设为 agy 实际使用的目录。登录仍使用你真实的 `HOME`。
+`DIFFTWICE_AGY_HOME` 指定插件读取 agy 设置和对话日志的目录（默认 `~/.gemini/antigravity-cli`）。它不会重定向 agy 本身：请设为 agy 实际使用的目录。登录仍使用你真实的 `HOME`。
 
 ### 选择 Codex 模型
 

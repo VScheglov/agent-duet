@@ -28,9 +28,9 @@ By default each engine uses the model and effort from its own settings. To chang
 | For | Do this |
 |---|---|
 | One review, build or audit | Tell Claude, for example “have Codex review this with GPT-6.1-Sol at high effort”. You can switch between rounds |
-| Every session | Set `AGENT_DUET_MODEL` and `AGENT_DUET_EFFORT`. They apply to the default engine: `AGENT_DUET_ENGINE`, or Codex if it is not set. The other engine keeps its own settings |
+| Every session | Set `DIFFTWICE_MODEL` and `DIFFTWICE_EFFORT`. They apply to the default engine: `DIFFTWICE_ENGINE`, or Codex if it is not set. The other engine keeps its own settings |
 | One project | Set `model` and `model_reasoning_effort` in the project's `.codex/config.toml`. Codex reads this file only in projects you trust |
-| Different models for reviews and builds | There is no separate setting. Tell Claude each time or keep the rule in your `CLAUDE.md`, for example “agent-duet: build with GPT-6.1-Sol, review with GPT-6.3-Astra” |
+| Different models for reviews and builds | There is no separate setting. Tell Claude each time or keep the rule in your `CLAUDE.md`, for example “difftwice: build with GPT-6.1-Sol, review with GPT-6.3-Astra” |
 
 If you name only a Codex model, the effort still comes from your settings. When that is `max`, the round runs at `max`. Name a lower effort for a shorter round.
 
@@ -53,7 +53,7 @@ The runner fetches `agy models` at start and on an explicit model or effort chan
 
 A network failure skips catalog validation with a note. For an effort-only choice the runner reads `settings.json`, including files with a UTF-8 BOM. The note identifies a missing model, an unknown model or unreadable settings. The five effort names are still checked.
 
-`AGENT_DUET_AGY_HOME` tells the plugin where to read agy's settings and conversation logs (default `~/.gemini/antigravity-cli`). It does not redirect agy itself: set it to the directory agy actually uses. Sign-in keeps your real `HOME`.
+`DIFFTWICE_AGY_HOME` tells the plugin where to read agy's settings and conversation logs (default `~/.gemini/antigravity-cli`). It does not redirect agy itself: set it to the directory agy actually uses. Sign-in keeps your real `HOME`.
 
 ### Choosing a Codex model
 

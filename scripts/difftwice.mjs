@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// agent-duet runner. A plan or file review can use a second turn to clarify an empty revise verdict.
+// difftwice runner. A plan or file review can use a second turn to clarify an empty revise verdict.
 // Codex reviews with the owner's own Codex setup, sandbox included unless --sandbox says
 // otherwise; Claude answers every issue; scripts/policy.mjs decides whether to go on.
-// All state lives in $AGENT_DUET_HOME/<session>/ (default ~/.local/state/agent-duet).
+// All state lives in $DIFFTWICE_HOME/<session>/ (default ~/.local/state/difftwice).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { answerLocation, isJSON, parseAnswer, renderAnswer } from './answers.mjs';
@@ -20,7 +20,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { confirmVerification, issueRecheck, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
 import { checkQuotes, quoteCheckLine, recitesQuote } from './quotes.mjs';
-import { claimSessionDir, duetEnv, stateRoot } from './config.mjs';
+import { claimSessionDir, settingName, stateRoot, twiceEnv } from './config.mjs';
 import { AGY_BIN, AGY_READ_ONLY, EFFORTS as AGY_EFFORTS, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -33,16 +33,16 @@ const BUILD_SCHEMA = path.join(ROOT, 'schemas', 'build.schema.json');
 const AUDIT_SCHEMA = path.join(ROOT, 'schemas', 'audit.schema.json');
 const PROMPTS = path.join(ROOT, 'prompts');
 let STATE_HOME; // resolved in main so migration errors use the runner's normal error reporting
-const CODEX_BIN = duetEnv('CODEX_BIN') || 'codex';
+const CODEX_BIN = twiceEnv('CODEX_BIN') || 'codex';
 const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const COMMAND_STARTED = new Date(Date.now() - process.uptime() * 1000).toISOString();
 const CLAUDE_SESSION = process.env.CLAUDE_CODE_SESSION_ID || null; // set by Claude Code in every Bash call
 const MODEL_RE = /^[\w.:/-]+$/;
 const EFFORT_RE = /^[a-z]+$/;
-const POLICY = duetEnv('POLICY') || path.join(ROOT, 'scripts', 'policy.mjs');
+const POLICY = twiceEnv('POLICY') || path.join(ROOT, 'scripts', 'policy.mjs');
 
 const EMBED_LIMIT = 150_000; // max chars of subject content or diff inlined into one prompt
-const KILL_GRACE_MS = Number(duetEnv('KILL_GRACE_MS')) || 5000; // SIGTERM → SIGKILL, exit → pipes closed
+const KILL_GRACE_MS = Number(twiceEnv('KILL_GRACE_MS')) || 5000; // SIGTERM → SIGKILL, exit → pipes closed
 const SETTINGS_POLL_MS = 3000; // a running turn's log is read for its model and settings this often,
 const SETTINGS_LOOKS = 20; // this many times at most, and once more when the turn is over
 const KINDS = ['plan', 'code', 'file', 'build', 'audit'];
@@ -85,9 +85,9 @@ function prunePaneLanguages(dir) {
 }
 
 function startLanguage(option, readOnly = false) {
-  const configured = process.env.AGENT_DUET_LANGUAGE;
+  const configured = process.env.DIFFTWICE_LANGUAGE;
   const env = configured?.trim() ? configured : undefined;
-  for (const [source, value] of [['--language', option], ['AGENT_DUET_LANGUAGE', env]]) {
+  for (const [source, value] of [['--language', option], ['DIFFTWICE_LANGUAGE', env]]) {
     if (value !== undefined && !Object.hasOwn(LANGUAGES, value)) {
       throw new UsageError(`${source} must be one of: en, ru, zh`);
     }
@@ -100,7 +100,7 @@ function startLanguage(option, readOnly = false) {
       if (CLAUDE_SESSION && plainSessionId(CLAUDE_SESSION)) files.unshift(path.join(published, CLAUDE_SESSION));
     }
   } catch {} // A pane setting is optional, even in a read-only home.
-  if (option !== undefined || env !== undefined) return { language: option ?? env, source: option ? '--language' : 'AGENT_DUET_LANGUAGE' };
+  if (option !== undefined || env !== undefined) return { language: option ?? env, source: option ? '--language' : 'DIFFTWICE_LANGUAGE' };
   for (const file of files) {
     try {
       const stat = fs.lstatSync(file);
@@ -132,8 +132,8 @@ const USAGE = `Usage: "${COMMAND_PATH}" <command> [options]
   For external code or documents: --untrusted (Codex reviews and audits only, read-only).
   For code reviews only: --allow-secrets on start, reply or retry with the owner's permission.
   All starts take [--engine codex|agy] [--model <name>] [--effort <level>] [--timeout-min 0]
-          (engine: AGENT_DUET_ENGINE, else codex; timeout: minutes per turn, 0 means no limit)
-          [--language en|ru|zh] (default: AGENT_DUET_LANGUAGE, then the pane language)
+          (engine: DIFFTWICE_ENGINE, else codex; timeout: minutes per turn, 0 means no limit)
+          [--language en|ru|zh] (default: DIFFTWICE_LANGUAGE, then the pane language)
   Except for audits: [--max-rounds 10] [--sandbox inherit|read-only|workspace-write|danger-full-access]
           (inherit, the default: a review keeps the engine's own permissions; a Codex build asks for workspace-write unless your config sets a mode)
   reply   --responses <file>|- [--session <id>] [--max-rounds <n>]     (review sessions)
@@ -177,7 +177,7 @@ function unsupportedOption(cmd, key, sessionId) {
   let session;
   if (allowed.includes('session')) {
     try {
-      STATE_HOME = stateRoot({ readOnly: true });
+      STATE_HOME = stateRoot();
       session = resolveSession(sessionId, { readOnly: true });
     } catch {}
   }
@@ -246,10 +246,10 @@ function checkSandbox(value) {
   return value;
 }
 
-const defaultSandbox = () => duetEnv('SANDBOX') || 'inherit';
+const defaultSandbox = () => twiceEnv('SANDBOX') || 'inherit';
 const sandboxConflict = (engine, sandbox, catalog) =>
   engine === 'codex' && sandbox !== 'inherit' ? (catalog ?? codexCatalog()).permissions : null;
-const startTimeout = option => toCount(option ?? duetEnv('TIMEOUT_MIN') ?? 0, 'timeout-min');
+const startTimeout = option => toCount(option ?? twiceEnv('TIMEOUT_MIN') ?? 0, 'timeout-min');
 
 function checkToken(value, name, re) {
   if (value == null || value === '') return null;
@@ -315,10 +315,9 @@ function keepDefault(st, key, value) {
   (st.codex.usedDefaults ??= {})[key] = { configured: codexCatalog().defaults[key], value };
 }
 
-const defaultEngine = () => duetEnv('ENGINE') || 'codex';
+const defaultEngine = () => twiceEnv('ENGINE') || 'codex';
 // A model name fits one engine, so these variables apply to the default engine. The other one keeps its own settings.
-const engineOverrides = engine => engine === defaultEngine() ? { model: duetEnv('MODEL'), effort: duetEnv('EFFORT') } : {};
-const envSource = key => process.env[`AGENT_DUET_${key}`] != null ? `AGENT_DUET_${key}` : `CODEX_DUET_${key}`;
+const engineOverrides = engine => engine === defaultEngine() ? { model: twiceEnv('MODEL'), effort: twiceEnv('EFFORT') } : {};
 const listedModels = models => models.filter(m => m.isListed && MODEL_RE.test(m.slug)).map(m => m.slug);
 
 // Keep effective values separate from explicit overrides: config defaults can
@@ -652,7 +651,7 @@ function resolveSession(id, options) {
   if (id !== undefined) return loadState(id, options);
   const here = fs.realpathSync(process.cwd());
   const matches = allSessions(options).filter((s) => covers(s, here));
-  if (!matches.length) throw new UsageError(`no agent-duet session for this directory; pass --session <id> (see: "${COMMAND_PATH}" list --all)`);
+  if (!matches.length) throw new UsageError(`no difftwice session for this directory; pass --session <id> (see: "${COMMAND_PATH}" list --all)`);
   if (matches.length > 1) throw new UsageError(`multiple sessions match this directory: ${matches.map((s) => s.id).join(', ')}. Pass --session <id>`);
   return matches[0];
 }
@@ -688,9 +687,11 @@ function identity(pid) {
 
 function runnerPid(pid, id) {
   const cmd = identity(pid)?.command ?? '';
-  const match = /^(.+?)\s+(.+?duet\.mjs)\s+(start|retry|reply|review|verify|finish|discard|report)(?:\s+(.*))?$/s.exec(cmd);
+  // A round started before the rename runs scripts/duet.mjs from this same folder.
+  const match = /^(.+?)\s+(.+?(?:difftwice|duet)\.mjs)\s+(start|retry|reply|review|verify|finish|discard|report)(?:\s+(.*))?$/s.exec(cmd);
   return match && /(?:^|\/)node(?:js)?$/.test(match[1])
-    && (match[2] === 'scripts/duet.mjs' || realPath(match[2]) === SELF)
+    && (match[2] === 'scripts/difftwice.mjs' || realPath(match[2]) === SELF
+      || (path.basename(match[2]) === 'duet.mjs' && realPath(path.dirname(match[2])) === path.dirname(SELF)))
     && [...(match[4] ?? '').matchAll(/(?:^|\s)--session\s+(\S+)/g)].every(m => m[1] === id);
 }
 
@@ -839,15 +840,15 @@ async function stopOrphan(st) {
 
 // open(2) on macOS and the BSDs takes an exclusive flock atomically with O_EXLOCK, and the kernel
 // drops it when the process dies: a crashed run leaves no lock that anyone has to break.
-const O_EXLOCK = duetEnv('TEST_PORTABLE') !== '1' && ['darwin', 'freebsd', 'openbsd', 'netbsd'].includes(process.platform) ? 0x20 : 0;
+const O_EXLOCK = twiceEnv('TEST_PORTABLE') !== '1' && ['darwin', 'freebsd', 'openbsd', 'netbsd'].includes(process.platform) ? 0x20 : 0;
 
-// One agent-duet call per session at a time, held from loading the state to writing it back.
+// One difftwice call per session at a time, held from loading the state to writing it back.
 // The file also carries the holder's pid, for `status` and the UI.
 function acquireLock(id) {
   const file = lockFile(id);
   const busy = () => {
     const pid = lockOwner(id);
-    return new BusySessionError(`session ${id} is busy: another agent-duet call is running${pid ? ` (pid ${pid})` : ''}; wait for it to finish`);
+    return new BusySessionError(`session ${id} is busy: another difftwice call is running${pid ? ` (pid ${pid})` : ''}; wait for it to finish`);
   };
   if (O_EXLOCK) {
     let fd;
@@ -870,7 +871,7 @@ function acquireLock(id) {
   const held = pid => {
     if (!isAlive(pid)) return false;
     const owner = identity(pid);
-    return !owner || /duet\.mjs(?:\s|$)/.test(owner.command);
+    return !owner || /difftwice\.mjs(?:\s|$)/.test(owner.command);
   };
   // Two simultaneous claimants can both back off. Give the other
   // claimant time to leave its short publication section before retrying.
@@ -890,8 +891,8 @@ function acquireLock(id) {
 // the owner's whole MCP set and spends the same quota. A turn holds a slot, a kernel lock on a slot file,
 // or a pid file, while Codex works. A slot frees when the turn ends or its process dies. Waiting turns go in the
 // order they queued: each waits with a ticket named by its queue time and holding its pid.
-const MAX_PARALLEL = Math.max(1, Number(duetEnv('MAX_PARALLEL')) || 10);
-const QUEUE_POLL_MS = Number(duetEnv('QUEUE_POLL_MS')) || 3000;
+const MAX_PARALLEL = Math.max(1, Number(twiceEnv('MAX_PARALLEL')) || 10);
+const QUEUE_POLL_MS = Number(twiceEnv('QUEUE_POLL_MS')) || 3000;
 const slotDir = () => path.join(STATE_HOME, '.slots');
 const ticketDir = () => path.join(STATE_HOME, '.queue');
 // An older runner may have opened a file but not written the pid yet.
@@ -946,7 +947,7 @@ function liveTickets() {
   });
 }
 
-const STOPPED = 'stopped on request (pane or `duet.mjs stop`)';
+const STOPPED = 'stopped on request (pane or `difftwice.mjs stop`)';
 
 function consumeStop(st) {
   const request = path.join(sessionDir(st.id), 'stop.json');
@@ -971,9 +972,9 @@ async function cmdStop(o) {
   const st = loadState(o.session);
   const p = st.pending;
   const key = st.phase === 'queued' ? 'queuedAt' : 'startedAt';
-  const expected = duetEnv('STOP_ATTEMPT');
+  const expected = twiceEnv('STOP_ATTEMPT');
   const nothing = () => {
-    console.error(`agent-duet ${st.id}: nothing to stop for this attempt`);
+    console.error(`difftwice ${st.id}: nothing to stop for this attempt`);
     process.exitCode = 3;
   };
   if (!['queued', 'awaiting-codex'].includes(st.phase) || !p?.stopRequests || !p[key]
@@ -999,7 +1000,7 @@ async function cmdStop(o) {
   const file = path.join(sessionDir(st.id), 'stop.json');
   const tmp = file + '.' + crypto.randomUUID();
   fs.writeFileSync(tmp, JSON.stringify({ round: p.round, [key]: p[key], requestedAt: now(),
-    source: expected ? 'pane' : 'duet.mjs stop', cwd: process.cwd(), pid: process.pid }));
+    source: expected ? 'pane' : 'difftwice.mjs stop', cwd: process.cwd(), pid: process.pid }));
   fs.renameSync(tmp, file);
   const until = Date.now() + KILL_GRACE_MS + 20_000;
   while (Date.now() < until) {
@@ -1007,17 +1008,17 @@ async function cmdStop(o) {
     const current = loadState(st.id, { readOnly: true });
     const same = current.pending?.round === p.round && current.pending[key] === p[key];
     if (same && current.phase === 'codex-failed' && current.pending.error === STOPPED) {
-      console.log(`agent-duet ${st.id}: stopped round ${p.round} on request`);
+      console.log(`difftwice ${st.id}: stopped round ${p.round} on request`);
       for (const line of await worktreeWarnings(current)) console.log(line);
       return;
     }
     if (!same || !['queued', 'awaiting-codex'].includes(current.phase)) {
-      console.error(`agent-duet ${st.id}: nothing to stop; this attempt already ended`);
+      console.error(`difftwice ${st.id}: nothing to stop; this attempt already ended`);
       process.exitCode = 3;
       return;
     }
   }
-  console.error(`agent-duet ${st.id}: stop not acknowledged in time`);
+  console.error(`difftwice ${st.id}: stop not acknowledged in time`);
   process.exitCode = 4;
 }
 
@@ -1143,10 +1144,10 @@ function guardStateHome(cwd) {
     && !git(['--literal-pathspecs', 'ls-files', '--cached', '-z', '--', rel], { cwd: repo }).stdout) return;
   throw new UsageError(`Git can see the state directory ${root}. Session files would enter the reviewed content. `
     + 'Add the directory to .gitignore or .git/info/exclude and make sure its files are untracked, '
-    + 'or point AGENT_DUET_HOME outside the repository.');
+    + 'or point DIFFTWICE_HOME outside the repository.');
 }
 
-const REF_ROOT = 'refs/agent-duet';
+const REF_ROOTS = ['refs/difftwice', 'refs/agent-duet']; // the first is written, the others only read and cleaned up
 const REF_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const snapshotWarnings = new Set();
 const snapshotRepo = (st) => st.subject.repo ?? st.cwd;
@@ -1155,11 +1156,11 @@ const snapshotRepo = (st) => st.subject.repo ?? st.cwd;
 function refOwners() {
   const root = realPath(STATE_HOME);
   const legacy = path.join(path.dirname(root), 'codex-duet');
-  // stateRoot() can rename this directory and leave the old name as a link.
+  // Versions 0.13.0 to 0.24.1 renamed this directory and left the old name as a link.
   const homes = path.basename(root) === 'agent-duet' && realPath(legacy) === root ? [root, legacy] : [root];
   return homes.map((dir) => crypto.createHash('sha256').update(dir).digest('hex'));
 }
-const refPrefix = (id, owner) => `${REF_ROOT}/${id}/${owner}`;
+const refPrefixes = (id) => REF_ROOTS.flatMap((ref) => refOwners().map((owner) => `${ref}/${id}/${owner}`));
 
 function snapshotRefGit(cwd, args) {
   try {
@@ -1173,7 +1174,7 @@ function snapshotRefGit(cwd, args) {
 function retainSnapshot(st, round, tree) {
   // A fresh retry can submit a different tree for the same round. Keep the
   // previous attempt anchored even if saving the new pending state fails.
-  const ref = `${refPrefix(st.id, refOwners()[0])}/r${round}-${tree}`;
+  const ref = `${refPrefixes(st.id)[0]}/r${round}-${tree}`;
   snapshotRefGit(snapshotRepo(st), ['update-ref', '--no-deref', ref, tree]);
   return ref;
 }
@@ -1183,8 +1184,8 @@ function snapshotRefs(cwd, prefix) {
 }
 
 function removeSnapshotRefs(cwd, id) {
-  for (const owner of refOwners()) {
-    for (const ref of snapshotRefs(cwd, refPrefix(id, owner))) snapshotRefGit(cwd, ['update-ref', '--no-deref', '-d', ref]);
+  for (const prefix of refPrefixes(id)) {
+    for (const ref of snapshotRefs(cwd, prefix)) snapshotRefGit(cwd, ['update-ref', '--no-deref', '-d', ref]);
   }
 }
 
@@ -1196,7 +1197,7 @@ function restoreSnapshotRefs(st) {
   if (st.approval?.by === 'owner') snapshots.push([st.approval.round, st.approval.tree]);
   if (st.pending?.snapshot?.tree) snapshots.push([st.pending.round, st.pending.snapshot.tree]);
   if (!snapshots.length) return;
-  const prefixes = refOwners().map((owner) => refPrefix(st.id, owner) + '/');
+  const prefixes = refPrefixes(st.id).map((prefix) => prefix + '/');
   const pinned = new Set(snapshotRefGit(snapshotRepo(st), ['for-each-ref', '--format=%(objectname)', ...prefixes]).split('\n'));
   for (const [round, tree] of snapshots) {
     if (!tree || pinned.has(tree) || !snapshotExists(st, tree)) continue;
@@ -1212,7 +1213,7 @@ function pruneSnapshotRefs(cwd) {
   } catch { return; }
   const owners = refOwners();
   const ids = new Set();
-  for (const ref of snapshotRefs(cwd, REF_ROOT)) {
+  for (const ref of REF_ROOTS.flatMap((ref) => snapshotRefs(cwd, ref))) {
     const [, , id, home] = ref.split('/');
     if (owners.includes(home) && /^[\w-]+$/.test(id)) ids.add(id);
   }
@@ -1961,7 +1962,7 @@ const gitCommand = st => st.untrusted ? `git -C ${shellQuote(st.cwd)}` : 'git';
 function snapshotCopyNote(repo, tree) {
   const command = [
     `(cd ${shellQuote(repo)}`,
-    'review_tmp=$(mktemp -d "${TMPDIR:-/tmp}/duet-review.XXXXXXXX")',
+    'review_tmp=$(mktemp -d "${TMPDIR:-/tmp}/difftwice-review.XXXXXXXX")',
     'mkdir "$review_tmp/tree"',
     'export GIT_INDEX_FILE="$review_tmp/index"',
     `git -c core.splitIndex=false -c core.fsmonitor=false -c core.hooksPath='/dev/null' read-tree --no-sparse-checkout ${shellQuote(tree)}`,
@@ -1976,7 +1977,7 @@ function snapshotCopyNote(repo, tree) {
 function toolingNote(st, largeDocs) {
   const keychain = 'Never start real agy, claude, gh, git credential helpers or `security` with HOME pointed at a '
     + 'temporary directory. agy 1.5.9+ stores its OAuth token in the macOS keychain and opens Google sign-in '
-    + 'when it cannot reach it. Pin AGENT_DUET_AGY_BIN to a fake for tests. For claude and gh, pass credentials '
+    + 'when it cannot reach it. Pin DIFFTWICE_AGY_BIN to a fake for tests. For claude and gh, pass credentials '
     + 'through CLAUDE_CODE_OAUTH_TOKEN or GH_TOKEN, or leave that check out and say so.';
   if (readOnlyReview(st)) {
     const scope = engineOf(st) === 'agy' ? AGY_READ_ONLY : 'The shell sandbox is read-only: read and run read-only commands, nothing that writes files.';
@@ -2081,7 +2082,7 @@ async function prepareCodex(st, conversation) {
   if (st.untrusted) {
     const cwd = sessionDir(st.id);
     if (insideRepository(cwd)) {
-      throw new UsageError('For --untrusted, set AGENT_DUET_HOME outside any Git repository.');
+      throw new UsageError('For --untrusted, set DIFFTWICE_HOME outside any Git repository.');
     }
     emptyDir = fs.mkdtempSync(path.join(cwd, 'empty-'));
   }
@@ -2303,7 +2304,7 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
       try { saveState(st); } catch (err) { child.disconnect(); throw err; }
       child.once('message', ({ spawnError }) => {
         // The group leader only knows the script name. Show the path Claude can run.
-        result.spawnError = spawnError.replace(/duet\.mjs doctor\.$/, () => `"${COMMAND_PATH}" doctor.`);
+        result.spawnError = spawnError.replace(/difftwice\.mjs doctor\.$/, () => `"${COMMAND_PATH}" doctor.`);
       });
       child.send({ bin, args, runnerPid: process.pid, graceMs: KILL_GRACE_MS });
     }
@@ -2341,7 +2342,7 @@ function runCodex(st, round, prompt, threadId, schema = SCHEMA, subjectPaths) {
       signalGroup('SIGKILL');
     };
     // The runner only limits turns when requested.
-    result.timeoutMs = Number(duetEnv('TIMEOUT_MS')) || (st.codex.timeoutMin ?? 0) * 60_000;
+    result.timeoutMs = Number(twiceEnv('TIMEOUT_MS')) || (st.codex.timeoutMin ?? 0) * 60_000;
     const timer = result.timeoutMs > 0 ? setTimeout(() => {
       result.timedOut = true;
       terminate();
@@ -2994,7 +2995,7 @@ function permissionConflict(key, untrusted = false) {
   return `Codex sandbox_mode conflicts with ${key} in config.toml. Start with --sandbox inherit or remove ${key} from config.toml.`;
 }
 
-const CANCELLED = 'cancelled: agent-duet received SIGINT or SIGTERM. Claude Code ends a background command when the session closes, when memory runs out, or at the time limit of an unattended session. retry continues the turn.';
+const CANCELLED = 'cancelled: difftwice received SIGINT or SIGTERM. Claude Code ends a background command when the session closes, when memory runs out, or at the time limit of an unattended session. retry continues the turn.';
 
 function turnProblem(st, res) {
   if (res.requested) return STOPPED;
@@ -3492,7 +3493,7 @@ async function initBuildSubject(st, o, dir) {
   if (!hasOwnerRequest(spec)) throw new UsageError("add a non-empty `## Owner's request` section (ASCII apostrophe) to the specification, quoting the owner's own words");
   fs.writeFileSync(path.join(dir, 'spec.md'), spec);
   st.brief = path.join(dir, 'spec.md');
-  const branch = checkToken(o.branch, 'branch', /^[\w./-]+$/) ?? `agent-duet/${st.id}`;
+  const branch = checkToken(o.branch, 'branch', /^[\w./-]+$/) ?? `difftwice/${st.id}`;
   const worktree = path.join(dir, 'worktree');
   if (git(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo, allowFail: true }).status === 0) {
     throw new UsageError(`cannot create the worktree: branch '${branch}' already exists`);
@@ -3500,7 +3501,7 @@ async function initBuildSubject(st, o, dir) {
   const mainDirty = git(['status', '--porcelain'], { cwd: repo }).stdout.trim() !== '';
   // Give the creation reflog entry a session-specific identity: a branch can be
   // deleted and recreated at precisely the same commit, even in this worktree.
-  const branchCreator = `agent-duet ${st.id}`;
+  const branchCreator = `difftwice ${st.id}`;
   st.subject = { repo, worktree, branch, branchCreator, base: base.stdout.trim(), spec: st.brief, mainDirty };
   st.cwd = worktree;
   saveState(st);
@@ -3962,7 +3963,7 @@ const replyItem = (id) => ({ id, action: ACTIONS.join('|'), note: '<evidence>', 
 const ANSWER_HINT = 'Indent further lines by two spaces. Avoid { where possible. A quotation mark after it makes Claude Code ask the owner for permission.';
 
 function answerCommand(st, answer, option = '') {
-  const [verb, input, end] = st.kind === 'build' ? ['review', '--issues', 'DUET_REVIEW'] : ['reply', '--responses', 'DUET_REPLY'];
+  const [verb, input, end] = st.kind === 'build' ? ['review', '--issues', 'TWICE_REVIEW'] : ['reply', '--responses', 'TWICE_REPLY'];
   return [
     '```bash',
     `"${COMMAND_PATH}" ${verb} --session ${st.id}${option} ${input} - <<'${end}'`,
@@ -3978,7 +3979,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
   const requestDecision = !st.pending && st.decision?.cause === 'request-check';
   const { worktree, branch, base } = st.subject;
   const L = [
-    `## agent-duet ${st.id} · build · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
+    `## difftwice ${st.id} · build · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
     ...(requestDecision ? requestQuestionLines(st) : []),
     `Worktree: ${worktree} (branch ${branch})`,
     ...warnings,
@@ -4253,7 +4254,7 @@ function specTitle(st) {
 }
 
 // Keep Conventional Commits intact and avoid repeating the plugin's own name.
-const commitSubject = (title) => (/^(?:(?:feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)(?:\([^()\r\n]+\))?!?:|agent-duet\b)/i.test(title) ? title : `agent-duet: ${title}`);
+const commitSubject = (title) => (/^(?:(?:feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)(?:\([^()\r\n]+\))?!?:|(?:difftwice|agent-duet)\b)/i.test(title) ? title : `difftwice: ${title}`);
 
 function postApprovalRound(st, tree, cause) {
   const approved = st.approval.tree;
@@ -4408,7 +4409,7 @@ async function cmdFinish(o) {
     removeSnapshotRefs(repo, st.id);
     fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderReport(st));
     console.log([
-      `agent-duet ${st.id}: ${branch} is at ${head.slice(0, 10)}; the worktree is removed.`,
+      `difftwice ${st.id}: ${branch} is at ${head.slice(0, 10)}; the worktree is removed.`,
       ...(accepted ? [st.decision.reason] : []),
       ...approvalReportLines(st),
       `Look:  git -C ${shellQuote(repo)} log --stat ${base.slice(0, 10)}..${branch}`,
@@ -4437,7 +4438,7 @@ async function cmdDiscard(o) {
     cleanupComparisons(sessionDir(st.id));
     if (['code', 'build'].includes(st.kind)) removeSnapshotRefs(snapshotRepo(st), st.id);
     fs.writeFileSync(path.join(sessionDir(st.id), 'report.md'), renderSessionReport(st));
-    console.log(`agent-duet ${st.id}: ${st.kind} ${phaseDescription(st)}.`);
+    console.log(`difftwice ${st.id}: ${st.kind} ${phaseDescription(st)}.`);
     if (st.kind === 'build') console.log(buildDeletion(st));
   } finally {
     release();
@@ -4590,7 +4591,7 @@ function renderAuditSummary(st) {
   const last = st.rounds.at(-1);
   const findings = st.findings ?? [];
   return [
-    `## agent-duet ${st.id} · audit (${duration(last.startedAt, last.finishedAt)})`,
+    `## difftwice ${st.id} · audit (${duration(last.startedAt, last.finishedAt)})`,
     `Task: ${st.subject.title} (${st.subject.task})`,
     `Directory: ${st.cwd}`,
     modelLine(st),
@@ -4609,7 +4610,7 @@ function renderAuditReport(st) {
   const last = st.rounds.at(-1);
   const findings = st.findings ?? [];
   const L = [
-    `# agent-duet audit — ${st.subject.title}`,
+    `# difftwice audit — ${st.subject.title}`,
     '',
     `- Session: ${st.id}`,
     `- Directory: ${st.cwd}`,
@@ -4783,7 +4784,7 @@ function recheckSummary(st) {
 
 function decisionLine(st) {
   const { action, reason, enforced } = st.decision;
-  const line = `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by duet.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`
+  const line = `Decision: ${action.toUpperCase()} — ${reason}${enforced ? ' (enforced by difftwice.mjs)' : ''} · verification: ${verificationSummary(codexVerification(st))}`
     + (action === 'done' ? recheckSummary(st) : '');
   if (action !== 'done') return line;
   const lowered = [];
@@ -5043,7 +5044,7 @@ function renderSummary(st, { newRound = false, check, hidden = hiddenLines(st) }
   const parked = parkedIssues(st);
   const closedNow = Object.values(st.issues).filter((i) => i.closedRound === st.round).sort(byPriority);
   const L = [
-    `## agent-duet ${st.id} · ${st.kind} · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
+    `## difftwice ${st.id} · ${st.kind} · round ${roundCount(st)} (${duration(last.startedAt, last.finishedAt)})`,
     ...(requestDecision ? requestQuestionLines(st) : []),
     `Subject: ${subjectLine(st)}`,
     ...hidden,
@@ -5111,7 +5112,7 @@ function renderReport(st, hidden = hiddenLines(st)) {
   const cell = (s) => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const discarded = st.phase === 'discarded';
   const L = [
-    `# agent-duet report — ${st.id}`,
+    `# difftwice report — ${st.id}`,
     '',
     `- Kind: ${st.kind}`,
     `- Subject: ${subjectLine(st)}`,
@@ -5325,7 +5326,7 @@ function reviewBase(cwd) {
 }
 
 function reviewHint(base) {
-  return `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /duet demo.`;
+  return `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /difftwice demo.`;
 }
 
 function versionOf(bin) {
@@ -5356,13 +5357,13 @@ async function cmdDoctor(o) {
   const readable = !!identity(process.pid);
   add('ps', { readable }, readable ? 'ok' : 'fail', readable ? null : 'ps');
 
-  const configured = duetEnv('ENGINE');
+  const configured = twiceEnv('ENGINE');
   const engine = defaultEngine();
-  const source = configured ? envSource('ENGINE') : 'default';
+  const source = configured ? settingName('ENGINE') : 'default';
   const settings = (id, catalog, defaults) => {
     const { selected, choice, listed, problem } = localChoice(id, engineOverrides(id), catalog);
     const file = id === 'codex' ? 'config.toml' : 'settings.json';
-    const origin = key => choice[key] ? envSource(key.toUpperCase()) : selected[key] ? defaults?.[key]?.source ?? file : 'default';
+    const origin = key => choice[key] ? settingName(key.toUpperCase()) : selected[key] ? defaults?.[key]?.source ?? file : 'default';
     const values = { ...selected, modelSource: origin('model'), effortSource: origin('effort') };
     if (id === 'agy' && id === engine && (!problem || problem.key === 'effort')) {
       try { checkAgyChoice(choice.model, choice.effort, { offline: true }); }
@@ -5391,7 +5392,7 @@ async function cmdDoctor(o) {
   addEngine('agy', agy, { bin: agy ?? AGY_BIN, ...alternate.values, checked: false }, alternate.problem);
   const found = engine === 'codex' ? codex : engine === 'agy' ? agy : null;
   const sandbox = defaultSandbox();
-  const sandboxSource = duetEnv('SANDBOX') ? envSource('SANDBOX') : 'default';
+  const sandboxSource = twiceEnv('SANDBOX') ? settingName('SANDBOX') : 'default';
   const inherited = engine === 'codex' && sandbox === 'inherit';
   const selection = { engine, source, sandbox, sandboxSource,
     mode: inherited ? setup?.mode ?? null : engine === 'codex' && SANDBOXES.includes(sandbox) ? sandbox : null,
@@ -5433,14 +5434,14 @@ async function cmdDoctor(o) {
   }
   const directoryHint = indexOnly ? 'indexOnly' : changed ? null : branch && changed === null ? 'status' : 'review';
   add('directory', { branch, changed, indexOnly }, directoryHint ? 'warn' : 'ok', directoryHint, { base });
-  const timeoutSource = duetEnv('TIMEOUT_MIN') != null ? envSource('TIMEOUT_MIN') : 'default';
+  const timeoutSource = twiceEnv('TIMEOUT_MIN') != null ? settingName('TIMEOUT_MIN') : 'default';
   try {
     add('timeout', { timeoutMin: startTimeout(), timeoutSource });
-  } catch { add('timeout', { timeoutMin: duetEnv('TIMEOUT_MIN'), timeoutSource }, 'fail', 'timeoutMin'); }
+  } catch { add('timeout', { timeoutMin: twiceEnv('TIMEOUT_MIN'), timeoutSource }, 'fail', 'timeoutMin'); }
   try {
     const choice = startLanguage(undefined, true);
     add('language', { language: choice.language ?? null, source: choice.source });
-  } catch { add('language', { language: null, source: 'AGENT_DUET_LANGUAGE' }, 'fail', 'language'); }
+  } catch { add('language', { language: null, source: 'DIFFTWICE_LANGUAGE' }, 'fail', 'language'); }
 
   if (o.json) console.log(JSON.stringify({ checks }));
   else for (const check of checks) console.log(doctorLine(check).replace(/[\x00-\x1f\x7f]/g, ' '));
@@ -5468,8 +5469,8 @@ function doctorLine({ id, status, values: v, next }) {
   const hint = {
     node: 'Use Node 22 or later.', git: 'Install Git for reviews and builds.',
     ps: 'Make ps available in PATH and allow it to read the process group, start time and command.',
-    codex: 'Install Codex or set AGENT_DUET_CODEX_BIN.', version: 'Check codex --version.',
-    agy: 'Install agy or set AGENT_DUET_AGY_BIN.',
+    codex: 'Install Codex or set DIFFTWICE_CODEX_BIN.', version: 'Check codex --version.',
+    agy: 'Install agy or set DIFFTWICE_AGY_BIN.',
     agyEffort: `Set ${v.effortSource} to ${AGY_EFFORTS.join(', ')}. Use a model family without a fixed level or match its level.`,
     sandbox: `Set ${v.sandboxSource} to ${SANDBOXES.join(', ')}.`,
     permissions: permissionConflict(args.permissions),
@@ -5478,8 +5479,8 @@ function doctorLine({ id, status, values: v, next }) {
     uncachedModel: 'The runner cannot verify this model. Check it with your provider.',
     model: `Choose a valid model${args.models?.length ? ' with --model ' + args.models.join(' or --model ') : ''}.`,
     effort: `Unsupported effort. Choose a valid level${args.efforts?.length ? ' with --effort ' + args.efforts.join(' or --effort ') : ''}.`,
-    engine: `Install the selected engine or set AGENT_DUET_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
-    state: 'Set AGENT_DUET_HOME to a writable directory.', visible: 'Git can see this directory. Move AGENT_DUET_HOME outside the project.',
+    engine: `Install the selected engine or set DIFFTWICE_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
+    state: 'Set DIFFTWICE_HOME to a writable directory.', visible: 'Git can see this directory. Move DIFFTWICE_HOME outside the project.',
     review: reviewHint(args.base), status: 'Check git status.',
     indexOnly: 'The staged version differs but the working files match HEAD. Use git restore --worktree -- <path>, or commit and review with --base.',
     login: 'Run codex login in a terminal. If you sign in with a token or headers, ignore this.',
@@ -5487,7 +5488,7 @@ function doctorLine({ id, status, values: v, next }) {
       : args.update ? 'The reviewer can only read files. Update Codex before allowing writes. A build needs Codex 0.169.0 or later.'
       : 'A review can read this project but cannot run checks that write files. To allow writes, start with --sandbox workspace-write. '
       + (v.modeSource === 'none' ? 'A build asks for write access itself.' : 'A build needs that flag too, because sandbox_mode in config.toml is read-only.'),
-    language: 'Set AGENT_DUET_LANGUAGE to en, ru or zh.',
+    language: 'Set DIFFTWICE_LANGUAGE to en, ru or zh.',
   }[next?.key];
   return `${status} ${value}${hint ? '. ' + hint : ''}`;
 }
@@ -5518,7 +5519,7 @@ async function cmdStart(o) {
   }
   const sandbox = o.kind === 'audit' || o.untrusted ? 'read-only' : checkSandbox(o.sandbox ?? defaultSandbox());
   if (o.kind === 'build' && sandbox === 'read-only') {
-    throw new UsageError(buildAccess(null, o.sandbox ? '--sandbox read-only' : envSource('SANDBOX')).error);
+    throw new UsageError(buildAccess(null, o.sandbox ? '--sandbox read-only' : settingName('SANDBOX')).error);
   }
   const permissions = sandboxConflict(engine, sandbox);
   if (permissions && o.untrusted) throw new UsageError(permissionConflict(permissions, true));
@@ -5537,9 +5538,9 @@ async function cmdStart(o) {
     if (!own) throw err;
     choice = codexChoice(o, engineOverrides(engine), engine, false, withDefaults(codexCatalog(), own));
   }
-  const ignored = engine === defaultEngine() ? [] : ['MODEL', 'EFFORT'].filter(key => duetEnv(key) && o[key.toLowerCase()] == null);
+  const ignored = engine === defaultEngine() ? [] : ['MODEL', 'EFFORT'].filter(key => twiceEnv(key) && o[key.toLowerCase()] == null);
   if (ignored.length) {
-    console.error(`Note: ${ignored.map(envSource).join(' and ')} set${ignored.length > 1 ? '' : 's'} the default for ${defaultEngine()}, not for ${engine}. `
+    console.error(`Note: ${ignored.map(settingName).join(' and ')} set${ignored.length > 1 ? '' : 's'} the default for ${defaultEngine()}, not for ${engine}. `
       + `This session uses ${engine}'s own settings. To choose, pass --model or --effort.`);
   }
   if (containsPath(realPath(STATE_HOME), here)) {
@@ -5719,11 +5720,11 @@ function cmdStatus(o) {
   const st = resolveSession(o.session);
   if (st.phase === 'discarded' || (st.kind === 'build' && st.phase === 'finished')) {
     if (st.phase === 'finished') {
-      console.log(`agent-duet ${st.id}: build finished (${st.subject.branch}${st.subject.commit ? ` at ${st.subject.commit}` : ''})`);
+      console.log(`difftwice ${st.id}: build finished (${st.subject.branch}${st.subject.commit ? ` at ${st.subject.commit}` : ''})`);
       if (st.decision?.cause === 'as-is') console.log(st.decision.reason);
       for (const line of st.finish?.ignored ?? []) console.log(line);
     } else {
-      console.log(`agent-duet ${st.id}: ${st.kind} ${discardOutcome(st)}.`);
+      console.log(`difftwice ${st.id}: ${st.kind} ${discardOutcome(st)}.`);
       if (st.kind === 'build') {
         if (st.decision) console.log(`Last decision: ${decisionText(st)}`);
         console.log(buildDeletion(st));
@@ -5737,7 +5738,7 @@ function cmdStatus(o) {
     return;
   }
   if (!st.pending && st.phase === 'starting') {
-    console.log(`agent-duet ${st.id}: ${lockHolder(st) ? 'starting' : `interrupted start; run "${COMMAND_PATH}" discard --session ${st.id}`}`);
+    console.log(`difftwice ${st.id}: ${lockHolder(st) ? 'starting' : `interrupted start; run "${COMMAND_PATH}" discard --session ${st.id}`}`);
   }
   if (st.pending) {
     const busy = lockHolder(st);
@@ -5745,8 +5746,8 @@ function cmdStatus(o) {
       ? `is waiting for a free ${engineName(st)} slot since ${st.pending.queuedAt} (at most ${MAX_PARALLEL} turns run at once)`
       : `is running since ${st.pending.startedAt}`;
     console.log(busy
-      ? `agent-duet ${st.id}: round ${st.pending.round} ${waiting} (pid ${busy})`
-      : `agent-duet ${st.id}: ${incompleteRound(st)}`);
+      ? `difftwice ${st.id}: round ${st.pending.round} ${waiting} (pid ${busy})`
+      : `difftwice ${st.id}: ${incompleteRound(st)}`);
   }
   if (st.pending) {
     for (const line of changeLines(st, st.pending, sessionDir(st.id), git)) console.log(line);
@@ -5871,7 +5872,7 @@ function cmdVerify(o) {
 
 function renderSessionReport(st) {
   if (engineOf(st) === 'agy' && st.kind === 'audit' && !st.audit && st.phase === 'codex-failed') {
-    return [`# agent-duet audit — ${st.subject.title}`, `Phase: ${st.phase}`, st.pending?.error ?? '', ...engineWarnings(st), ''].join('\n');
+    return [`# difftwice audit — ${st.subject.title}`, `Phase: ${st.phase}`, st.pending?.error ?? '', ...engineWarnings(st), ''].join('\n');
   }
   if (st.kind === 'audit' && !st.audit && st.phase !== 'discarded') throw new UsageError(`the audit ${st.id} has no report yet (phase: ${st.phase})`);
   return st.kind === 'audit' ? renderAuditReport(st) : renderReport(st);
@@ -5948,7 +5949,7 @@ async function main() {
     process.env.GIT_NO_LAZY_FETCH = '1';
     process.env.GIT_ALLOW_PROTOCOL = '';
   }
-  STATE_HOME = path.resolve(stateRoot({ readOnly: cmd === 'doctor' }));
+  STATE_HOME = path.resolve(stateRoot());
   try {
     await COMMANDS[cmd].run(o);
   } finally {
@@ -5957,7 +5958,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`agent-duet: ${err.message}`);
+  console.error(`difftwice: ${err.message}`);
   if (err.showUsage) console.error(`\n${USAGE}`);
   process.exitCode = err instanceof UsageError ? 2 : 1;
 });

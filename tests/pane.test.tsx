@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-const STATE_ROOT = '/state/agent-duet'
+const STATE_ROOT = '/state/difftwice'
 const ID = '20261018-171430-8f3a'
 const STATE = JSON.stringify({
   "id": "20261018-171430-8f3a",
@@ -118,7 +118,7 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
     stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'; toasts?: string[]; paneCalls?: string[]
     beforeRead?: (path: string) => Promise<void>
   } = {}) {
-  mock.env(on, { AGENT_DUET_HOME: STATE_ROOT, HOME: '/nonexistent' })
+  mock.env(on, { DIFFTWICE_HOME: STATE_ROOT, HOME: '/nonexistent' })
   mock.store(on, stored)
   const clock = mock.clock(on, { now: NOW })
   const at = (path: string) => path.startsWith(STATE_ROOT + '/') ? files[path.slice(STATE_ROOT.length + 1)] : undefined
@@ -131,8 +131,8 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
     })) }
   })
   on('fs.stat', ($, e) => {
-    if (e.path.endsWith('/scripts/duet.mjs')) {
-      return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: '/plugin/scripts/duet.mjs' } }
+    if (e.path.endsWith('/scripts/difftwice.mjs')) {
+      return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: '/plugin/scripts/difftwice.mjs' } }
     }
     if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages` || dirs.some(dir => e.path === `${STATE_ROOT}/${dir}`)) {
       return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
@@ -158,7 +158,7 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
   if (paneCalls) {
     on('ui.panes', () => {
       paneCalls.push('panes')
-      return { value: [{ id: 'agent-duet', title: 'Agent Duet', isShown: true, isFocused: false, isPlaced: true }] }
+      return { value: [{ id: 'difftwice', title: 'Agent DiffTwice', isShown: true, isFocused: false, isPlaced: true }] }
     })
     on('ui.close', () => {
       paneCalls.push('close')
@@ -179,8 +179,8 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
 
 function mountPane($: Engine, surface: typeof SURFACES[number], bodyColumns: number, placement: 'dock' | 'inline' | 'widget') {
   return $.ui.mount({
-    plugin: 'agent-duet', surface, component: 'Pane', requestId: 'agent-duet',
-    props: { title: 'Agent Duet', isFocused: false, bodyColumns, placement, scroll: { offset: 0, bodyRows: 60 }, view: {} },
+    plugin: 'difftwice', surface, component: 'Pane', requestId: 'difftwice',
+    props: { title: 'Agent DiffTwice', isFocused: false, bodyColumns, placement, scroll: { offset: 0, bodyRows: 60 }, view: {} },
     viewport: { columns: bodyColumns, rows: 60, isFullscreen: true },
   })
 }
@@ -221,7 +221,7 @@ for (const surface of SURFACES) {
     const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) }, { paneCalls })
     await ui.unmount()
     const band = await $.ui.mount({
-      plugin: 'agent-duet', surface, component: 'AbovePrompt',
+      plugin: 'difftwice', surface, component: 'AbovePrompt',
       props: { bodyColumns: 44, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 2,
         scroll: { offset: 0, bodyRows: 2 }, view: {} },
       viewport: { columns: 44, rows: 60, isFullscreen: true },
@@ -240,7 +240,7 @@ for (const surface of SURFACES) {
     const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
     await ui.unmount()
     const band = await $.ui.mount({
-      plugin: 'agent-duet', surface, component: 'AbovePrompt',
+      plugin: 'difftwice', surface, component: 'AbovePrompt',
       props: { bodyColumns: 44, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 2,
         scroll: { offset: 0, bodyRows: 2 }, view: {} },
       viewport: { columns: 44, rows: 60, isFullscreen: true },
@@ -272,7 +272,7 @@ for (const [language, label, hide] of [['en', 'Dismiss', 'Hide'], ['ru', 'Убр
     expect(await ui.find({ key: 'dismiss' })).toBeUndefined()
     await ui.press({ key: 'hide' })
     expect(await ui.find({ key: 'failure' })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: '/agent-duet code' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '/difftwice:run code' })).toBeDefined()
     await ui.unmount()
   })
 }
@@ -446,7 +446,7 @@ for (const hasNewPrefs of [false, true]) {
   test(`renamed pane imports legacy atom preferences through the real host; new prefs win: ${hasNewPrefs}`, { options: { language: 'en' } }, async ($, on) => {
     let legacyReads = 0
     on('state.get', async ($, e, next) => {
-      if (e.plugin === 'codex-duet' && e.key === 'prefs') {
+      if (e.plugin === 'agent-duet' && e.key === 'prefs') {
         legacyReads += 1
         return { value: { value: { band: false, toasts: false, score: false, sound: false }, version: 1 } }
       }
@@ -466,7 +466,7 @@ for (const hasNewLanguage of [false, true]) {
     on('settings.read', () => ({ value: {
       pluginConfigs: {
         'codex-duet@skills-dir': { options: { language: 'ru' } },
-        ...(hasNewLanguage ? { 'agent-duet@inline': { options: { language: 'auto' } } } : {}),
+        ...(hasNewLanguage ? { 'difftwice@inline': { options: { language: 'auto' } } } : {}),
       },
     } }))
     on('process.run', () => ({ value: { exitCode: 0, stdout: '("en-US")', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
@@ -691,7 +691,7 @@ for (const language of LANGUAGES) {
         expect(await widget.find({ type: 'Text', text: command })).toBeDefined()
         await widget.unmount()
         const band = await $.ui.mount({
-          plugin: 'agent-duet', surface, component: 'AbovePrompt',
+          plugin: 'difftwice', surface, component: 'AbovePrompt',
           props: { bodyColumns: 44, hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 2,
             scroll: { offset: 0, bodyRows: 2 }, view: {} },
           viewport: { columns: 44, rows: 60, isFullscreen: true },
@@ -750,7 +750,7 @@ const EVENTS = [
 
 function runningPane($: Engine, on: On, surface: typeof SURFACES[number], events: string) {
   on('process.run', ($, e) => e.argv[0] === 'ps' && e.argv.at(-1) === '4242' ? { value: {
-    exitCode: 0, stdout: `Mon Jan  1 00:00:00 2024 node /plugin/scripts/duet.mjs start`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+    exitCode: 0, stdout: `Mon Jan  1 00:00:00 2024 node /plugin/scripts/difftwice.mjs start`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
   } } : { deny: 'unexpected process' })
   return paneOver($, on, surface, {
     [`${ID}/state.json`]: RUNNING, [`${ID}/round-2.events.jsonl`]: events, [`${ID}/lock`]: '4242',
@@ -942,7 +942,7 @@ for (const batch of [false, true]) {
     if (batch) await ui.press(pick)
     await ui.press(send)
     expect(submissions).toHaveLength(1)
-    expect(submissions[0]).toContain(`agent-duet ${other}:`)
+    expect(submissions[0]).toContain(`difftwice ${other}:`)
     await ui.unmount()
   })
 }
@@ -1209,7 +1209,7 @@ for (const language of LANGUAGES) {
       expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
       await ui.press({ key: 'pick-claude-C2' })
       expect(submissions).toHaveLength(1)
-      expect(submissions[0]?.startsWith(`agent-duet ${ID}:`)).toBe(true)
+      expect(submissions[0]?.startsWith(`difftwice ${ID}:`)).toBe(true)
       expect(submissions[0]?.toLowerCase()).toContain(`C2: ${sides.claude}`.toLowerCase())
       expect(submissions[0]).toContain(quoted(language, full))
       expect(submissions[0]).not.toContain('Validate now')
@@ -1302,7 +1302,7 @@ for (const language of LANGUAGES) {
         await ui.press({ key })
         expect(submissions).toHaveLength(1)
         const [message] = submissions
-        expect(message?.startsWith(`agent-duet ${ID}:`)).toBe(true)
+        expect(message?.startsWith(`difftwice ${ID}:`)).toBe(true)
         expect(message).toContain(REQUEST_LABELS[language][choice])
         if (build) expect(message).toContain(quoted(language, options[choice]))
         else expect(message).not.toContain(options.require)
@@ -1386,7 +1386,7 @@ for (const language of LANGUAGES) {
         expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
         const receipt = await ui.find({ type: 'Text', text: phone })
         expect(receipt).toBeDefined()
-        expect(await ui.find({ type: 'Text', text: /\/duet doctor/ })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /\/difftwice doctor/ })).toBeDefined()
         expect(await ui.find({ type: 'Text', text: /failed → passed|упала → прошла|失败 → 通过/ }))
           .toMatchObject({ props: { dimColor: true, wrap: 'wrap' } })
         await ui.press({ key: 'fold-:demo::C1' })
@@ -1411,7 +1411,7 @@ for (const language of LANGUAGES) {
     test(`the empty ${language} pane on ${surface} offers commands and settings`, { options: { language } }, async ($, on) => {
       const bodyColumns = surface === 'terminal' ? 80 : 44
       const ui = await paneOver($, on, surface, {}, { bodyColumns })
-      const commands = await ui.findAll({ type: 'Text', text: /^\/agent-duet / })
+      const commands = await ui.findAll({ type: 'Text', text: /^\/difftwice:run / })
       expect(commands.length).toBeGreaterThanOrEqual(2)
       expect(commands.every(({ props }) => props.mono === true)).toBe(true)
       expect(await ui.find({ type: 'Text', text: new RegExp(STATE_ROOT) })).toBeDefined()

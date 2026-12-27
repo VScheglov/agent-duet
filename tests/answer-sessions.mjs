@@ -22,7 +22,7 @@ export async function answerSessions(test, { snapshotFixture, scriptCodex, calls
       const output = ok(['start', '--kind', build ? 'build' : 'file', '--subject', build ? '-' : 'file.txt'], brief);
       const id = sessionId(output);
       const before = saved(id);
-      const form = parseAnswer(/<<'DUET_\w+'\n([^]*?)\nDUET_\w+/.exec(output)[1], verb);
+      const form = parseAnswer(/<<'TWICE_\w+'\n([^]*?)\nTWICE_\w+/.exec(output)[1], verb);
       // These are examples (C1), even when the real issue is C2.
       assert.deepEqual(form, build ? {
         verdict: 'approve|revise', summary: '<one or two sentences>',
