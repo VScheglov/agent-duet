@@ -13,7 +13,7 @@ export const twiceEnv = (suffix) => process.env[settingName(suffix)];
 const isDirectory = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() === true;
 
 // Sessions saved under an older name stay where they are. Their worktrees, Git's metadata and their
-// snapshots hold absolute paths, and an older version may still be running next to this one.
+// snapshots hold absolute paths, and a window can keep an older version loaded.
 export function stateRoot() {
   const explicit = twiceEnv('HOME');
   if (explicit) return explicit;

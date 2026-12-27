@@ -1763,6 +1763,9 @@ await test('failed fixes: a 0.22.0 review counts only rejected fixes across omis
   };
   assert.equal(reply().failedFixes, 1);
   assert.equal(reply().failedFixes, 1, 'the reviewer omitted C1');
+  const report = twice(['report', '--session', sid], { env: realPolicy }).out;
+  assert.match(report, /^- r\d+ difftwice: the reviewer did not mention this issue; kept open$/m);
+  assert.doesNotMatch(report, /\bduet: /, 'the stored author code is not shown');
   const disputed = reply('disputed');
   assert.deepEqual([disputed.failedFixes, disputed.disputes], [1, 1]);
   assert.equal(reply('fixed', 1).failedFixes, 1, 'no reply yet');

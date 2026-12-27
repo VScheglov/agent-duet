@@ -78,6 +78,8 @@ const diagAtom = atom({ plugin: 'difftwice', key: 'diag' } as const, { root: '',
 // ---------------------------------------------------------------- text helpers
 
 const oneLine = (text: unknown) => String(text ?? '').replace(/\s+/g, ' ').trim()
+// Claude Code keeps every version of a marketplace plugin in <cache>/<marketplace>/<plugin>/<version>.
+const CACHED = /^(.+)\/[^/]+\/(?:difftwice|agent-duet|codex-duet)\/[^/]+\/scripts\/(?:difftwice|duet)\.mjs$/
 // Match the runner's COMMAND_PATH for commands copied into the shell. Process calls take an unquoted path.
 // Commands for the person's own terminal add node: it can be a shell function there, and no permission is involved.
 const runnerCommand = ($: EngineInterface) => `"${$.plugin.root.replace(/["$\x60\\]/g, '\\$&')}/scripts/difftwice.mjs"`
@@ -1248,8 +1250,8 @@ async function announceOne($: EngineInterface, view: TwiceView, prefs: TwicePref
     $.ui.toast(locale.toastAuthor(tag, view.round, open.length, blocking, engineName(view)), { timeoutMs: 8000 })
     if (!view.decision?.question && inConversation(view)) void $.prompt.suggest({ text: locale.continuePrompt })
   } else if (view.phase === 'escalated') {
-    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · /difftwice`
-      : isContinuation(view) ? `${tag}${locale.continueQuestion(view.kind === 'build')} · /difftwice` : locale.toastEscalated(tag, escalationDetail(view, escalation))
+    const message = isRequestDecision(view) ? `${tag}${locale.requestDecision} · ${paneCommand()}`
+      : isContinuation(view) ? `${tag}${locale.continueQuestion(view.kind === 'build')} · ${paneCommand()}` : locale.toastEscalated(tag, escalationDetail(view, escalation))
     $.ui.toast(message, { timeoutMs: 15000 })
   } else if (view.phase === 'done' || ownerEnded(view)) {
     $.ui.toast(ownerEnded(view) ? tag + ownerEnding(view) : view.kind === 'audit'
@@ -1281,6 +1283,50 @@ async function legacyPrefs($: EngineInterface) {
   return undefined
 }
 
+// A hot reload can bring the new plugin name into an open window. What the window knew as agent-duet
+// (before 0.25.0) belongs to this Claude session: its tasks, the picks not sent yet and the ones already
+// sent. A value under the new name (including {}) wins.
+let adopted: Promise<void> | undefined
+const adoptOnce = ($: EngineInterface) => adopted ??= adoptWindow($).then((isComplete) => {
+  if (!isComplete) adopted = undefined // the next event tries again
+}, (err) => {
+  adopted = undefined
+  throw err
+})
+async function adoptWindow($: EngineInterface) {
+  let isComplete = true
+  const missed = () => { isComplete = false; return undefined }
+  if (await read($, { plugin: 'difftwice', key: 'sessions' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'sessions' } as const).catch(missed)
+    if (old !== undefined) await update($, sessionsAtom, () => old)
+  }
+  if (await read($, { plugin: 'difftwice', key: 'focus' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'focus' } as const).catch(missed)
+    if (old !== undefined) await update($, focusAtom, () => old)
+  }
+  if (await read($, { plugin: 'difftwice', key: 'hiddenFailures' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'hiddenFailures' } as const).catch(missed)
+    if (old !== undefined) await update($, hiddenFailuresAtom, () => old)
+  }
+  if (await read($, { plugin: 'difftwice', key: 'seenEnd' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'seenEnd' } as const).catch(missed)
+    if (old !== undefined) await update($, seenEndAtom, () => old)
+  }
+  if (await read($, { plugin: 'difftwice', key: 'escalations' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'escalations' } as const).catch(missed)
+    if (old !== undefined) await update($, escalationsAtom, () => old)
+  }
+  if (await read($, { plugin: 'difftwice', key: 'choices' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'choices' } as const).catch(missed)
+    if (old !== undefined) await update($, choicesAtom, () => old)
+  }
+  if (await read($, { plugin: 'difftwice', key: 'expanded' } as const) === undefined) {
+    const old = await read($, { plugin: 'agent-duet', key: 'expanded' } as const).catch(missed)
+    if (old !== undefined) await update($, expandedAtom, () => old)
+  }
+  return isComplete
+}
+
 async function restoreUi($: EngineInterface) {
   // Host atom values survive hot reloads (CoreEngineInterface.state); $.store
   // survives new sessions too. Prefer either new-name value to legacy data.
@@ -1292,20 +1338,7 @@ async function restoreUi($: EngineInterface) {
   if (!migrated) prefs ??= await legacyPrefs($)
   if (!saved && prefs && typeof prefs === 'object') await $.store.set('prefs', prefs)
   if (!migrated) await $.store.set('rename-migrated', true)
-  // The store marker is shared by the installation. Focus, choices and folds belong
-  // to each live Claude session; an existing new-name atom (including {}) wins.
-  if (await read($, { plugin: 'difftwice', key: 'focus' } as const) === undefined) {
-    const old = await read($, { plugin: 'agent-duet', key: 'focus' } as const).catch(() => undefined)
-    if (old !== undefined) await update($, focusAtom, () => old)
-  }
-  if (await read($, { plugin: 'difftwice', key: 'choices' } as const) === undefined) {
-    const old = await read($, { plugin: 'agent-duet', key: 'choices' } as const).catch(() => undefined)
-    if (old !== undefined) await update($, choicesAtom, () => old)
-  }
-  if (await read($, { plugin: 'difftwice', key: 'expanded' } as const) === undefined) {
-    const old = await read($, { plugin: 'agent-duet', key: 'expanded' } as const).catch(() => undefined)
-    if (old !== undefined) await update($, expandedAtom, () => old)
-  }
+  await adoptOnce($)
   await update($, prefsAtom, () => ({ ...DEFAULT_PREFS, ...(prefs && typeof prefs === 'object' ? prefs as Partial<TwicePrefs> : {}) }))
 }
 
@@ -1320,6 +1353,7 @@ function refreshWindow($: EngineInterface, source = '') {
   const work = windowReady.then(async () => {
     const [id, now] = await identity
     pendingResume ||= source === 'resume'
+    await adoptOnce($)
     const stored = await read($, sessionsAtom)
     // A turn or Stop can reach the new module before session.start does.
     // Hydrate all window state together before interpreting a mismatch.
@@ -1398,11 +1432,13 @@ async function matchesRunner($: EngineInterface, pid: string, sessionId: string,
     /^(.+?)\s+(\/.*?\/(?:difftwice|duet)\.mjs)\s+(?:start|reply|review|retry)(?:\s+(.*))?$/.exec(command) ?? []
   if (!node || !script || !/(?:^|\/)node(?:js)?$/.test(node)) return false
   if (/\s/.test(node) && (await $.fs.stat(node).catch(() => null))?.kind !== 'file') return false
-  const runner = `${$.plugin.root}/scripts/difftwice.mjs`
-  // A round started before the rename runs scripts/duet.mjs from this same folder.
-  if (script !== runner && script !== `${$.plugin.root}/scripts/duet.mjs`) {
-    const [actual, installed] = await Promise.all([script, runner].map(file => $.fs.stat(file, { resolve: true }).catch(() => null)))
-    if (!actual?.realPath || actual.realPath !== installed?.realPath) return false
+  // A round outlives an update. Its runner can be scripts/duet.mjs, the name before 0.25.0, or another cached version.
+  const own = [`${$.plugin.root}/scripts/difftwice.mjs`, `${$.plugin.root}/scripts/duet.mjs`]
+  if (!own.includes(script)) {
+    const [actual, ...installed] = await Promise.all([script, ...own].map(async (file) =>
+      (await $.fs.stat(file, { resolve: true }).catch(() => null))?.realPath ?? file))
+    const cache = CACHED.exec(installed[0]!)?.[1]
+    if (!installed.includes(actual!) && !(cache && CACHED.exec(actual!)?.[1] === cache)) return false
   }
   return Array.from(args.matchAll(/(?:^|\s)--session\s+(\S+)/g)).every((match) => match[1] === sessionId)
 }
@@ -1846,7 +1882,7 @@ async function refusal($: EngineInterface, hit: GuardHit, unknown: boolean) {
   } else {
     lines.push(inProgress(st) && hit.runner !== 'other' ? locale.guardStop : locale.guardClose(id), locale.guardTerminal)
   }
-  return lines.join(locale === zh ? '' : ' ')
+  return lines.join(paneLanguage === 'zh' ? '' : ' ')
 }
 
 // Never infer a destructive command's target from the selected task. The
@@ -2058,7 +2094,7 @@ async function listReviews($: EngineInterface) {
       if (status === 'gone') state = st.phase === 'starting' ? locale.phaseNotStarted : locale.phaseGone
       if (status === 'other') state = locale.phaseUnverified
     } else if (await decisionSent($, st)) state = locale.sentStatus
-    lines.push(`${state} · ${st.cwd} · /difftwice close ${id}`)
+    lines.push(`${state} · ${st.cwd} · ${paneCommand()} close ${id}`)
   }
   if (unreadable.size) lines.push(locale.closeUnreadable)
   return lines.length ? lines.join('\n') : locale.closeNone
@@ -3166,7 +3202,7 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
       {plain && !side ? null : await detailsBlock($, kit, view, expanded, toggle, '', plain)}
       {side ? <Box flexDirection="column">
         <Text wrap="wrap">{`${d.start} · /difftwice:run code`}</Text>
-        <Text wrap="wrap">{`${d.check} · /difftwice doctor`}</Text>
+        <Text wrap="wrap">{`${d.check} · ${paneCommand()} doctor`}</Text>
       </Box> : null}
     </Box>
   )
@@ -3276,11 +3312,44 @@ async function preferredLanguage($: EngineInterface) {
   }
 }
 
+// The pane's command under the name Claude Code accepted. A person's own skill or another plugin can already
+// have /difftwice: their command must run, and our messages must name ours.
+let commandName: 'difftwice' | 'difftwice-pane' | null = null
+const paneCommand = () => `/${commandName ?? 'difftwice'}`
+
+// Edits every text among the values put into a message, and in the message made from them.
+function eachText<T>(value: T, edit: (text: string) => string): T {
+  if (typeof value === 'string') return edit(value) as T
+  if (Array.isArray(value)) return value.map((item) => eachText(item, edit)) as T
+  if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, eachText(item, edit)])) as T
+  }
+  return value
+}
+
+// The same messages for a pane called by another command. A folder, an issue's title or what the person typed
+// can contain /difftwice too: those values are put into a message unchanged.
+const HELD = '\uE000'
+function calledBy<T>(command: string, value: T): T {
+  if (typeof value === 'string') return value.replace(/\/difftwice(?![\w:-])/g, command) as T
+  if (typeof value === 'function') {
+    return ((...args: unknown[]) => {
+      const made = value(...eachText(args, (text) => text.replaceAll('/difftwice', HELD)))
+      return eachText(calledBy(command, made), (text) => text.replaceAll(HELD, '/difftwice'))
+    }) as T
+  }
+  if (Array.isArray(value)) return value.map((item) => calledBy(command, item)) as T
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, calledBy(command, item)])) as T
+  }
+  return value
+}
+
 async function runCommand($: EngineInterface, args: string) {
   const typed = args.replace(/(?:^|\s)#.*/s, '').trim()
   const [what = '', value = '', extra] = typed.split(/\s+/)
   // The skill has a name of its own: Claude Code refuses a mod's command that shares one with a skill.
-  if (['plan', 'code', 'file', 'build', 'audit', 'status'].includes(what)) return { text: locale.startHint(typed) }
+  if (['plan', 'code', 'file', 'build', 'audit', 'status'].includes(what)) return { text: locale.startHint(args.replace(/(?:^|\s)#\s.*/s, '').trim()) }
   if (extra) return { text: locale.commandUsage }
   if (what === 'doctor' && !value) return { text: await doctor($) }
   if (!what || (what === 'demo' && !value)) {
@@ -3316,9 +3385,14 @@ export const register: Register = (on, options) => {
     locale = language === 'ru' ? ru : language === 'zh' ? zh : en
     paneLanguage = language
     // A person's own skill or another mod can hold the name already. The rest of the pane must still work.
-    await $.command.register({ name: 'difftwice', description: locale.commandDescription })
-      .catch(() => $.command.register({ name: 'difftwice-pane', description: locale.commandDescription }))
-      .catch(() => {})
+    commandName = await $.command.register({ name: 'difftwice', description: locale.commandDescription })
+      .then(() => 'difftwice' as const, () => null)
+    if (!commandName) {
+      const own = calledBy('/difftwice-pane', locale)
+      commandName = await $.command.register({ name: 'difftwice-pane', description: own.commandDescription })
+        .then(() => 'difftwice-pane' as const, () => null)
+      if (commandName) locale = own
+    }
     await restoreUi($)
     await refreshWindow($, 'startup')
     $.clock.every(POLL_MS, async () => { await tick($) })
@@ -3376,8 +3450,8 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'difftwice' }, async ($, e) => runCommand($, e.args))
-  on('command.run', { command: 'difftwice-pane' }, async ($, e) => runCommand($, e.args))
+  on('command.run', { command: 'difftwice' }, async ($, e, next) => commandName === 'difftwice' ? runCommand($, e.args) : next(e))
+  on('command.run', { command: 'difftwice-pane' }, async ($, e, next) => commandName === 'difftwice-pane' ? runCommand($, e.args) : next(e))
 
   // Remembers that this session ran the runner, then keeps Claude from committing, pushing or stashing in
   // a repository while a code review or a build runs there, whichever Claude session drives it.
@@ -3480,15 +3554,15 @@ export const register: Register = (on, options) => {
     } else if (view.phase === 'escalated') {
       const escalation = escalationFor(view, await read($, escalationsAtom))
       const sent = answered(view, escalation)
-      line = sent ? `${locale.sentStatus} · difftwice`
-        : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · difftwice` : locale.bandEscalated(escalationDetail(view, escalation))
+      line = sent ? `${locale.sentStatus} · DiffTwice`
+        : isRequestDecision(view) ? `🙋 ${locale.requestDecision} · DiffTwice` : locale.bandEscalated(escalationDetail(view, escalation))
       color = sent ? 'success' : 'warning'
     } else if (view.phase === 'codex-failed') {
       line = locale.bandFailed(view.failure)
       color = 'error'
     } else if (view.phase === 'done' || ownerEnded(view)) {
       const status = paneStatus(view)
-      line = mismatch ? status.text : ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · difftwice · r${view.round}/${view.maxRounds}`
+      line = mismatch ? status.text : ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · DiffTwice · r${view.round}/${view.maxRounds}`
       color = status.tone
     }
     // the others go into a count; the pane lists them
@@ -3553,7 +3627,7 @@ export const register: Register = (on, options) => {
         {tasks ?? <Text size="heading" weight="semibold" wrap="wrap">{locale.noSessions}</Text>}
         <Text wrap="wrap">{locale.emptyHint}</Text>
         <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
-        <Text mono>/difftwice doctor</Text>
+        <Text mono>{`${paneCommand()} doctor`}</Text>
         <Box flexDirection="column">
           {['/difftwice:run code', '/difftwice:run plan', '/difftwice:run audit'].map((cmd) => <Text key={cmd} mono>{cmd}</Text>)}
         </Box>
@@ -3618,7 +3692,7 @@ export const register: Register = (on, options) => {
     if (!view) return <Box flexDirection="column">
       <Text>{locale.noSessions}</Text>
       <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />
-      <Text>/difftwice:run code · /difftwice doctor</Text>
+      <Text>{`/difftwice:run code · ${paneCommand()} doctor`}</Text>
     </Box>
     const escalation = escalationFor(view, escalations)
     const status = paneStatus(view, escalation)

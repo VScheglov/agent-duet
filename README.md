@@ -17,9 +17,9 @@ If they can't agree, two buttons show what each choice does.
 
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><img src="assets/review.svg" alt="Claude marks a fix, Codex runs the test and sends it back, the second fix passes. When they can't agree, you pick one of two buttons." width="760"></p>
+<p align="center"><img src="assets/review.svg" alt="Claude marks a fix, Codex runs the test and sends it back, the second passes. When they can't agree, you pick a button." width="760"></p>
 
-**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). It also works on itself: in [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) the worst bug was in Claude's own spec.
+**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). The plugin works on itself: in [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) the worst bug was in Claude's own spec.
 
 ## Try it
 
@@ -61,7 +61,7 @@ Before committing, compare what you staged with what was approved.
 /difftwice verify
 ```
 
-While a code review is open, Claude can't commit, push or stash in that folder. You still can.
+During a code review, for up to 12 hours after its last update, Claude can't commit, push or stash in that folder. You still can.
 
 ## Three ways to use it
 
@@ -71,7 +71,7 @@ While a code review is open, Claude can't commit, push or stash in that folder. 
 | [Build](docs/guide.md#build-mode-the-delegate-writes-claude-reviews) | The delegate implements the spec in its own worktree. Claude reviews. |
 | [Audit](docs/guide.md#audit-mode-the-delegate-checks-without-changing-anything) | Get a one-off read-only report with evidence. |
 
-**Is one pass enough?** Then [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) is simpler. DiffTwice is for what comes next: every finding keeps its number, and the same Codex conversation checks each fix against it.
+**Is one pass enough?** Then [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) is simpler. DiffTwice is for what comes next: every finding keeps its number, and the same Codex conversation checks each fix.
 
 ## Why you can trust the result
 
@@ -85,4 +85,4 @@ While a code review is open, Claude can't commit, push or stash in that folder. 
 
 [Guide](docs/guide.md) · [Pane](docs/pane.md) · [Verification](docs/verification.md) · [Engines](docs/engines.md) · [Configuration](docs/configuration.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) · [Development](docs/development.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [MIT](LICENSE)
 
-**Credits.** The review prompt and reply schema borrow from [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Details](docs/development.md#acknowledgements) Formerly agent-duet: [upgrading](docs/configuration.md#upgrading-from-agent-duet).
+**Credits.** The review prompt and reply schema borrow from [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Details](docs/development.md#acknowledgements). Formerly agent-duet: [upgrading](docs/configuration.md#upgrading-from-agent-duet).

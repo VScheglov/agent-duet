@@ -110,9 +110,9 @@ The session language applies only to messages about the work. For code, comments
 To set Russian from a shell:
 
 ```bash
-echo '{"language":"ru"}' | claude plugin configure difftwice --values-stdin
+echo '{"language":"ru"}' | claude plugin configure difftwice@difftwice --values-stdin
 ```
 
-Replace `ru` with `en`, `zh` or `auto` as needed. `--values-stdin` reads a JSON object of single-line strings; options left out keep their current values. Without `--values-stdin`, `claude plugin configure difftwice` only shows the configuration. You can also change the language in the plugin's row of the `/plugin` menu.
+Replace `ru` with `en`, `zh` or `auto` as needed. If `claude plugin list` shows the plugin under another name, use that one. `--values-stdin` reads a JSON object of single-line strings; options left out keep their current values. Without `--values-stdin`, `claude plugin configure difftwice@difftwice` only shows the configuration. You can also change the language in the plugin's row of the `/plugin` menu.
 
 **How `auto` picks a language.** It takes the first nonempty variable among `LC_ALL`, `LC_MESSAGES` and `LANG`, in that order: a value starting with `ru` selects Russian, one starting with `zh` selects Chinese, anything else selects English. Only when all three are unset or empty does macOS fall back to the first preferred language in `AppleLanguages`, with the same mapping. Other platforms, an empty list or a failed lookup give English.

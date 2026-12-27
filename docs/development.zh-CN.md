@@ -13,6 +13,7 @@
 | `scripts/answers.mjs` | 读取 Claude 的纯文本或 JSON 格式的回复和审查意见，输出纯文本模板 |
 | `scripts/codex.mjs`、`scripts/changes.mjs`、`scripts/ignored.mjs`、`scripts/secrets.mjs` | Codex 设置、审查期间的改动、忽略的文件和密钥检查 |
 | `scripts/count.mjs` | 统计你已完成审查中的修复和退回次数 |
+| `scripts/duet.mjs` | 将 0.25.0 之前打印的命令转交给 `difftwice.mjs` |
 | `scripts/policy.mjs` | **你的**停止策略 `decideNextStep` |
 | `prompts/`、`schemas/` | 引擎的提示词和回复的 JSON schema |
 | `hooks/register.tsx`、`types/index.d.ts` | 模块：面板、状态条、页脚、通知、声音、循环提醒、提交保护和上下文摘要 |
@@ -40,9 +41,10 @@ node tests/run.mjs
 node tests/mod.mjs
 claude plugin test .
 claude plugin validate . --strict
+claude plugin validate .claude-plugin/marketplace.json --strict
 ```
 
-在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 Linux 上运行这四条命令。每次发布前，作者会在 macOS 上运行它们。
+在插件目录中运行。GitHub Actions（`.github/workflows/tests.yml`）也会在 Linux 上运行这五条命令。每次发布前，作者会在 macOS 上运行它们。
 
 `run.mjs` 使用模拟 Codex（`tests/fake-codex.mjs`）测试运行器：问题记录、争议、升级处理、`retry`、`resume` 时的 read-only、轮次之间的 diff，以及策略的英语原因消息。它还会运行验证测试、兼容性测试，以及基于模拟 agy 的 agy 测试（`tests/agy.mjs`）；agy 测试也可以用 `node tests/agy.mjs` 单独运行，既不需要真实的 agy，也不需要网络。
 

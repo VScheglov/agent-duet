@@ -77,21 +77,28 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 
 ## 从 agent-duet 升级
 
-本插件在 0.13.0 之前名为 codex-duet，在 0.25.0 之前名为 agent-duet。请安装 DiffTwice 并卸载旧插件。两者同时启用时，会同时运行两个面板和两套提交保护。
+本插件在 0.13.0 之前名为 codex-duet，在 0.25.0 之前名为 agent-duet。两条命令即可把已安装的插件连同设置改为新名称：
 
 ```bash
-claude plugin install difftwice --marketplace VScheglov/difftwice
-claude plugin uninstall agent-duet@agent-duet
+claude plugin marketplace update agent-duet
+claude plugin install difftwice@agent-duet
 ```
 
-如果是 `~/.claude/skills` 中的克隆，执行 `git pull` 即可，文件夹可以保留旧名称。其余内容会自动沿用：
+如果安装的仍是 codex-duet，请在两条命令中用它代替 `agent-duet`。然后开始新会话，并在仍然打开的会话中运行 `/reload-plugins`。市场名称保持不变，因此插件在列表中显示为 `difftwice@agent-duet`。
+
+如果是 `~/.claude/skills` 中的克隆，先执行 `git pull`，再在打开的会话中运行 `/reload-plugins`。文件夹可以保留旧名称。如果之前禁用过该克隆，请以 `difftwice@skills-dir` 的名称再次禁用。
+
+如果已经从新地址安装了 DiffTwice，则改为卸载旧插件：`claude plugin uninstall agent-duet@agent-duet`。如果 `claude plugin list` 中显示为 `difftwice@agent-duet`，请使用该名称。两者同时启用时，会同时运行两个面板和两套提交保护。旧插件中选择的语言会随之删除，请重新设置。
+
+其余内容会自动沿用：
 
 - **命令。** `/agent-duet code` 改为 `/difftwice:run code`，`/duet` 改为 `/difftwice`。
 - **会话。** 会话留在原处，通常是 `~/.local/state/agent-duet`，新会话也保存在同一目录。只有全新安装才使用 `~/.local/state/difftwice`。如果两个目录都存在，DiffTwice 读取自己的目录。模块把界面语言（`pane-language` 和 `.pane-languages/`）和调试跟踪文件（`.ui-trace.json`）保存在会话所在的目录中。
+- **正在运行的轮次。** 升级期间会继续运行。面板仍会显示并可停止它们，它们打印的命令也仍然有效。在 Linux 上，请重新加载所有打开的窗口；新版本开始轮次后，不要再使用旧命令：旧版本可能把该轮次误认为已中断。
 - **构建。** 之前开始的构建保留 `agent-duet/<id>` 或 `codex-duet/<id>` 分支，仍可照常审查、完成或丢弃。新分支名为 `difftwice/<id>`。
 - **环境变量。** `AGENT_DUET_*` 和 `CODEX_DUET_*` 名称仍然有效，见[环境变量](#环境变量)。
 - **面板设置和语言。** 在你修改 DiffTwice 的设置（包括显式选择 `auto`）之前，沿用旧插件的偏好和语言。
-- **权限规则。** 已保存的运行器规则指向旧路径。请在 Claude Code 询问时允许新路径，或[自行添加规则](security.zh-CN.md#会话中运行的程序)。
+- **权限规则。** 已保存的运行器规则指向旧路径。请在 Claude Code 询问时允许新路径，或[自行添加规则](security.zh-CN.md#会话中运行的程序)。这样升级后，插件位于 `cache/agent-duet/difftwice`，而不是 `cache/difftwice/difftwice`。
 
 ## 禁用或卸载
 
@@ -100,4 +107,4 @@ claude plugin disable difftwice@difftwice
 claude plugin uninstall difftwice@difftwice
 ```
 
-`~/.claude/skills` 中的克隆也可以用相同方式禁用，名称改为 `difftwice@skills-dir`；删除其目录即可卸载。
+从 agent-duet 升级的插件名为 `difftwice@agent-duet`。`~/.claude/skills` 中的克隆也可以用相同方式禁用，名称改为 `difftwice@skills-dir`；删除其目录即可卸载。

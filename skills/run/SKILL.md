@@ -7,7 +7,7 @@ allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/difftwice.mjs" *) Bash(node "
 
 # DiffTwice
 
-Use `/difftwice:run` for this skill and `/difftwice` for its pane. The delegate is the session's engine, Codex by default or agy (Antigravity CLI). Negotiate each issue until agreement, the round limit or a deadlock needing the user.
+Use `/difftwice:run` for this skill and `/difftwice` for its pane (`/difftwice-pane` if another skill or plugin has that name). The delegate is the session's engine, Codex by default or agy (Antigravity CLI). Negotiate each issue until agreement, the round limit or a deadlock needing the user.
 
 - **review** (`plan`, `code`, `file`): the delegate reviews, Claude is the author and fixes or disputes each issue.
 - **build**: Claude writes the spec and reviews. The delegate explores, codes and tests in its own worktree.
@@ -19,7 +19,7 @@ The runner manages turns, the issue ledger, snapshots and stop rules. Claude own
 
 Environment variables use `DIFFTWICE_*` and take precedence over the older `AGENT_DUET_*` and `CODEX_DUET_*` names.
 
-For `<base>` use the plugin's directory, `${CLAUDE_PLUGIN_ROOT}`. Keep symlinks and double quotes. Call the script directly and put `node` in front only if the shell reports `env: node: No such file or directory` or `permission denied`.
+For `<base>` use the plugin's directory, `${CLAUDE_PLUGIN_ROOT}`, not this skill's own. Keep symlinks and double quotes. Call the script directly and put `node` in front only if the shell reports `env: node: No such file or directory` or `permission denied`.
 
     "${CLAUDE_PLUGIN_ROOT}/scripts/difftwice.mjs" <command> ...
 
@@ -138,5 +138,5 @@ Before an agy audit that may need MCP, check the required per-tool Antigravity g
 
 - **`<base>/references/protocol.md`**: answering a delegate review: reply format, when to fix, dispute or park, how to write a dispute, escalation format, recovery.
 - **`<base>/references/build.md`**: build mode: writing the spec, reviewing on a budget, review format, owner rulings, finish and discard.
-- **`scripts/policy.mjs`**: the user's stop policy (`decideNextStep`); the script enforces the round limit on top of it.
+- **`<base>/scripts/policy.mjs`**: the user's stop policy (`decideNextStep`); the script enforces the round limit on top of it.
 - [Setup and configuration](../../docs/configuration.md), [storage](../../docs/development.md#file-layout), [troubleshooting](../../docs/troubleshooting.md).

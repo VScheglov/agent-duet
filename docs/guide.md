@@ -175,7 +175,7 @@ The thresholds are the `MAX_DISPUTES`, `MAX_FAILED_FIXES` and `STALL_ROUNDS` con
 ```
 
 1. Claude writes a specification: goal, scope, constraints, acceptance criteria and how to test.
-2. The runner creates an `difftwice/<id>` branch in a separate worktree from HEAD. Your working tree is untouched, and the delegate does not see uncommitted changes.
+2. The runner creates a `difftwice/<id>` branch in a separate worktree from HEAD. Your working tree is untouched, and the delegate does not see uncommitted changes.
 3. The delegate implements, runs tests, and reports what it did, what it checked and what remains uncertain.
 4. Claude reviews the round's diff, runs the tests in the worktree itself, and raises issues C1…Cn. The delegate fixes or disputes them. The [stop policy](#stop-policy-scriptspolicymjs) is the same as in a review; deadlocks come to you (and to the `/difftwice` pane).
 5. When everything is agreed and you approve, `finish` commits the work on the branch and removes the worktree; you merge the branch yourself. A title in Conventional Commits form (`feat: …`, `fix(scope)!: …`) becomes the commit subject as written; any other title gets the `difftwice: ` prefix unless it already has it. The commit body names the engine that implemented the work and credits Claude's review. `discard` deletes both the worktree and the branch.

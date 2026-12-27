@@ -179,11 +179,15 @@ export type TwiceView = {
 
 declare module 'claude-code' {
   interface PluginState {
-    // Compatibility reads only: carry live UI choices over from agent-duet (before 0.25.0) on a hot reload.
+    // Compatibility reads only: what an open window knew as agent-duet (before 0.25.0), carried over on a hot reload.
     'agent-duet': {
-      prefs: TwicePrefs
+      sessions: TwiceSessions | null
       focus: string
+      hiddenFailures: Record<string, string>
+      seenEnd: string
+      prefs: TwicePrefs
       choices: Record<string, TwiceChoice>
+      escalations: Record<string, TwiceEscalation>
       expanded: Record<string, boolean>
     }
     'difftwice': {

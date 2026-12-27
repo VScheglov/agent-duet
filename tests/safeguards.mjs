@@ -46,7 +46,7 @@ export function fixture() {
   const script = path.join(dir, 'script');
   const log = path.join(dir, 'log');
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:DIFFTWICE_|CODEX_DUET_|FAKE_|CODEX_API_KEY|OPENAI_BASE_URL)/.test(k))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:DIFFTWICE_|AGENT_DUET_|CODEX_DUET_|FAKE_|CODEX_API_KEY|OPENAI_BASE_URL)/.test(k))),
     DIFFTWICE_HOME: home, CODEX_HOME: dir, DIFFTWICE_CODEX_BIN: bin, DIFFTWICE_AGY_BIN: path.join(here, 'fake-agy.mjs'),
     DIFFTWICE_AGY_HOME: path.join(dir, 'agy'), FAKE_CODEX_STATE: log, FAKE_CODEX_SCRIPT: script, FAKE_CODEX_SETUP: '{}',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',

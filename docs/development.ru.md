@@ -13,6 +13,7 @@
 | `scripts/answers.mjs` | Читает ответы и ревью Claude в виде текста или JSON и печатает текстовые шаблоны |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Настройки Codex, правки во время ревью, игнорируемые файлы и поиск секретов |
 | `scripts/count.mjs` | Считает исправления и возвраты в твоих законченных ревью |
+| `scripts/duet.mjs` | Передаёт команды, напечатанные до 0.25.0, в `difftwice.mjs` |
 | `scripts/policy.mjs` | **Твоя** политика остановки `decideNextStep` |
 | `prompts/`, `schemas/` | Промпты движка и JSON-схемы его ответов |
 | `hooks/register.tsx`, `types/index.d.ts` | Мод: панель, строка над вводом, футер, уведомления, звук, возврат в цикл, защита от коммитов, сводка в контексте |
@@ -40,9 +41,10 @@ node tests/run.mjs
 node tests/mod.mjs
 claude plugin test .
 claude plugin validate . --strict
+claude plugin validate .claude-plugin/marketplace.json --strict
 ```
 
-Запускать из папки плагина. Все четыре команды идут и в GitHub Actions (`.github/workflows/tests.yml`) на Linux. На macOS автор запускает их перед каждым выпуском.
+Запускать из папки плагина. Все пять команд идут и в GitHub Actions (`.github/workflows/tests.yml`) на Linux. На macOS автор запускает их перед каждым выпуском.
 
 `run.mjs` проверяет раннер на фейковом Codex (`tests/fake-codex.mjs`): журнал, споры, эскалацию, `retry`, read-only на `resume`, diff между раундами и причины решений политики на английском. В него входят и наборы проверок, совместимости и agy на фейковом agy (`tests/agy.mjs`); набор agy можно запустить и отдельно через `node tests/agy.mjs`, ему не нужны ни настоящий agy, ни сеть.
 

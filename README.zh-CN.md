@@ -61,7 +61,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 /difftwice verify
 ```
 
-代码审查进行期间，Claude 不能在该目录中执行 commit、push 和 stash。你仍然可以。
+代码审查期间，Claude 不能在该目录中执行 commit、push 和 stash，最长持续到审查上次更新后的 12 小时。你仍然可以。
 
 ## 三种用法
 
@@ -85,4 +85,4 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 
 [使用指南](docs/guide.zh-CN.md) · [面板](docs/pane.zh-CN.md) · [验证](docs/verification.zh-CN.md) · [引擎](docs/engines.zh-CN.md) · [配置](docs/configuration.zh-CN.md) · [安全](docs/security.zh-CN.md) · [故障排查](docs/troubleshooting.zh-CN.md) · [开发](docs/development.zh-CN.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [MIT](LICENSE)
 
-**致谢。** 审查提示词和回复结构借鉴了 [OpenAI 的 Codex 插件](https://github.com/openai/codex-plugin-cc)（Apache-2.0）。[详情](docs/development.zh-CN.md#致谢) 插件原名 agent-duet，参见[升级说明](docs/configuration.zh-CN.md#从-agent-duet-升级)。
+**致谢。** 审查提示词和回复结构借鉴了 [OpenAI 的 Codex 插件](https://github.com/openai/codex-plugin-cc)（Apache-2.0）。[详情](docs/development.zh-CN.md#致谢). 插件原名 agent-duet，参见[升级说明](docs/configuration.zh-CN.md#从-agent-duet-升级)。

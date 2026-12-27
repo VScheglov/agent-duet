@@ -151,11 +151,11 @@ export const zh: Locale = {
   toastQueued: (tag: string, round: number, engine = 'Codex') => `${tag}第 ${round} 轮正在排队等待 ${engine}`,
   toastReview: (tag: string, round: number, engine = 'Codex') => `${tag}${engine} 已完成第 ${round} 轮，等待 Claude 审查`,
   toastAuthor: (tag: string, round: number, open: number, blocking: number, engine = 'Codex') => `${tag}${engine} 第 ${round} 轮：${open} 个未解决问题${blocking ? `，其中 critical/high：${blocking}` : ''}`,
-  continuePrompt: '继续 difftwice',
+  continuePrompt: '继续 DiffTwice',
   toastEscalated: (tag: string, issues: string) => `${tag}difftwice: 需要你决定${issues ? ` — ${issues}` : ''}。打开面板：/difftwice`,
   toastAuditDone: (tag: string, n: number) => `${tag}difftwice: 审计完成，发现 ${n} 个问题 ✓`,
   toastReviewDone: (tag: string, n: number, warning = '') => warning
-    ? `${tag}⚠️ difftwice · ${warning} · 共 ${n} 轮`
+    ? `${tag}⚠️ DiffTwice · ${warning} · 共 ${n} 轮`
     : `${tag}difftwice: 审查完成，共 ${n} 轮 ✓`,
   toastFailed: (tag: string, failure: string) => `${tag}difftwice: 本轮未完成 — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `当前没有可停止的 ${engine} 轮次。`,
@@ -203,7 +203,7 @@ export const zh: Locale = {
   leftOpen: (n: number) => `${n} 个问题仍未解决`,
   notRechecked: (n: number) => `${n} 项修复尚未复查`,
   chooseFirst: '请先为至少一个问题选择支持的一方',
-  decisionsMessage: (id: string, lines: string, next = '继续 difftwice 循环。') =>
+  decisionsMessage: (id: string, lines: string, next = '继续 DiffTwice 循环。') =>
     `difftwice ${id}: 我对争议问题的决定：\n${lines}\n${next}`,
   roundLimit: (round: string) => `已达到轮次上限（${round}）。请对每个问题作出决定后再发送。`,
   picksLeft: (n: number) => `还需决定 ${n} 项`,
@@ -250,10 +250,10 @@ export const zh: Locale = {
   noteParked: (issues: string) => `交由所有者处理：${issues}。`,
   noteNext: (runner: string, id: string) => `查看状态和下一步：${runner} status --session ${id}（工作流程见 difftwice:run 技能）。`,
   commandDescription: '打开审查面板、用 /difftwice verify 比对文件和提交、停止轮次或用 /difftwice close 结束审查。用 /difftwice demo 试用示例，用 /difftwice doctor 检查配置，或设置输入框上方状态行、通知和声音。',
-  paneOpened: 'difftwice 面板已打开。',
-  paneWaiting: (reason: string) => `difftwice 面板已打开，但未显示：${reason}`,
-  soundPreview: 'difftwice 声音依次为：需要决定 → 审查完成 → 失败。',
-  commandSetting: (name: string, enabled: boolean) => `difftwice ${name}：${enabled ? '开启' : '关闭'}`,
+  paneOpened: 'DiffTwice 面板已打开。',
+  paneWaiting: (reason: string) => `DiffTwice 面板已打开，但未显示：${reason}`,
+  soundPreview: 'DiffTwice 声音依次为：需要决定 → 审查完成 → 失败。',
+  commandSetting: (name: string, enabled: boolean) => `DiffTwice ${name}：${enabled ? '开启' : '关闭'}`,
   startHint: (what: string) => `要启动，请输入 /difftwice:run ${what}。只输入 /difftwice 会打开面板。`,
   commandUsage: [
     '/difftwice:run code — 审查你的改动',
@@ -316,10 +316,10 @@ export const zh: Locale = {
   commitDenied: (cwd: string, id: string) => `${cwd} 中正在进行审查（会话 ${id}）。在审查结束前，Claude 不能执行 commit、push 或 stash。`,
   guardBuild: (cwd: string, id: string) => `Claude 不能在构建的工作树 ${cwd}（会话 ${id}）中执行 commit、push 或 stash。`,
   guardUnknown: (cwd: string, id: string, build: boolean) => build
-    ? `difftwice 无法确定此命令中的 Git 使用哪个目录，而 ${cwd} 中有未结束的构建（会话 ${id}）。请指定明确的路径后重试。只有存在未结束的审查或构建的目录中，Git 才会受限。`
-    : `difftwice 无法确定此命令中的 Git 使用哪个目录，而 ${cwd} 中有未结束的审查（会话 ${id}）。请指定明确的路径后重试。只有存在未结束的审查或构建的目录中，Git 才会受限。`,
-  guardUnverified: 'difftwice 无法确认本轮是否仍在运行。',
-  guardUnverifiedBuild: 'difftwice 无法确认本轮是否仍在运行。如果本轮已中断，Claude 可以重试，所有者也可以让 Claude 放弃这次构建。',
+    ? `DiffTwice 无法确定此命令中的 Git 使用哪个目录，而 ${cwd} 中有未结束的构建（会话 ${id}）。请指定明确的路径后重试。只有存在未结束的审查或构建的目录中，Git 才会受限。`
+    : `DiffTwice 无法确定此命令中的 Git 使用哪个目录，而 ${cwd} 中有未结束的审查（会话 ${id}）。请指定明确的路径后重试。只有存在未结束的审查或构建的目录中，Git 才会受限。`,
+  guardUnverified: 'DiffTwice 无法确认本轮是否仍在运行。',
+  guardUnverifiedBuild: 'DiffTwice 无法确认本轮是否仍在运行。如果本轮已中断，Claude 可以重试，所有者也可以让 Claude 放弃这次构建。',
   guardRunning: (engine: string) => `${engine} 正在工作。`,
   guardQueued: (engine: string) => `本轮正在排队等待 ${engine}。`,
   guardClaude: '审查正在等待 Claude 答复。',
@@ -354,12 +354,12 @@ export const zh: Locale = {
   closeManual: '无法启动运行器。请在终端运行以下命令。',
   closeDone: (id: string, report: string) => `已关闭审查 ${id}。报告保存在 ${report}`,
   closeFree: (cwd: string) => `现在 Claude 可以在 ${cwd} 中使用 Git。`,
-  bandAuthor: (round: number, max: number, open: number) => `✍️ difftwice · r${round}/${max} · 轮到 Claude：${open} 个问题`,
+  bandAuthor: (round: number, max: number, open: number) => `✍️ DiffTwice · r${round}/${max} · 轮到 Claude：${open} 个问题`,
   bandQueueGone: '⚠️ difftwice: 排队已中断，请运行 retry',
-  bandQueued: (label: string, ahead: number | null, elapsed: string, engine = 'Codex') => `⏸ difftwice · ${label} · 排队等待 ${engine}${ahead === null ? '' : `：第 ${ahead + 1} 位`} · ${elapsed}`,
+  bandQueued: (label: string, ahead: number | null, elapsed: string, engine = 'Codex') => `⏸ DiffTwice · ${label} · 排队等待 ${engine}${ahead === null ? '' : `：第 ${ahead + 1} 位`} · ${elapsed}`,
   bandRoundGone: (round: number) => `⚠️ difftwice: 第 ${round} 轮进程已消失，请运行 retry`,
-  bandReview: (round: number, max: number, engine = 'Codex') => `🔍 difftwice · r${round}/${max} · ${engine} 已完成本轮，等待 Claude 审查`,
-  bandEscalated: (issues: string) => `🙋 difftwice 等待你决定${issues ? `：${issues}` : ''}`,
+  bandReview: (round: number, max: number, engine = 'Codex') => `🔍 DiffTwice · r${round}/${max} · ${engine} 已完成本轮，等待 Claude 审查`,
+  bandEscalated: (issues: string) => `🙋 DiffTwice 等待你决定${issues ? `：${issues}` : ''}`,
   bandFailed: (failure: string) => `⚠️ difftwice: 本轮未完成 — ${failure}`,
   bandOthers: (line: string, n: number) => `${line} · 另有 ${n} 个任务`,
   paneButton: '面板',
@@ -371,7 +371,7 @@ export const zh: Locale = {
   },
   prefState: (enabled: boolean) => enabled ? '开启' : '关闭',
   soundsButton: '▶ 试听',
-  noSessions: '未找到 difftwice 会话。',
+  noSessions: '未找到 DiffTwice 会话。',
   lookingIn: (root: string) => `查找位置：${root}`,
   readError: (error: string) => `读取出错：${error}`,
   emptyHint: '在这里跟踪审查、开发和审计进度，并对有争议的问题作出决定。',
@@ -408,7 +408,7 @@ export const zh: Locale = {
   requestOptions: { require: '落实需求', accept: '接受现状' },
   choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
   quotedChoice: (text: string) => `“${text}”`,
-  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = '继续 difftwice 循环。') =>
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = '继续 DiffTwice 循环。') =>
     `difftwice ${id}: 我对需求的决定是“${choice}”${outcome ? ` · “${outcome}”` : ''}。\n${check}\n${next}`,
   widgetDecision: (ids: string) => ids ? `请你决定：${ids}` : '查看需求核对结果',
   taskCounts: (running: number, queued: number, total: number) =>

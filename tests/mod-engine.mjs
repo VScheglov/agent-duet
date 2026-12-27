@@ -319,7 +319,9 @@ export async function boot(file, { env, cwd, options = {}, settings = {}, initia
       dispatch('classic.Stop', {
         hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: 'Готово.', background_tasks: [], session_crons: [], ...fields,
       }, () => ({})),
-    command: (name, args = '') => dispatch('command.run', { command: name, args }, () => ({})),
+    // Beneath the mod, Claude Code runs whoever holds a taken name.
+    command: (name, args = '') => dispatch('command.run', { command: name, args },
+      () => taken.includes(name) ? { text: `another /${name} ran: ${args}` } : {}),
     render: (component, { surface = 'desktop', isFullscreen = false, bodyColumns = 120, bodyRows, placement = 'dock' } = {}) =>
       dispatch('ui.render', {
         component,

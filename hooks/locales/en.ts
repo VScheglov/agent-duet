@@ -152,11 +152,11 @@ export const en = {
   toastQueued: (tag: string, round: number, engine = 'Codex') => `${tag}round ${round} is queued for ${engine}`,
   toastReview: (tag: string, round: number, engine = 'Codex') => `${tag}${engine} finished round ${round} — Claude review`,
   toastAuthor: (tag: string, round: number, open: number, blocking: number, engine = 'Codex') => `${tag}${engine}, round ${round}: ${open} open${blocking ? `, including critical/high: ${blocking}` : ''}`,
-  continuePrompt: 'continue difftwice',
+  continuePrompt: 'continue DiffTwice',
   toastEscalated: (tag: string, issues: string) => `${tag}difftwice: your decision is needed${issues ? ` — ${issues}` : ''}. Pane: /difftwice`,
   toastAuditDone: (tag: string, n: number) => `${tag}difftwice: audit complete, ${n} ${plural(n, 'finding', 'findings')} ✓`,
   toastReviewDone: (tag: string, n: number, warning = '') => warning
-    ? `${tag}⚠️ difftwice · ${warning} · ${n} ${plural(n, 'round', 'rounds')}`
+    ? `${tag}⚠️ DiffTwice · ${warning} · ${n} ${plural(n, 'round', 'rounds')}`
     : `${tag}difftwice: review complete in ${n} ${plural(n, 'round', 'rounds')} ✓`,
   toastFailed: (tag: string, failure: string) => `${tag}difftwice: round did not finish — ${failure}`,
   noRoundToStop: (engine = 'Codex') => `There is no ${engine} round to stop right now.`,
@@ -204,7 +204,7 @@ export const en = {
   leftOpen: (n: number) => `${n} ${plural(n, 'issue', 'issues')} still open`,
   notRechecked: (n: number) => `${n} ${plural(n, 'fix', 'fixes')} not rechecked`,
   chooseFirst: 'Choose a side for at least one issue first',
-  decisionsMessage: (id: string, lines: string, next = 'Continue the difftwice loop.') =>
+  decisionsMessage: (id: string, lines: string, next = 'Continue the DiffTwice loop.') =>
     `difftwice ${id}: my decisions on disputed issues:\n${lines}\n${next}`,
   roundLimit: (round: string) => `Round limit reached (${round}). Decide every issue before sending.`,
   picksLeft: (n: number) => `Decisions left: ${n}`,
@@ -251,10 +251,10 @@ export const en = {
   noteParked: (issues: string) => `Deferred to owner: ${issues}.`,
   noteNext: (runner: string, id: string) => `State and next step: ${runner} status --session ${id} (the workflow is described in the difftwice:run skill).`,
   commandDescription: 'Open the review pane, compare files and commits with /difftwice verify, stop a round or end a review with /difftwice close. Try /difftwice demo, check setup with /difftwice doctor or change the line above the prompt, notifications and sound.',
-  paneOpened: 'The difftwice pane is open.',
-  paneWaiting: (reason: string) => `The difftwice pane is open but not on screen: ${reason}`,
-  soundPreview: 'difftwice sounds in order: escalation → review complete → failure.',
-  commandSetting: (name: string, enabled: boolean) => `difftwice ${name}: ${enabled ? 'on' : 'off'}`,
+  paneOpened: 'The DiffTwice pane is open.',
+  paneWaiting: (reason: string) => `The DiffTwice pane is open but not on screen: ${reason}`,
+  soundPreview: 'DiffTwice sounds in order: escalation → review complete → failure.',
+  commandSetting: (name: string, enabled: boolean) => `DiffTwice ${name}: ${enabled ? 'on' : 'off'}`,
   startHint: (what: string) => `To start it, type /difftwice:run ${what}. /difftwice alone opens the pane.`,
   commandUsage: [
     '/difftwice:run code — Review your changes',
@@ -318,10 +318,10 @@ export const en = {
   commitDenied: (cwd: string, id: string) => `Claude cannot commit, push or stash while a review is in progress in ${cwd} (session ${id}).`,
   guardBuild: (cwd: string, id: string) => `Claude cannot commit, push or stash in the build worktree ${cwd} (session ${id}).`,
   guardUnknown: (cwd: string, id: string, build: boolean) => build
-    ? `difftwice cannot tell which folder Git uses in this command, and a build is open in ${cwd} (session ${id}). Repeat the command with a plain path. Git is blocked only in folders with an open review or build.`
-    : `difftwice cannot tell which folder Git uses in this command, and a review is open in ${cwd} (session ${id}). Repeat the command with a plain path. Git is blocked only in folders with an open review or build.`,
-  guardUnverified: 'difftwice cannot confirm that this round is still running.',
-  guardUnverifiedBuild: 'difftwice cannot confirm that this round is still running. If it has stopped, Claude can retry it, or the owner can ask Claude to discard the build.',
+    ? `DiffTwice cannot tell which folder Git uses in this command, and a build is open in ${cwd} (session ${id}). Repeat the command with a plain path. Git is blocked only in folders with an open review or build.`
+    : `DiffTwice cannot tell which folder Git uses in this command, and a review is open in ${cwd} (session ${id}). Repeat the command with a plain path. Git is blocked only in folders with an open review or build.`,
+  guardUnverified: 'DiffTwice cannot confirm that this round is still running.',
+  guardUnverifiedBuild: 'DiffTwice cannot confirm that this round is still running. If it has stopped, Claude can retry it, or the owner can ask Claude to discard the build.',
   guardRunning: (engine: string) => `${engine} is working.`,
   guardQueued: (engine: string) => `The round is queued for ${engine}.`,
   guardClaude: 'The review is waiting for Claude’s answer.',
@@ -356,12 +356,12 @@ export const en = {
   closeManual: 'Could not start the runner. Run this command in a terminal.',
   closeDone: (id: string, report: string) => `Closed review ${id}. Its report is in ${report}`,
   closeFree: (cwd: string) => `Claude can now use Git in ${cwd}.`,
-  bandAuthor: (round: number, max: number, open: number) => `✍️ difftwice · r${round}/${max} · Claude’s turn: ${open} ${plural(open, 'issue', 'issues')}`,
+  bandAuthor: (round: number, max: number, open: number) => `✍️ DiffTwice · r${round}/${max} · Claude’s turn: ${open} ${plural(open, 'issue', 'issues')}`,
   bandQueueGone: '⚠️ difftwice: queue interrupted — retry needed',
-  bandQueued: (label: string, ahead: number | null, elapsed: string, engine = 'Codex') => `⏸ difftwice · ${label} · queued for ${engine}${ahead === null ? '' : `: #${ahead + 1}`} · ${elapsed}`,
+  bandQueued: (label: string, ahead: number | null, elapsed: string, engine = 'Codex') => `⏸ DiffTwice · ${label} · queued for ${engine}${ahead === null ? '' : `: #${ahead + 1}`} · ${elapsed}`,
   bandRoundGone: (round: number) => `⚠️ difftwice: round ${round} process disappeared — retry needed`,
-  bandReview: (round: number, max: number, engine = 'Codex') => `🔍 difftwice · r${round}/${max} · ${engine} finished the round, Claude review`,
-  bandEscalated: (issues: string) => `🙋 difftwice awaits your decision${issues ? `: ${issues}` : ''}`,
+  bandReview: (round: number, max: number, engine = 'Codex') => `🔍 DiffTwice · r${round}/${max} · ${engine} finished the round, Claude review`,
+  bandEscalated: (issues: string) => `🙋 DiffTwice awaits your decision${issues ? `: ${issues}` : ''}`,
   bandFailed: (failure: string) => `⚠️ difftwice: round did not finish — ${failure}`,
   bandOthers: (line: string, n: number) => `${line} · ${n} more ${plural(n, 'task', 'tasks')}`,
   paneButton: 'Pane',
@@ -373,7 +373,7 @@ export const en = {
   },
   prefState: (enabled: boolean): string => enabled ? 'On' : 'Off',
   soundsButton: '▶ Preview',
-  noSessions: 'No difftwice sessions found.',
+  noSessions: 'No DiffTwice sessions found.',
   lookingIn: (root: string) => `Looking in ${root}`,
   readError: (error: string) => `Read error: ${error}`,
   emptyHint: 'Follow a review, build or audit here and decide disputed issues.',
@@ -410,7 +410,7 @@ export const en = {
   requestOptions: { require: 'Require the request', accept: 'Accept as is' },
   choiceLabel: (side: string, text: string, selected: boolean) => `${selected ? '● ' : ''}${side} · ${text}`,
   quotedChoice: (text: string) => `“${text}”`,
-  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = 'Continue the difftwice loop.') =>
+  requestDecisionMessage: (id: string, choice: string, check: string, outcome?: string, next = 'Continue the DiffTwice loop.') =>
     `difftwice ${id}: my decision on the request is “${choice}”${outcome ? ` · “${outcome}”` : ''}.\n${check}\n${next}`,
   widgetDecision: (ids: string) => ids ? `Needs your decision: ${ids}` : 'Review the request checks',
   taskCounts: (running: number, queued: number, total: number) =>

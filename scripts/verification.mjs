@@ -365,7 +365,7 @@ const showCommand = (command) => /[\r\n]/.test(command) ? JSON.stringify(command
 
 // Snapshot copies can still be used for control runs in later rounds. Normalize only fresh names,
 // in both the command and its working directory. Keep the original text to display and rerun.
-const SNAPSHOT_COPY = /(?<=^|\/)difftwice-review\.[A-Za-z0-9]{8}(?=[/\s'";&|]|$)/g;
+const SNAPSHOT_COPY = /(?<=^|\/)(?:difftwice|duet)-review\.[A-Za-z0-9]{8}(?=[/\s'";&|]|$)/g; // duet-review before 0.25.0
 const DOCUMENT_COPY = /(\/\d{8}-\d{6}-[0-9a-f]{4}\/snapshots\/)r(\d+)(?:-retry-\w+)?(?=[/\s'";&|]|$)/g;
 
 function snapshotKey(event, { n, snapshot }, earlier, copies) {
@@ -373,9 +373,10 @@ function snapshotKey(event, { n, snapshot }, earlier, copies) {
   let old = false, oldCopy = false, current = false;
   function normalize(text) {
     if (!text) return text;
+    text = text.replaceAll('/duet-review.XXXXXXXX', '/difftwice-review.XXXXXXXX');
     // NUL cannot occur in a shell argument or path, so these keys cannot collide with literal names.
     let key = text.replace(SNAPSHOT_COPY, copy => {
-      if (copy === 'review.XXXXXXXX') return copy; // the mktemp template
+      if (copy.endsWith('.XXXXXXXX')) return copy; // the mktemp template
       if (earlier.copies.has(copy)) {
         old = oldCopy = true;
         return copy;

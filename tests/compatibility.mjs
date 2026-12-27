@@ -1,12 +1,13 @@
 // The plugin was codex-duet until 0.13.0 and agent-duet until 0.25.0. Exercise both older names
 // through the CLI with disposable state roots and fake engines only.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertRunnerCommands } from './answers.mjs';
+import { olderPlugin } from './older-plugin.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TWICE = path.join(HERE, '..', 'scripts', 'difftwice.mjs');
@@ -57,12 +58,13 @@ export async function compatibilityTests(test, parent) {
   await test('rename: settings under each older name still work, and the newest name that is set wins', () => {
     for (const [chosen, prefix] of PREFIXES.entries()) {
       const home = path.join(root, `env-${prefix}`);
-      const values = { HOME: home, ENGINE: 'codex', CODEX_BIN: fakeEngine, POLICY: path.join(HERE, 'fixture-policy.mjs'), MODEL: 'fixture-model', EFFORT: 'high', SANDBOX: 'read-only', TIMEOUT_MIN: '2', TIMEOUT_MS: '20000', KILL_GRACE_MS: '100', MAX_PARALLEL: '1', QUEUE_POLL_MS: '10' };
+      const values = { HOME: home, LANGUAGE: 'ru', ENGINE: 'codex', CODEX_BIN: fakeEngine, POLICY: path.join(HERE, 'fixture-policy.mjs'), MODEL: 'fixture-model', EFFORT: 'high', SANDBOX: 'read-only', TIMEOUT_MIN: '2', TIMEOUT_MS: '20000', KILL_GRACE_MS: '100', MAX_PARALLEL: '1', QUEUE_POLL_MS: '10' };
       script([{ reply: reviewAnswer }]);
       const r = run(['start', '--kind', 'plan', '--subject', '-'], settings(values, chosen, 'invalid'), root, '# Plan');
       assert.equal(r.code, 0, r.err);
       const st = JSON.parse(fs.readFileSync(path.join(home, idOf(r.out), 'state.json'), 'utf8'));
       assert.deepEqual([st.engine, st.codex.model, st.codex.effort, st.codex.sandbox, st.codex.timeoutMin], ['codex', 'fixture-model', 'high', 'read-only', 2], prefix);
+      assert.equal(st.language, 'ru', prefix);
       assert.equal(st.phase, 'done', 'the selected policy ran');
       assert.equal(fs.existsSync(path.join(root, 'unused-home')), false);
     }
@@ -211,6 +213,65 @@ export async function compatibilityTests(test, parent) {
     assert.deepEqual(remaining, [`worktree ${repo}`]);
     assert.equal(git(['branch', '--list', 'agent-duet/legacy'], repo), '');
     assert.deepEqual([...refs('refs/agent-duet/'), ...refs('refs/difftwice/')], [], 'finish and discard release the older snapshots');
+  });
+
+  await test('rename: a round of the older version that still runs is busy, can be stopped and is never taken over', async () => {
+    const cache = path.join(root, 'cache', 'agent-duet');
+    const current = path.join(cache, 'difftwice', '0.25.0');
+    for (const name of ['scripts', 'prompts', 'schemas']) fs.cpSync(path.join(HERE, '..', name), path.join(current, name), { recursive: true });
+    const layouts = {
+      cached: [olderPlugin(path.join(cache, 'agent-duet', '0.24.1')), path.join(current, 'scripts', 'difftwice.mjs')],
+      'same folder': [path.join(HERE, '..', 'scripts', 'duet.mjs'), TWICE],
+    };
+    for (const [layout, [older, runner]] of Object.entries(layouts)) for (const portable of ['', '1']) {
+      const home = path.join(root, `live-${layout[0]}${portable}`);
+      const more = { ...env, DIFFTWICE_HOME: home, DIFFTWICE_CODEX_BIN: fakeEngine, DIFFTWICE_KILL_GRACE_MS: '200', DIFFTWICE_TEST_PORTABLE: portable };
+      const label = `${layout}${portable && ', the lock without O_EXLOCK'}`;
+      script([{ hang: true, started: true }]);
+      const child = spawn(process.execPath, [older, 'start', '--kind', 'plan', '--subject', '-'], { cwd: root, env: more, stdio: ['pipe', 'ignore', 'ignore'] });
+      const ended = new Promise((resolve) => child.once('exit', resolve));
+      try {
+        child.stdin.end('# Plan\n');
+        const states = () => (fs.existsSync(home) ? fs.readdirSync(home) : []).filter((name) => /^\d{8}-/.test(name))
+          .map((name) => { try { return JSON.parse(fs.readFileSync(path.join(home, name, 'state.json'), 'utf8')); } catch { return {}; } });
+        for (let i = 0; i < 100 && !(states()[0]?.phase === 'awaiting-codex' && fs.existsSync(env.FAKE_CODEX_STATE)); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+        const { id } = states()[0];
+        const call = (command) => spawnSync(process.execPath, [runner, command, '--session', id], { cwd: root, env: more, encoding: 'utf8', timeout: 20_000 });
+        assert.match(call('status').stdout, new RegExp(`round 1 is running since .* \\(pid ${child.pid}\\)`), label);
+        for (const command of ['retry', 'discard']) {
+          const refused = call(command);
+          assert.equal(refused.status, 2, `${label}: ${refused.stdout}${refused.stderr}`);
+          assert.match(refused.stderr, new RegExp(`is busy: .*pid ${child.pid}`), label);
+        }
+        assert.equal(child.exitCode, null, label);
+        const stopped = call('stop');
+        assert.equal(stopped.status, 0, `${label}: ${stopped.stderr}`);
+        assert.match(stopped.stdout, /stopped round 1 on request/, label);
+        assert.equal(await ended, 1, label);
+        assert.equal(states()[0].pending.errorKind, 'stopped');
+      } finally { child.kill('SIGKILL'); }
+    }
+  });
+
+  await test('rename: commands printed under the old file name still run and answer with the new one', () => {
+    const folder = path.join(root, 'linked plugin');
+    fs.symlinkSync(path.join(HERE, '..'), folder);
+    const older = path.join(folder, 'scripts', 'duet.mjs');
+    assert.ok(fs.statSync(older).mode & 0o100, 'the shell can call it directly');
+    const r = spawnSync(older, ['help'], { env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.startsWith(`Usage: "${path.join(folder, 'scripts', 'difftwice.mjs')}" <command>`), r.stdout.slice(0, 200));
+  });
+
+  await test('rename: Claude Code moves an installed agent-duet or codex-duet to the current plugin', () => {
+    const read = (name) => JSON.parse(fs.readFileSync(path.join(HERE, '..', '.claude-plugin', name), 'utf8'));
+    const { plugins, renames } = read('marketplace.json');
+    for (const old of ['agent-duet', 'codex-duet']) {
+      let name = old;
+      for (let step = 0; renames[name] && step < 5; step += 1) name = renames[name];
+      assert.equal(name, read('plugin.json').name, old);
+      assert.ok(plugins.some((plugin) => plugin.name === name));
+    }
   });
 
   await test('rename: an explicit home and the home directory fallback are used as they are', () => {

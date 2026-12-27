@@ -24,8 +24,9 @@ import { claimSessionDir, settingName, stateRoot, twiceEnv } from './config.mjs'
 import { AGY_BIN, AGY_READ_ONLY, EFFORTS as AGY_EFFORTS, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-// Claude Code grants permission for the installed path, which can include symlinks.
-const COMMAND_PATH = (process.argv[1] && realPath(process.argv[1]) === SELF ? process.argv[1] : SELF)
+// Claude Code grants permission for the installed path, which can include symlinks. duet.mjs only forwards here.
+const CALLED = process.argv[1]?.replace(/\bduet\.mjs$/, 'difftwice.mjs');
+const COMMAND_PATH = (CALLED && realPath(CALLED) === SELF ? CALLED : SELF)
   .replace(/["$\x60\\]/g, '\\$&');
 const ROOT = path.resolve(path.dirname(SELF), '..');
 const SCHEMA = path.join(ROOT, 'schemas', 'review.schema.json');
@@ -85,9 +86,9 @@ function prunePaneLanguages(dir) {
 }
 
 function startLanguage(option, readOnly = false) {
-  const configured = process.env.DIFFTWICE_LANGUAGE;
+  const configured = twiceEnv('LANGUAGE'), name = settingName('LANGUAGE');
   const env = configured?.trim() ? configured : undefined;
-  for (const [source, value] of [['--language', option], ['DIFFTWICE_LANGUAGE', env]]) {
+  for (const [source, value] of [['--language', option], [name, env]]) {
     if (value !== undefined && !Object.hasOwn(LANGUAGES, value)) {
       throw new UsageError(`${source} must be one of: en, ru, zh`);
     }
@@ -100,7 +101,7 @@ function startLanguage(option, readOnly = false) {
       if (CLAUDE_SESSION && plainSessionId(CLAUDE_SESSION)) files.unshift(path.join(published, CLAUDE_SESSION));
     }
   } catch {} // A pane setting is optional, even in a read-only home.
-  if (option !== undefined || env !== undefined) return { language: option ?? env, source: option ? '--language' : 'DIFFTWICE_LANGUAGE' };
+  if (option !== undefined || env !== undefined) return { language: option ?? env, source: option ? '--language' : name };
   for (const file of files) {
     try {
       const stat = fs.lstatSync(file);
@@ -685,13 +686,22 @@ function identity(pid) {
   return { pid, pgid: Number(match[1]), start: match[2], command: match[3] };
 }
 
+// Claude Code keeps every version of a marketplace plugin in <cache>/<marketplace>/<plugin>/<version>.
+const CACHED = /^(.+)\/[^/]+\/(?:difftwice|agent-duet|codex-duet)\/[^/]+\/scripts\/(?:difftwice|duet)\.mjs$/;
+
+// A round outlives an update. Its runner can be scripts/duet.mjs, the name before 0.25.0, or another cached version.
+function ownScript(script) {
+  if (script === 'scripts/difftwice.mjs' || realPath(script) === SELF) return true;
+  const file = path.join(realPath(path.dirname(script)), path.basename(script));
+  const cache = CACHED.exec(SELF)?.[1];
+  return file === path.join(path.dirname(SELF), 'duet.mjs') || (!!cache && CACHED.exec(file)?.[1] === cache);
+}
+
 function runnerPid(pid, id) {
   const cmd = identity(pid)?.command ?? '';
-  // A round started before the rename runs scripts/duet.mjs from this same folder.
   const match = /^(.+?)\s+(.+?(?:difftwice|duet)\.mjs)\s+(start|retry|reply|review|verify|finish|discard|report)(?:\s+(.*))?$/s.exec(cmd);
   return match && /(?:^|\/)node(?:js)?$/.test(match[1])
-    && (match[2] === 'scripts/difftwice.mjs' || realPath(match[2]) === SELF
-      || (path.basename(match[2]) === 'duet.mjs' && realPath(path.dirname(match[2])) === path.dirname(SELF)))
+    && ownScript(match[2])
     && [...(match[4] ?? '').matchAll(/(?:^|\s)--session\s+(\S+)/g)].every(m => m[1] === id);
 }
 
@@ -871,7 +881,7 @@ function acquireLock(id) {
   const held = pid => {
     if (!isAlive(pid)) return false;
     const owner = identity(pid);
-    return !owner || /difftwice\.mjs(?:\s|$)/.test(owner.command);
+    return !owner || /\b(?:difftwice|duet)\.mjs(?:\s|$)/.test(owner.command);
   };
   // Two simultaneous claimants can both back off. Give the other
   // claimant time to leave its short publication section before retrying.
@@ -1007,7 +1017,8 @@ async function cmdStop(o) {
     await sleep(100);
     const current = loadState(st.id, { readOnly: true });
     const same = current.pending?.round === p.round && current.pending[key] === p[key];
-    if (same && current.phase === 'codex-failed' && current.pending.error === STOPPED) {
+    if (same && current.phase === 'codex-failed'
+      && (current.pending.errorKind === 'stopped' || /^stopped on request/.test(current.pending.error ?? ''))) {
       console.log(`difftwice ${st.id}: stopped round ${p.round} on request`);
       for (const line of await worktreeWarnings(current)) console.log(line);
       return;
@@ -5171,11 +5182,13 @@ function renderReport(st, hidden = hiddenLines(st)) {
       }
       if (other) L.push(`- Another check in round ${other.round} (exit 0)`, '', other.command.replace(/^/gm, '      '), '');
     }
+    // The runner's own entries are stored as 'duet'.
+    const who = ({ by }) => ({ codex: engineOf(st), duet: 'difftwice' })[by] ?? by;
     for (const h of i.history) {
       const text = h.severityChange
         ? `severity ${h.severityChange.from} → ${h.severityChange.to} — ${h.reply || '(no reason given)'}` : h.note || h.reply;
-      if (text) L.push(`- r${h.round} ${h.by === 'codex' && engineOf(st) === 'agy' ? 'agy' : h.by}${h.action ? ` (${h.action})` : ''}${h.status ? ` → ${h.status}` : ''}: ${indent(text, '  ')}`);
-      if (h.quoteCheck) L.push(`- r${h.round} ${h.by === 'codex' && engineOf(st) === 'agy' ? 'agy' : h.by}: ${quoteCheckLine(h, { includeOk: true, includeUnchecked: true })}`);
+      if (text) L.push(`- r${h.round} ${who(h)}${h.action ? ` (${h.action})` : ''}${h.status ? ` → ${h.status}` : ''}: ${indent(text, '  ')}`);
+      if (h.quoteCheck) L.push(`- r${h.round} ${who(h)}: ${quoteCheckLine(h, { includeOk: true, includeUnchecked: true })}`);
     }
   }
   if (['code', 'build'].includes(st.kind)) {
@@ -5441,7 +5454,7 @@ async function cmdDoctor(o) {
   try {
     const choice = startLanguage(undefined, true);
     add('language', { language: choice.language ?? null, source: choice.source });
-  } catch { add('language', { language: null, source: 'DIFFTWICE_LANGUAGE' }, 'fail', 'language'); }
+  } catch { add('language', { language: null, source: settingName('LANGUAGE') }, 'fail', 'language'); }
 
   if (o.json) console.log(JSON.stringify({ checks }));
   else for (const check of checks) console.log(doctorLine(check).replace(/[\x00-\x1f\x7f]/g, ' '));

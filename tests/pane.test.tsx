@@ -1462,3 +1462,28 @@ for (const language of LANGUAGES) {
     await ui.unmount()
   })
 }
+
+test('a /difftwice of someone else keeps running, and every hint names the command the pane got instead', { options: { language: 'en' } }, async ($, on) => {
+  mock.env(on, { DIFFTWICE_HOME: STATE_ROOT, HOME: '/nonexistent' })
+  mock.store(on, {})
+  mock.clock(on, { now: Date.parse('2026-12-27T10:00:00Z') })
+  on('fs.list', () => ({ value: [] }))
+  on('fs.stat', ($, e) => e.path.startsWith(STATE_ROOT) ? { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } } : { deny: 'ENOENT' })
+  on('fs.read', () => ({ deny: 'ENOENT' }))
+  on('fs.write', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'claude-me' }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  // The real host refuses a name that a skill or another plugin holds, and runs that one beneath the mod.
+  on('command.register', ($, e) => e.name === 'difftwice' ? { deny: 'a skill already has this name' } : { value: { command: e.name } })
+  on('command.run', ($, e) => ({ text: `the skill ran: ${e.args}` }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const typed = async (command: string, args: string) => (await $.command.run({
+    command, args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 80 },
+  })).text ?? ''
+  expect(await typed('difftwice', 'summarize my diff')).toBe('the skill ran: summarize my diff')
+  const help = await typed('difftwice-pane', 'help')
+  expect(help).toContain('/difftwice-pane verify')
+  expect(help).not.toContain('/difftwice verify')
+  expect(help).toContain('/difftwice:run code')
+})

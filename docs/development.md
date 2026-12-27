@@ -13,6 +13,7 @@
 | `scripts/answers.mjs` | Reads Claude's replies and reviews as text or JSON and prints text templates |
 | `scripts/codex.mjs`, `scripts/changes.mjs`, `scripts/ignored.mjs`, `scripts/secrets.mjs` | Codex setup, edits during review, ignored output and checks for secrets |
 | `scripts/count.mjs` | Counts fixes and returns in your finished reviews |
+| `scripts/duet.mjs` | Forwards commands printed before 0.25.0 to `difftwice.mjs` |
 | `scripts/policy.mjs` | **Your** `decideNextStep` stop policy |
 | `prompts/`, `schemas/` | Delegate prompts and response JSON schemas |
 | `hooks/register.tsx`, `types/index.d.ts` | Module: pane, band, footer, notifications, sound, loop reminder, commit guard, context summary |
@@ -40,9 +41,10 @@ node tests/run.mjs
 node tests/mod.mjs
 claude plugin test .
 claude plugin validate . --strict
+claude plugin validate .claude-plugin/marketplace.json --strict
 ```
 
-Run these from the plugin directory. All four also run in GitHub Actions (`.github/workflows/tests.yml`) on Linux. The author runs them on macOS before every release.
+Run these from the plugin directory. All five also run in GitHub Actions (`.github/workflows/tests.yml`) on Linux. The author runs them on macOS before every release.
 
 `run.mjs` tests the runner with a fake Codex (`tests/fake-codex.mjs`): the ledger, disputes, escalation, `retry`, read-only on `resume`, diffs between rounds and the policy's English reasons. It also runs the verification and compatibility suites and the agy suite on a fake agy (`tests/agy.mjs`); the agy suite also runs on its own with `node tests/agy.mjs` and needs neither a real agy nor the network.
 

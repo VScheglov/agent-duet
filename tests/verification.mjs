@@ -494,9 +494,19 @@ async function recheckTests(test, file) {
     assert.equal(issueRecheck(history, { id: 'C1', closedRound: 2 }).state, 'none');
   });
   await test('recheck: the literal mktemp template does not name a previous copy', () => {
-    const command = 'dir=$(mktemp -d /tmp/difftwice-review.XXXXXXXX) && node check "$dir"';
-    const before = { ...codexRun(0, command, 1), issue: 'C1' };
-    assert.equal(closed([before], [codexRun(0, command, 0)]).state, 'passed');
+    // The runner's own recipe quotes the template. A review can also begin under the plugin's older name.
+    const recipe = (name) => `review_tmp=$(mktemp -d "\${TMPDIR:-/tmp}/${name}.XXXXXXXX") && git archive HEAD | tar -x -C "$review_tmp" && node check "$review_tmp"`;
+    for (const [first, next] of [['difftwice-review', 'difftwice-review'], ['duet-review', 'difftwice-review']]) {
+      const before = { ...codexRun(0, recipe(first), 1), issue: 'C1' };
+      assert.equal(closed([before], [codexRun(0, recipe(next), 0)]).state, 'passed', first);
+    }
+  });
+  await test('recheck: copies made under the older name still count as copies', () => {
+    const inside = (name) => `cd /tmp/${name}/tree && npm test`;
+    for (const next of ['duet-review.q2R4s6T8', 'difftwice-review.q2R4s6T8']) {
+      const before = { ...codexRun(0, inside('duet-review.aB3dE6g8'), 1), issue: 'C1' };
+      assert.equal(closed([before], [codexRun(0, inside(next), 0)]).state, 'passed', next);
+    }
   });
   await test('recheck: use the tree submitted in each round, keeping the base unchanged', () => {
     const first = 'a'.repeat(40), next = 'b'.repeat(40);

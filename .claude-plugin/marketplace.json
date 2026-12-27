@@ -1,6 +1,6 @@
 {
   "name": "difftwice",
-  "description": "difftwice: a Claude ↔ Codex or agy review, build and audit loop in which the two settle each issue between themselves",
+  "description": "DiffTwice: a Claude ↔ Codex or agy review, build and audit loop in which the two settle each issue between themselves",
   "owner": {
     "name": "Vladimir Scheglov",
     "url": "https://github.com/VScheglov"
@@ -11,5 +11,9 @@
       "source": "./",
       "description": "Claude ↔ Codex or agy review, build and audit loop with per-issue negotiation and a live pane"
     }
-  ]
+  ],
+  "renames": {
+    "codex-duet": "agent-duet",
+    "agent-duet": "difftwice"
+  }
 }

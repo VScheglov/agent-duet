@@ -61,7 +61,7 @@ Claude исправляет замечание или спорит, а ревь�
 /difftwice verify
 ```
 
-Пока ревью кода открыто, Claude не может делать в этой папке commit, push и stash. Ты можешь.
+Во время ревью кода Claude не может делать в этой папке commit, push и stash, самое большее 12 часов после последнего обновления ревью. Ты можешь.
 
 ## Три способа использования
 
@@ -85,4 +85,4 @@ Claude исправляет замечание или спорит, а ревь�
 
 [Руководство](docs/guide.ru.md) · [Панель](docs/pane.ru.md) · [Проверки](docs/verification.ru.md) · [Движки](docs/engines.ru.md) · [Настройка](docs/configuration.ru.md) · [Безопасность](docs/security.ru.md) · [Неполадки](docs/troubleshooting.ru.md) · [Разработка](docs/development.ru.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [MIT](LICENSE)
 
-**Благодарности.** Промпт ревью и схема ответа частично взяты из [плагина Codex от OpenAI](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Подробнее](docs/development.ru.md#благодарности) Раньше плагин назывался agent-duet: [как перейти](docs/configuration.ru.md#переход-с-agent-duet).
+**Благодарности.** Промпт ревью и схема ответа частично взяты из [плагина Codex от OpenAI](https://github.com/openai/codex-plugin-cc) (Apache-2.0). [Подробнее](docs/development.ru.md#благодарности). Раньше плагин назывался agent-duet: [как перейти](docs/configuration.ru.md#переход-с-agent-duet).

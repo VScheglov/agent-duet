@@ -110,9 +110,9 @@ Codex 和 agy 使用界面语言报告进度、总结工作、描述审计发现
 要从 shell 将语言设为俄语，请运行：
 
 ```bash
-echo '{"language":"ru"}' | claude plugin configure difftwice --values-stdin
+echo '{"language":"ru"}' | claude plugin configure difftwice@difftwice --values-stdin
 ```
 
-可以把 `ru` 换成 `en`、`zh` 或 `auto`。`--values-stdin` 读取一个值为单行字符串的 JSON 对象；未提供的选项保留当前值。不加 `--values-stdin` 时，`claude plugin configure difftwice` 只显示配置。也可以在 `/plugin` 菜单中插件所在的行更改语言。
+可以把 `ru` 换成 `en`、`zh` 或 `auto`。如果 `claude plugin list` 显示的插件名称不同，请使用该名称。`--values-stdin` 读取一个值为单行字符串的 JSON 对象；未提供的选项保留当前值。不加 `--values-stdin` 时，`claude plugin configure difftwice@difftwice` 只显示配置。也可以在 `/plugin` 菜单中插件所在的行更改语言。
 
 **`auto` 如何选择语言。** 依次读取 `LC_ALL`、`LC_MESSAGES` 和 `LANG`，使用第一个非空值：以 `ru` 开头选择俄语，以 `zh` 开头选择简体中文，其他值选择英语。只有当这三个变量都未设置或为空时，macOS 才会读取 `AppleLanguages` 中的第一个首选语言，并按相同规则选择。其他平台、首选语言列表为空或读取失败时，使用英语。

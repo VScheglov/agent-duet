@@ -77,21 +77,28 @@ If Git can see `DIFFTWICE_HOME` in the project’s worktree (the source reposito
 
 ## Upgrading from agent-duet
 
-The plugin was called codex-duet until 0.13.0 and agent-duet until 0.25.0. Install DiffTwice and remove the old plugin. With both on, two panes and two commit guards run side by side.
+The plugin was called codex-duet until 0.13.0 and agent-duet until 0.25.0. Two commands move an installed plugin to the new name and keep its settings:
 
 ```bash
-claude plugin install difftwice --marketplace VScheglov/difftwice
-claude plugin uninstall agent-duet@agent-duet
+claude plugin marketplace update agent-duet
+claude plugin install difftwice@agent-duet
 ```
 
-For a clone in `~/.claude/skills`, `git pull` is enough; its folder can keep the old name. Everything else carries over:
+If you still have codex-duet, use that name instead of `agent-duet` in both. Then start a new session, and run `/reload-plugins` in the ones that stay open. The marketplace keeps its old name, so the plugin is listed as `difftwice@agent-duet`.
+
+For a clone in `~/.claude/skills`, run `git pull`, then `/reload-plugins` in open sessions. Its folder can keep the old name. If you had disabled the clone, disable it again as `difftwice@skills-dir`.
+
+If you have already installed DiffTwice from the new address, remove the old plugin instead: `claude plugin uninstall agent-duet@agent-duet`. If `claude plugin list` shows it as `difftwice@agent-duet`, use that name. With both on, two panes and two commit guards run side by side. The old plugin's language setting goes with it, so choose the language again.
+
+Everything else carries over:
 
 - **Commands.** `/agent-duet code` is now `/difftwice:run code`, and `/duet` is `/difftwice`.
 - **Sessions.** They stay where they are, usually in `~/.local/state/agent-duet`, and new ones are saved next to them. Only a new installation uses `~/.local/state/difftwice`. If both folders exist, DiffTwice reads its own. The module stores its interface language (`pane-language` and `.pane-languages/`) and debug trace (`.ui-trace.json`) alongside the sessions.
+- **Running rounds.** They go on during the upgrade. The pane still shows and stops them, and the commands they print still work. On Linux, reload every open window, and don't use the old commands once the new version has started a round: the old version can take that round for a dead one.
 - **Builds.** A build started earlier keeps its `agent-duet/<id>` or `codex-duet/<id>` branch and can be reviewed, finished or discarded as before. New branches are named `difftwice/<id>`.
 - **Environment variables.** The `AGENT_DUET_*` and `CODEX_DUET_*` names still work; see [Environment variables](#environment-variables).
 - **Pane settings and language.** Your preferences and the language you chose for the old plugin apply until you change them in DiffTwice, including setting an explicit `auto`.
-- **Permission rules.** A saved rule for the runner names the old path. Allow the new one when asked, or [add it yourself](security.md#what-runs-in-your-sessions).
+- **Permission rules.** A saved rule for the runner names the old path. Allow the new one when asked, or [add it yourself](security.md#what-runs-in-your-sessions). An upgraded plugin is in `cache/agent-duet/difftwice` instead of `cache/difftwice/difftwice`.
 
 ## Disable or uninstall
 
@@ -100,4 +107,4 @@ claude plugin disable difftwice@difftwice
 claude plugin uninstall difftwice@difftwice
 ```
 
-A clone in `~/.claude/skills` is disabled the same way with `difftwice@skills-dir`; delete its directory to uninstall it.
+A plugin upgraded from agent-duet is `difftwice@agent-duet`. A clone in `~/.claude/skills` is disabled the same way with `difftwice@skills-dir`; delete its directory to uninstall it.
