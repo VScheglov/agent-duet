@@ -2,7 +2,7 @@
 
 Notable changes to DiffTwice, newest first. It was called agent-duet before 0.25.0 and codex-duet before 0.13.0; older entries keep the names of their time. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
-## 0.25.1 (unreleased)
+## 0.25.1 (2026-12-28)
 
 ### Changed
 
