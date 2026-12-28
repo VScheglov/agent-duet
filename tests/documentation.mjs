@@ -144,6 +144,16 @@ export function documentation() {
     for (const page of pages) assert.ok(more.includes(`(docs/${page}${file.slice(6)})`), file);
   }
 
+  // The counted fixes: the rows add up to the total, and the chart has one dot for each fix.
+  for (const [suffix, chart] of [['', ''], ['.ru', '.ru'], ['.zh-CN', '.zh']]) {
+    const rows = [...read(`docs/guide${suffix}.md`).matchAll(/^\|[^|]+\| \**(\d+)\** \| \**(\d+)\** \|$/gm)].map(row => [Number(row[1]), Number(row[2])]);
+    const total = rows.pop();
+    assert.deepEqual(total, [286, 93], suffix);
+    assert.deepEqual([0, 1].map(i => rows.reduce((sum, row) => sum + row[i], 0)), total, suffix);
+    const dots = name => read(`assets/fixes${chart}.svg`).split(`<circle class="${name}" `).length - 1;
+    assert.deepEqual([dots('back') + dots('kept'), dots('back')], total, suffix);
+  }
+
   for (const file of [...readmes, ...docs, ...files('references'), 'skills/run/SKILL.md', 'SECURITY.md', 'CHANGELOG.md']) {
     const links = /\]\(<?([^\s)>]+)|\b(?:src|href)=["']([^"']+)["']|^ *\[[^\]]+\]: +<?([^\s>]+)/gmi;
     for (const [, inline, html, definition] of markdown(file).matchAll(links)) {

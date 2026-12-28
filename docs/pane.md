@@ -75,6 +75,7 @@ To commit now, select a running or queued review in the `/difftwice` pane of the
 - **Blocked to be safe:** a Git write whose directory depends on variables, substitutions or globs, whenever any session is guarded. If parsing fails (for example, on excessive nesting), any command containing the word `git` is blocked while a session is guarded; other commands pass.
 - **Allowed:** quoted mentions, comments, data heredocs, `stash list` and `stash show`.
 - **Not recognized:** Git aliases (`git ci`, `git -c alias.x=commit x`), scripts and Makefiles that commit (`sh release.sh`, `npm run release`), and other commands assembled at run time.
+- **If the guard itself fails:** Claude Code skips it and runs the command.
 
 For 12 hours after approval, the plugin automatically [checks each commit](verification.md) Claude makes. It recognizes the same commands as the guard and never blocks a commit.
 

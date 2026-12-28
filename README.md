@@ -19,7 +19,7 @@ If they can't agree, two buttons show what each choice does.
 
 <p align="center"><img src="assets/review.svg" alt="Claude marks a fix, Codex runs the test and sends it back, the second passes. When they can't agree, you pick a button." width="760"></p>
 
-**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). The plugin works on itself: in [one real build](docs/guide.md#a-real-build-the-plugin-works-on-itself) the worst bug was in Claude's own spec.
+**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). Three returned fixes were run again, and [all three were still broken](docs/guide.md#were-the-returned-fixes-really-broken).
 
 ## Try it
 
@@ -29,7 +29,7 @@ Install it in Claude Code 2.1.326 or newer.
 /plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
-Choose a phone number in the demo. No second account or tokens needed. If the command is missing, run `/reload-plugins`.
+Choose a phone number in the demo. No second account or tokens needed. If the command is missing, run `/reload-plugins`. The Claude app [installs it differently](docs/configuration.md#installing).
 
 ```
 /difftwice demo
@@ -67,7 +67,7 @@ Before committing, compare what you staged with what was approved.
 /difftwice verify
 ```
 
-During a code review, for up to 12 hours after its last update, Claude can't commit, push or stash in that folder. You still can.
+During a code review the plugin blocks Claude's commits, pushes and stashes in that folder. You can still commit. [Scripts and aliases can slip through](docs/pane.md#git-write-guard).
 
 ## Three ways to use it
 

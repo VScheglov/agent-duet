@@ -75,6 +75,7 @@
 - **出于谨慎而阻止：** 只要存在受保护的会话，目录取决于变量、命令替换或通配符的 Git 写入都会被阻止。如果解析失败（例如嵌套过深），在存在受保护会话时，任何包含 `git` 一词的命令都会被阻止；其他命令放行。
 - **放行：** 引号内的普通提及、注释、作为数据的 heredoc、`stash list` 和 `stash show`。
 - **无法识别：** Git 别名（`git ci`、`git -c alias.x=commit x`）、会执行提交的脚本和 Makefile（`sh release.sh`、`npm run release`），以及其他在运行时拼装的命令。
+- **如果保护本身出错：** Claude Code 会跳过它，照常执行命令。
 
 批准后的 12 小时内，插件会自动[比对 Claude 的每次提交](verification.zh-CN.md)。比对能识别的命令与提交保护相同，且不会阻止提交。
 

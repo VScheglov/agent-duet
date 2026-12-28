@@ -19,7 +19,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 
 <p align="center"><img src="assets/review.zh.svg" alt="Claude 标记修复完成，Codex 运行测试后退回，第二次修复通过。双方无法达成一致时，你从两个按钮中选择一个。" width="760"></p>
 
-**这些数字**来自作者自己的 22 次审查，参见[统计方法](docs/guide.zh-CN.md#286-和-93-从何而来)。插件也用来开发自己：在[一次真实的构建](docs/guide.zh-CN.md#一次真实的构建插件开发自己)中，最严重的错误出在 Claude 自己写的规格里。
+**这些数字**来自作者自己的 22 次审查，参见[统计方法](docs/guide.zh-CN.md#286-和-93-从何而来)。其中三次被退回的修复重新运行过，[三次确实都仍有问题](docs/guide.zh-CN.md#被退回的修复真的有问题吗)。
 
 ## 试一试
 
@@ -29,7 +29,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 /plugin install difftwice --marketplace VScheglov/difftwice
 ```
 
-在演示中选择一个电话号码。无需第二个账号，也不消耗 token。如果找不到命令，请执行 `/reload-plugins`。
+在演示中选择一个电话号码。无需第二个账号，也不消耗 token。如果找不到命令，请执行 `/reload-plugins`。在 Claude 应用中，[安装步骤有所不同](docs/configuration.zh-CN.md#安装过程)。
 
 ```
 /difftwice demo
@@ -67,7 +67,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 /difftwice verify
 ```
 
-代码审查期间，Claude 不能在该目录中执行 commit、push 和 stash，最长持续到审查上次更新后的 12 小时。你仍然可以。
+代码审查期间，插件会阻止 Claude 在该目录中执行 commit、push 和 stash。你自己仍然可以提交。[脚本和 Git 别名可能绕过保护](docs/pane.zh-CN.md#提交保护)。
 
 ## 三种用法
 

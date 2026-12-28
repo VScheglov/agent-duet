@@ -32,16 +32,35 @@ Another model catches what the first one missed. Getting that second opinion usu
 
 From the author's own work: all 22 Codex reviews finished between October 3 and December 24, 2026. A fix counts as sent back when Claude answered a finding with `fixed` and Codex's next answer kept that finding open.
 
-| Files | Fixes | Sent back |
+<p align="center"><img src="../assets/fixes.svg" alt="One row per review, one dot per fix. 93 fixes were sent back and 193 were accepted." width="700"></p>
+
+| File named in the finding | Fixes | Sent back |
 |---|---|---|
-| Code | 129 | 48 |
+| Code and scripts | 136 | 50 |
 | Markdown and HTML | 150 | 43 |
-| Not named | 7 | 2 |
 | **Total** | **286** | **93** |
 
-The numbers show what happened, not how good the reviewer is. There was no run without one, and nobody has rechecked the 93 by hand. Three of the reviews account for 48 of them. Trial runs are left out, and so is one review that ended after 16 rounds without approval.
+Claude tried to fix 193 findings. Codex accepted the first fix for 126 of them and sent back the other 67, 17 of those more than once. Something came back in 14 of the 22 reviews. Three reviews account for 48 of the 93. In the other 19, 45 of 175 fixes came back.
+
+The medians are 3 rounds, 30 minutes from start to finish with breaks, and 11 minutes of Codex's own work. Codex used 262,000 tokens of new input and output per review, plus 4.1 million read from cache. Claude's tokens come on top.
+
+Trial runs are left out. So is one review that ended after 16 rounds without approval, where 24 of 34 fixes had come back.
 
 To count your own reviews, run `node scripts/count.mjs` in a clone of this repository. It reads the session files on your disk and prints three numbers. `node scripts/count.mjs 2026-12-25` leaves out everything finished from that date on.
+
+### Were the returned fixes really broken?
+
+Three of them were. Only one of the 22 reviews covered the plugin's own code, and Codex sent back three fixes in it. On December 29 Claude rebuilt the versions from that review and ran them on a Mac. Codex repeated the runs with the same outcome. The version first marked `fixed` had passed all 27 of its own tests.
+
+| What was still wrong | After the first fix | After the next one |
+|---|---|---|
+| A process crashes during a review, six others want its place, and two get it at once | 80 to 120 times in 1,000 tries | Never |
+| Time runs out, and a program that Codex started ignores the stop signal and keeps running | Every time | Never |
+| Three rounds bring no progress, you settle the last finding, and the review still waits for your decision | Every time | Never |
+
+The plugin's tests now cover [the crash](https://github.com/VScheglov/difftwice/blob/v0.25.1/tests/run.mjs#L1306-L1321), [the leftover program](https://github.com/VScheglov/difftwice/blob/v0.25.1/tests/run.mjs#L1284-L1304) and [the last decision](https://github.com/VScheglov/difftwice/blob/v0.25.1/tests/run.mjs#L1420-L1442). The rebuilt versions are older than this repository's public history.
+
+Nobody has rechecked the other 90, which come from other projects. There was no run without a reviewer either. So the numbers show what happened, not how good the reviewer is.
 
 ## First run in a minute
 

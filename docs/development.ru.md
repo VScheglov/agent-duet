@@ -19,7 +19,7 @@
 | `hooks/register.tsx`, `types/index.d.ts` | Мод: панель, строка над вводом, футер, уведомления, звук, возврат в цикл, защита от коммитов, сводка в контексте |
 | `hooks/locales/en.ts`, `hooks/locales/ru.ts`, `hooks/locales/zh.ts` | Переводы интерфейса и сообщений для сессии; английский задаёт набор ключей |
 | `sounds/` | Запасные звуки на случай, когда нет приложения Claude; `node sounds/make.mjs` синтезирует их заново |
-| `assets/` | Картинки для README; `assets/capture/review.mjs` перерисовывает анимацию в README, а `assets/capture/pane.mjs` снимки панели. Оба проводят сценарное демонстрационное ревью |
+| `assets/` | Картинки для README; `assets/capture/review.mjs` перерисовывает анимацию в README, а `assets/capture/pane.mjs` снимки панели. Оба проводят сценарное демонстрационное ревью. `assets/capture/fixes.mjs` рисует график в руководстве |
 | `tests/` | `run.mjs`: раннер и политика; `mod.mjs`: мод на заглушке среды плагинов Claude Code; `pane.test.tsx`: панель через собственный тестовый набор плагинов Claude Code |
 | `~/.local/state/difftwice/<id>/` | Сессии: `state.json`, промпты и ответы по раундам, `report.md`, `ignored/` с игнорируемыми файлами, которые сохранил `finish`, при наличии данных — `claude-usage.json` со счётчиками Claude по раундам |
 | `refs/difftwice/<id>/` | Ссылки Git в проверяемом репозитории сохраняют деревья снимков для записанных раундов и незавершённых попыток в code и build |
