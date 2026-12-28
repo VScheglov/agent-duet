@@ -22,7 +22,6 @@ The plugin has a new name. Claude Duet is Anthropic's own agent, and several rep
 
 ### Not verified
 
-- A live agy review under the new name. The tests run agy through a stand-in; a real Codex review went through four rounds to a commit.
 - The upgrade from agent-duet was tried on macOS. On Linux only the automated tests ran.
 
 ## 0.24.1 (2026-12-27)
