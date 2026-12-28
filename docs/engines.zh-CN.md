@@ -4,6 +4,18 @@
 
 ## 引擎差异
 
+只需登录一个引擎。[Codex CLI](https://github.com/openai/codex) 需要 ChatGPT Plus 或 API 密钥。[agy](https://antigravity.google/docs/getting-started/) 可使用 [Google 的免费个人方案](https://antigravity.google/docs/plans/)，每周有用量上限。
+
+在一个小例子中，Gemini Helium 用不到两分钟完成了四轮审查。我们没有尝试注册新的免费账号，也没有测试每周的额度能用多久。
+
+如需默认使用 agy，请在 `~/.claude/settings.json` 中加入以下设置。
+
+```json
+{ "env": { "DIFFTWICE_ENGINE": "agy" } }
+```
+
+然后新建一个 Claude Code 会话。
+
 | 能力 | Codex | agy |
 |---|---|---|
 | 模型与推理级别 | 默认值来自你的 Codex 设置；按 `~/.codex/models_cache.json` 校验 | 系列和级别来自 `agy models`，通常为 `--model gemini-4-carbon --effort high`；级别名为 `low`、`medium`、`high`、`xhigh`、`max`；默认值来自 agy 的 `settings.json` |

@@ -39,7 +39,7 @@ Choose a phone number in the demo. No second account or tokens needed. If the co
 
 Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/difftwice` leaves the demo.
 
-A real review needs macOS or Linux, Node.js 22+, git and a signed-in Codex or agy.
+A real review needs macOS or Linux, Node.js 22+, git and one signed-in reviewer. **No second paid plan needed:** agy is part of [Google's free one](https://antigravity.google/docs/plans/), with a weekly limit. Codex CLI needs [ChatGPT Plus or an API key](https://developers.openai.com/codex/pricing/).
 
 Check your setup.
 
@@ -53,7 +53,7 @@ Review your uncommitted changes. `/difftwice:run` starts the work, `/difftwice` 
 /difftwice:run code
 ```
 
-It uses your default model and effort. For a quicker first run, [ask for medium effort](docs/engines.md#choosing-a-model).
+Codex reviews unless you add `--engine agy`. [Medium effort](docs/engines.md#choosing-a-model) is quicker. `/difftwice stop` ends a round.
 
 Before committing, compare what you staged with what was approved.
 
@@ -69,17 +69,17 @@ During a code review, for up to 12 hours after its last update, Claude can't com
 |---|---|
 | [Review](docs/guide.md#usage) | Check changes (`code`), a plan (`plan`) or files (`file`) issue by issue. Medium and Low findings can stay open after approval. |
 | [Build](docs/guide.md#build-mode-the-delegate-writes-claude-reviews) | The delegate implements the spec in its own worktree. Claude reviews. |
-| [Audit](docs/guide.md#audit-mode-the-delegate-checks-without-changing-anything) | Get a one-off read-only report with evidence. |
+| [Audit](docs/guide.md#audit-mode) | Get a one-off report with evidence. |
 
 **Is one pass enough?** Then [OpenAI's Codex plugin](https://github.com/openai/codex-plugin-cc) is simpler. DiffTwice is for what comes next: every finding keeps its number, and the same Codex conversation checks each fix.
 
 ## Why you can trust the result
 
-- **Claims are checked, not believed.** A script checks reported test results against the command log and quotes against the files. A build commits only what Claude approved unless you say otherwise.
+- **Claims are checked, not believed.** A script checks reported test results against the command log and quotes against the files.
 - **Your words stay the reference.** Your request travels verbatim. If either side narrows it, you decide.
 - **Limits are explicit.** Codex runs with your own sandbox settings, so it may edit files. agy has no enforced read-only mode. The commit guard is not a sandbox. See [Security](docs/security.md).
-- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use your MCP servers and web search. The plugin itself makes no network calls and has no telemetry.
-- **Tested and audited.** Over 2,000 tests run on Linux on every push and on macOS before every release. The [changelog](CHANGELOG.md) records the audits.
+- **Your code and prompts go to the model provider you chose, through its own CLI.** The reviewer can also use your MCP servers and web search. The plugin makes no network calls and has no telemetry.
+- **Tested.** Over 2,000 tests run on Linux and macOS before every release.
 
 ## Learn more
 

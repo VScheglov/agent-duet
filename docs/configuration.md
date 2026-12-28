@@ -19,7 +19,7 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 ### Requirements
 
 - Claude Code 2.1.326 or newer. Older versions draw the pane plainly or leave it empty.
-- An installed, signed-in engine: [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or agy (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `DIFFTWICE_CODEX_BIN` or `DIFFTWICE_AGY_BIN`.
+- One installed, signed-in engine is enough. Use [Codex CLI](https://github.com/openai/codex) with `codex` on your `PATH`, or [agy](https://antigravity.google/docs/getting-started/) (Antigravity CLI, tested with 1.5.10) with `agy` on your `PATH`. To use another binary, set `DIFFTWICE_CODEX_BIN` or `DIFFTWICE_AGY_BIN`.
 - To build in a project Codex does not know yet, use Codex CLI 0.169 or newer.
 - Node.js 22 or newer: the runner is a Node script.
 - git, for the code and build modes.

@@ -367,11 +367,14 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         [files, commit, owner] = [state, record, false];
         write(done(commit));
         await engine.tick();
-        const answer = (await engine.command('difftwice', 'verify')).text.split('\n').slice(-rows.length);
+        const answer = (await engine.command('difftwice', 'verify')).text.split('\n');
+        // The command puts file warnings before commit details. The pane keeps the working files together.
+        let warningIndex = 0, infoIndex = answer.length - rows.filter(([, tone]) => tone !== 'warning').length;
         const drawn = nodes(await engine.render('Pane', { bodyColumns: 100 })).filter(n => String(n.props.key).startsWith('working-'));
         assert.equal(drawn.length, rows.length, drawn.map(paneText).join('\n'));
         for (const [i, [word, tone = '', file = '']] of rows.entries()) {
-          assert.ok(answer[i].startsWith((marks[tone] ?? '') + word) && answer[i].endsWith(file), answer[i]);
+          const line = answer[tone === 'warning' ? warningIndex++ : infoIndex++];
+          assert.ok(line.startsWith((marks[tone] ?? '') + word) && line.endsWith(file), answer.join('\n'));
           assert.ok(paneText(drawn[i]).startsWith((tone === 'success' ? '✓ ' : '') + word) && paneText(drawn[i]).endsWith(file), paneText(drawn[i]));
           assert.equal(drawn[i].props.color, marks[tone] ? tone : undefined);
           assert.equal(!!drawn[i].props.dimColor, tone === 'dim');
@@ -389,12 +392,25 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
         rounds = [{ n: 1, verdict: 'approve', verification: { label: 'partial', checks: checks.slice(0, n), gaps: [] } }];
         write({ ...done(null, asIs), rounds });
         await engine.tick();
-        return (await engine.command('difftwice', 'verify')).text.split('\n').slice(2).join('\n');
+        return (await engine.command('difftwice', 'verify')).text.split('\n').slice(0, -2).join('\n');
       };
       assert.equal(await verify(2), `⚠️ ${t.checks}`);
       assert.ok(!paneText(await engine.render('Pane')).includes(t.checks));
       assert.ok((await verify(4)).endsWith('node c.js' + t.fourth), await verify(4));
       assert.equal(await verify(2, true), '', 'the owner has already accepted these failures');
+      files = { ready: 1, missing: none, staged: helper };
+      rounds = [{ n: 1, verdict: 'approve', verification: { label: 'executed', checks: [], gaps: [],
+        unreported: [{ index: 0, command: 'npm test', exit_code: 3 }] } }];
+      write({ ...done(null), rounds, result: { by: 'reviewer', resolved: 0, withdrawn: 0, open: 0, sentBack: 0, ran: 1, passed: 0 } });
+      await engine.tick();
+      const answer = (await engine.command('difftwice', 'verify')).text.split('\n');
+      assert.ok(answer[0].startsWith('⚠️ ' + t.staged), answer.join('\n'));
+      assert.ok(answer[1].startsWith('⚠️ '));
+      assert.equal(answer[2], { en: 'agy did not report: npm test (exit 3)', ru: 'agy не сообщил: npm test (exit 3)',
+        zh: 'agy 未报告：npm test（exit 3）' }[language]);
+      assert.equal(answer[3], { en: 'agy approved · no issues found', ru: 'agy одобрил · замечаний нет',
+        zh: 'agy 已批准 · 没有发现问题' }[language]);
+      assert.ok(answer[4].startsWith('✓ ' + t.same));
     });
   }
 

@@ -10,7 +10,7 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { TwiceChoice, TwiceCommit, TwiceComparison, TwiceContinuation, TwiceDiag, TwiceEscalation, TwiceFiles, TwiceIssue, TwiceModel, TwicePaths, TwicePlace, TwicePlanStep, TwicePrefs, TwiceRecheck, TwiceRequestChoice, TwiceSessions, TwiceVerification, TwiceView } from '../types'
+import type { TwiceChoice, TwiceCommit, TwiceComparison, TwiceContinuation, TwiceDiag, TwiceEscalation, TwiceFiles, TwiceIssue, TwiceModel, TwicePaths, TwicePlace, TwicePlanStep, TwicePrefs, TwiceRecheck, TwiceRequestChoice, TwiceResult, TwiceSessions, TwiceVerification, TwiceView } from '../types'
 
 // The difftwice runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -41,7 +41,8 @@ const engineName = (view?: { engine?: string } | null) => view?.engine === 'agy'
 const isRequestDecision = (state: { decision?: { cause?: string } | null }) => state.decision?.cause === 'request-check'
 const isContinuation = (state: Pick<TwiceView, 'decision'>) => state.decision?.question === 'continue'
 const parkedFirst = (state: Pick<TwiceView, 'decision'>) => state.decision?.question === 'parked'
-const ownerEnded = (view: TwiceView) => view.decision?.cause === 'as-is' && ['done', 'finished'].includes(view.phase)
+const ownerEnded = (view: TwiceView) => view.decision?.cause === 'as-is' && view.outcome?.by !== 'unreviewed'
+  && ['done', 'finished'].includes(view.phase)
 // Names the end the line above the prompt reports. An audit's end is not shown there, and another round ends anew.
 function endShown(view: TwiceView | null) {
   if (!view || view.kind === 'audit' || (view.phase !== 'done' && !ownerEnded(view))) return ''
@@ -148,6 +149,7 @@ const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2)
 const isBlocking = (issue: TwiceIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high!
 
 type VerificationCheck = TwiceVerification['checks'][number]
+type Unreported = NonNullable<TwiceVerification['unreported']>[number]
 const failedCheck = ({ outcome, confirmation }: VerificationCheck) =>
   (outcome === 'failed' && confirmation === 'confirmed')
   || (outcome === 'passed' && confirmation === 'contradicted')
@@ -175,23 +177,57 @@ function paneVerification(receipt?: TwiceVerification): TwiceVerification {
 }
 
 function doneWarning(view: TwiceView) {
-  const failed = view.verification?.checks.filter(failedCheck).length
+  const failed = (view.verification?.checks.filter(failedCheck).length ?? 0) + (view.verification?.unreported?.length ?? 0)
   return failed ? locale.doneWithFailures(view.kind === 'build', failed) : ''
 }
 
-function phaseWithVerification(view: TwiceView) {
-  if (ownerEnded(view)) return ownerEnding(view)
+function taskPhase(view: TwiceView) {
   if (view.phase === 'discarded' && view.kind !== 'build') return locale.phaseClosed
-  const phase = phaseLabel(view.phase, engineName(view))
-  if (view.phase !== 'done' || !view.verification) return phase
-  return doneWarning(view) || `${phase} · ${locale.verificationStatus(locale.verificationLabels[view.verification.label])}`
+  return (view.phase === 'done' && doneWarning(view)) || phaseLabel(view.phase, engineName(view))
 }
+
+// Older sessions have no result. Never infer one from a verdict or a receipt in the pane.
+function storedResult(st: any): TwiceResult | undefined {
+  const r = st.result
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0
+  if (!['done', 'finished'].includes(st.phase) || !['code', 'plan', 'file', 'build'].includes(st.kind)
+    || !r || !['reviewer', 'owner', 'as-is', 'unreviewed'].includes(r.by)
+    || ![r.resolved, r.withdrawn, r.open, r.sentBack].every(count)) return
+  if (r.ran === undefined && r.passed === undefined && r.unconfirmed === undefined && r.test === undefined) return r
+  const unconfirmed = r.unconfirmed === undefined ? 0 : r.unconfirmed
+  if (!count(r.ran) || !count(r.passed) || !count(unconfirmed) || r.passed + unconfirmed > r.ran) return
+  if (r.test !== undefined && (!r.passed || typeof r.test !== 'string' || !r.test.trim() || r.test.length > 40 || /[\r\n]/.test(r.test))) return
+  return r
+}
+
+function resultText(result: TwiceResult | undefined, engine: string, build: boolean, showEnding = true) {
+  if (!result) return ''
+  const { by, resolved, withdrawn, open, sentBack, ran, passed, unconfirmed, test } = result
+  const t = locale.outcome
+  const parts = [by === 'unreviewed' ? t.unreviewed : by === 'as-is' ? (showEnding ? locale.endedByOwner : '')
+    : by === 'owner' ? t.owner : t.approved(build ? 'Claude' : engine)]
+  if (by === 'reviewer' && !resolved && !withdrawn && !open) parts.push(t.none)
+  if (resolved) parts.push(t.resolved(resolved))
+  if (withdrawn) parts.push(t.withdrawn(withdrawn))
+  if (open) parts.push(t.open(open))
+  if (sentBack) parts.push(t.sentBack(sentBack))
+  if (ran === 0) parts.push(t.noChecks)
+  if (passed) {
+    const checks = passed === 1 && test ? t.test(test) : t.checks(passed, test)
+    parts.push(build ? t.delegate(engine, checks) : checks)
+  }
+  if (unconfirmed) parts.push(t.unconfirmed(unconfirmed))
+  return parts.filter(Boolean).join(' · ')
+}
+
+const viewResult = (view: TwiceView, showEnding = true) => resultText(view.outcome, engineName(view), view.kind === 'build', showEnding)
 
 // A check is named as Codex typed it while that is one short line; a script fed on stdin or a long chain
 // is named by what it does, or its whole source would fill the pane.
 const CHECK_COMMAND_MAX = 100
 const checkCommand = (command: string) =>
   (/\n/.test(command.trim()) || oneLine(command).length > CHECK_COMMAND_MAX ? describeCommand(command) : oneLine(command))
+const unreportedLine = (engine: string, check: Unreported) => locale.unreported(engine, checkCommand(check.command), check.exit_code)
 
 // Coverage stays separate from alerts. A confirmed failure counts as a run the log backs, too.
 function verificationNotes(view: TwiceView) {
@@ -199,11 +235,11 @@ function verificationNotes(view: TwiceView) {
   if (!receipt || view.runningRound || receipt.label === 'executed' || receipt.label === 'unknown') return []
   const { checks, gaps } = receipt
   const coverage = [
-    checks.length ? locale.verificationConfirmed(checks.filter((c) => c.confirmation === 'confirmed').length, checks.length) : '',
+    checks.length && !view.outcome ? locale.verificationConfirmed(checks.filter((c) => c.confirmation === 'confirmed').length, checks.length) : '',
     gaps.length ? locale.verificationGaps(gaps.map(oneLine).join('; '), engineName(view)) : '',
   ].filter(Boolean).join(' · ')
   const skipped = checks.filter((c) => c.outcome === 'skipped').map((c) =>
-    `${locale.verificationChecks.skipped}: ${checkCommand(c.command)}${c.note ? ` — ${oneLine(c.note)}` : ''}`)
+    `${locale.verificationChecks.skipped}: ${checkCommand(c.command)}${c.exit_code ? ` (exit ${c.exit_code})` : ''}${c.note ? ` — ${oneLine(c.note)}` : ''}`)
   return [coverage, ...skipped].filter(Boolean)
 }
 
@@ -735,6 +771,7 @@ function buildView(st: any, now: number, live: Liveness | null, digest: Digest |
       id: String(f.id), severity: String(f.severity), title: oneLine(f.title), location: oneLine(f.location),
     })),
     result: oneLine(st.audit?.summary),
+    outcome: storedResult(st),
     roles,
     round: st.round ?? 0,
     maxRounds: st.maxRounds ?? 10,
@@ -2000,10 +2037,16 @@ function comparisonLines(t: ReturnType<Locale['compare']>, c: TwiceCommit | null
 }
 
 // Matching files say nothing about the checks. The command's answer stands alone, so it repeats the title's warning.
-function failedChecksLine(st: any, t: ReturnType<Locale['compare']>) {
-  const failed = st.decision?.cause === 'as-is' ? [] : paneVerification(lastTurnOf(st)?.verification).checks.filter(failedCheck)
-  return failed.length ? t.checks(locale.doneWithFailures(false, failed.length),
-    failed.slice(0, 3).map(check => checkCommand(check.command)).join(t.separator) + (failed.length > 3 ? t.more(failed.length - 3) : '')) : ''
+function failedCheckLines(st: any, t: ReturnType<Locale['compare']>) {
+  if (st.decision?.cause === 'as-is') return []
+  const { checks, unreported = [] } = paneVerification(lastTurnOf(st)?.verification)
+  const failed = checks.filter(failedCheck)
+  const count = failed.length + unreported.length
+  if (!count) return []
+  const warning = locale.doneWithFailures(false, count)
+  const commands = failed.slice(0, 3).map(check => checkCommand(check.command)).join(t.separator)
+    + (failed.length > 3 ? t.more(failed.length - 3) : '')
+  return [`⚠️ ${commands ? t.checks(warning, commands) : warning}`, ...unreported.map(check => unreportedLine(engineName(st), check))]
 }
 
 // A click refers to a particular approval. The command takes the review picked in the task list, otherwise the one
@@ -2062,9 +2105,16 @@ async function verifyReview($: EngineInterface, clicked?: TwiceView) {
       const { commit, files } = await runComparison($, root, task, false)
       lastComparison = { id, approvedAt: st.approval.at, commitAt: commit?.at, at: await $.clock.now(), files, place }
       const { warnings, info, working } = comparisonLines(comparisonWords(st, commit), commit, files)
-      const failed = failedChecksLine(st, fallback)
-      return [...(place ? [fallback.place(placeName(place))] : []), ...[...warnings, ...info, ...working].map(({ text, tone }) =>
-        tone === 'success' ? `✓ ${text}` : tone === 'warning' ? `⚠️ ${text}` : text), ...(failed ? [`⚠️ ${failed}`] : [])].join('\n')
+      const result = resultText(storedResult(st), engineName(st), false)
+      const failed = failedCheckLines(st, fallback)
+      const format = ({ text, tone }: ComparisonLine) => tone === 'success' ? `✓ ${text}` : tone === 'warning' ? `⚠️ ${text}` : text
+      const rest: ComparisonLine[] = []
+      for (const line of [...info, ...working]) {
+        if (line.tone === 'warning') warnings.push(line)
+        else rest.push(line)
+      }
+      return [...(place ? [fallback.place(placeName(place))] : []), ...warnings.map(format), ...failed,
+        ...(result ? [result] : []), ...rest.map(format)].join('\n')
     } catch (err) {
       const error = fallback.failed(oneLine((err as Error)?.message ?? err))
       const commitAt = commitRecord(st.approval.commit) ? st.approval.commit.at : undefined
@@ -2309,7 +2359,8 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
   ))
   // The log confirms the exit. The reviewer must explain how it shows an open defect.
   const reviewing = (ownerEnded(view) || !['done', 'discarded'].includes(view.phase)) && ['plan', 'code', 'file'].includes(view.kind)
-  const warnings: { check: VerificationCheck; status: CheckStatus; unavailable?: boolean }[] = []
+  const warnings: ({ check: VerificationCheck; status: CheckStatus; unavailable?: boolean } | { unreported: Unreported })[] =
+    (view.verification?.unreported ?? []).map(unreported => ({ unreported }))
   const probes: VerificationCheck[] = []
   for (const check of view.verification?.checks ?? []) {
     if (check.outcome === 'skipped') continue
@@ -2325,11 +2376,13 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
   }
   if (warnings.length) {
     const summary = (['unconfirmed', 'contradicted', 'failed'] as const).map((status) => {
-      const count = warnings.filter((row) => status === 'failed' ? failedCheck(row.check) : row.status === status).length
+      const count = warnings.filter((row) => 'unreported' in row ? status === 'failed'
+        : status === 'failed' ? failedCheck(row.check) : row.status === status).length
       return count ? locale.checkCounts[status](count) : ''
     }).filter(Boolean).join(' · ')
-    const rows = (items: typeof warnings) => items.map(({ check, status, unavailable }, n) =>
-      checkRow(kit, `check-${n}`, check, unavailable ? locale.couldNotRun : locale.verificationChecks[status]))
+    const rows = (items: typeof warnings) => items.map((row, n) => 'unreported' in row
+      ? <Text key={`check-${n}`} wrap="wrap">{unreportedLine(engineName(view), row.unreported)}</Text>
+      : checkRow(kit, `check-${n}`, row.check, row.unavailable ? locale.couldNotRun : locale.verificationChecks[row.status]))
     // Claude handles these checks until the build ends or needs the owner's decision.
     if (view.kind === 'build' && ['queued', 'awaiting-codex', 'awaiting-review', 'codex-failed'].includes(view.phase)) {
       const round = view.verificationRound ?? view.round
@@ -2463,6 +2516,15 @@ function paneHeader($: EngineInterface, kit: PaneKit, view: TwiceView, escalatio
   )
 }
 
+function widgetResult(view: TwiceView) {
+  if (ownerEnded(view)) return ownerEnding(view)
+  const commands = view.verification ? [
+    ...(view.verification.unreported ?? []).map(check => unreportedLine(engineName(view), check)),
+    ...view.verification.checks.filter(failedCheck).map(check => checkCommand(check.command)),
+  ].join(', ') : ''
+  return commands || viewResult(view)
+}
+
 function glance(kit: PaneKit, view: TwiceView | null, width: number, escalation?: TwiceEscalation) {
   const { Box, Text } = kit
   if (!view) return <Box width={width} flexDirection="column"><Text>{TITLE}</Text><Text maxLines={1}>{locale.noSessions}</Text></Box>
@@ -2492,12 +2554,9 @@ function glance(kit: PaneKit, view: TwiceView | null, width: number, escalation?
   else if (CLAUDE_PHASES.includes(view.phase)) {
     const open = view.issues.filter((issue) => issue.status === 'open' && !issue.parked)
     detail = [locale.roundOf(view.round, view.maxRounds), open.length && locale.openIssues(open.length)].filter(Boolean).join(' · ')
-  } else if (ownerEnded(view)) detail = ownerEnding(view)
-  else if (view.phase === 'done') {
+  } else if (view.phase === 'done' || view.phase === 'finished') {
     if (view.kind === 'audit') detail = view.result || locale.findings(view.findings.length)
-    else if (view.verification) detail = failedChecks
-      ? view.verification.checks.filter(failedCheck).map((check) => checkCommand(check.command)).join(', ')
-      : locale.verificationStatus(locale.verificationLabels[view.verification.label])
+    else detail = widgetResult(view) || detail
   }
   return (
     <Box width={width} flexDirection="column">
@@ -3034,7 +3093,7 @@ function taskLine(v: TwiceView, escalation?: TwiceEscalation) {
   }
   if (v.kind === 'audit' && v.phase === 'done') return locale.taskAuditDone(v.label, v.findings.length)
   if (ownerEnded(v)) return `${v.label} · ${locale.endedByOwner}`
-  return locale.taskOther(phaseWithVerification(v), v.label, v.phase === 'codex-failed' ? v.round + 1 : v.round, v.maxRounds)
+  return locale.taskOther(taskPhase(v), v.label, v.phase === 'codex-failed' ? v.round + 1 : v.round, v.maxRounds)
 }
 
 function phaseForClaude(view: TwiceView, escalations: Record<string, TwiceEscalation>) {
@@ -3253,10 +3312,10 @@ async function doctor($: EngineInterface) {
       if (next) {
         const hint = locale.doctorHints[next.key as keyof Locale['doctorHints']]
         const args = next.values
-        if (typeof hint === 'function') parts.push(hint(v, args))
+        if (typeof hint === 'function') parts.push(hint({ ...v, name: engineName(v) }, args))
         else if (typeof hint === 'string') parts.push(hint)
         else throw new Error()
-        if (args.other) parts.push(`--engine ${args.other}`)
+        if (args.other && next.key !== 'otherEngine') parts.push(`--engine ${args.other}`)
         if (args.models && next.key === 'model') parts.push(...args.models.map((m: string) => `--model ${m}`))
         if (args.efforts && next.key === 'effort') parts.push(...args.efforts.map((level: string) => `--effort ${level}`))
       }
@@ -3560,9 +3619,14 @@ export const register: Register = (on, options) => {
     } else if (view.phase === 'codex-failed') {
       line = locale.bandFailed(view.failure)
       color = 'error'
-    } else if (view.phase === 'done' || ownerEnded(view)) {
+    } else if (end) {
       const status = paneStatus(view)
-      line = mismatch ? status.text : ownerEnded(view) ? ownerEnding(view) : status.tone === 'warning' ? status.text : `${phaseWithVerification(view)} · DiffTwice · r${view.round}/${view.maxRounds}`
+      if (status.tone === 'warning') line = status.text
+      else if (ownerEnded(view)) line = ownerEnding(view)
+      else {
+        const result = viewResult(view)
+        line = `${result ? `✅ ${result}` : locale.phase.done} · DiffTwice · r${view.round}/${view.maxRounds}`
+      }
       color = status.tone
     }
     // the others go into a count; the pane lists them
@@ -3571,7 +3635,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         <Box gap={1}>
-          <Text color={color}>{isRequestDecision(view) && view.requestChecks?.[0]?.options ? clipLabel(line, width) : clip(line, width)}</Text>
+          <Text color={color}>{view.outcome || (isRequestDecision(view) && view.requestChecks?.[0]?.options) ? clipLabel(line, width) : clip(line, width)}</Text>
           <Button key="open-pane" label={locale.paneButton} plain onPress={() => pressPane($)} />
           {/* A desktop draws its own close control and the label names it. A terminal draws the label: one sign leaves room for the result. */}
           {recentDone ? <Button key="hide-end" role="dismiss" label={e.surface === 'terminal' ? '✕' : locale.hideButton} plain
@@ -3639,6 +3703,7 @@ export const register: Register = (on, options) => {
 
     const escalation = escalationFor(view, escalations)
     const header = paneHeader($, kit, view, escalation)
+    const result = viewResult(view, !ownerEnded(view))
     const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
     const { block, warnings } = comparisonBlock($, kit, view, width)
     warnings.push(...turnChangeLines(kit, view, width))
@@ -3670,8 +3735,7 @@ export const register: Register = (on, options) => {
           <Text size="heading" weight="semibold">{locale.needsALook}</Text>, ...warnings,
         ]) : null}
         {diag.error ? <Text color="error" wrap="wrap">{locale.readErrorStale(diag.error)}</Text> : null}
-        {view.phase === 'done' && view.verification
-          ? <Text size="caption" dimColor wrap="wrap">{locale.verificationStatus(locale.verificationLabels[view.verification.label])}</Text> : null}
+        {result ? <Text key="result" wrap="wrap">{result}</Text> : null}
         {verificationNotes(view).map((text, n) => <Text key={`verification-${n}`} size="caption" dimColor wrap="wrap">{text}</Text>)}
         {view.runningRound && !view.isProcessGone ? nowBlock(kit, view) : null}
         {evidence}
@@ -3698,12 +3762,18 @@ export const register: Register = (on, options) => {
     const status = paneStatus(view, escalation)
     const label = view.phase === 'done' && status.tone === 'warning'
       ? <Text color="warning">{status.text}</Text> : <Text>{status.text}</Text>
-    if (e.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{label}</Box>
+    if (e.props.placement === 'widget') {
+      const detail = view.phase === 'done' || view.phase === 'finished' ? widgetResult(view) : ''
+      return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{label}
+        {detail ? <Text maxLines={1} wrap="truncate-end">{detail}</Text> : null}
+      </Box>
+    }
     const { expanded, toggle } = await paneFolds($)
     const { alerts, evidence } = verificationBlocks(kit, view, expanded, toggle)
     const width = e.props.bodyColumns ?? e.viewport?.columns ?? 80
     const { block, warnings } = comparisonBlock($, kit, view, width)
     alerts.unshift(...warnings, ...turnChangeLines(kit, view, width))
+    const result = viewResult(view, !ownerEnded(view))
     const requestIssues = isRequestDecision(view) && view.phase === 'escalated' ? view.issues.filter((issue) => issue.status === 'open') : []
     return (
       <Box flexDirection="column">
@@ -3718,6 +3788,7 @@ export const register: Register = (on, options) => {
           <Text>{locale.needsALook}</Text>
           {alerts}
         </Box> : null}
+        {result ? <Text key="result" wrap="wrap">{result}</Text> : null}
         {verificationNotes(view).map((text, n) => <Text key={`verification-${n}`} dimColor wrap="wrap">{text}</Text>)}
         {evidence}
         {requestIssues.length ? <Box flexDirection="column">

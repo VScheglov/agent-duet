@@ -4,6 +4,18 @@
 
 ## Различия движков
 
+Достаточно войти в один движок. Для [Codex CLI](https://github.com/openai/codex) нужен ChatGPT Plus или ключ API. Для [agy](https://antigravity.google/docs/getting-started/) подходит [бесплатный личный план Google](https://antigravity.google/docs/plans/) с недельным лимитом.
+
+На небольшом примере Gemini Helium провёл полное ревью за четыре раунда меньше чем за две минуты. Регистрацию нового бесплатного аккаунта не проверяли. На сколько хватит недельного лимита, не измеряли.
+
+Чтобы всегда проверял agy, добавь настройку в `~/.claude/settings.json`.
+
+```json
+{ "env": { "DIFFTWICE_ENGINE": "agy" } }
+```
+
+Затем начни новую сессию Claude Code.
+
 | Возможность | Codex | agy |
 |---|---|---|
 | Модели и уровень | По умолчанию из твоих настроек Codex; сверка с `~/.codex/models_cache.json` | Семейства и уровни из `agy models`, обычно `--model gemini-4-carbon --effort high`; имена уровней `low`, `medium`, `high`, `xhigh`, `max`; по умолчанию из `settings.json` agy |

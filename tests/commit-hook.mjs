@@ -4,6 +4,7 @@ import path from 'node:path';
 import { BELOW, lines } from './mod-engine.mjs';
 
 export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, TWICE, git, twice, scriptCodex, turn, sessionId }) {
+  const result = 'Codex approved · no issues found';
   const startReview = async () => {
     const cwd = fs.mkdtempSync(path.join(tmp, 'after-commit-'));
     const run = (...args) => git(['-C', cwd, ...args]);
@@ -125,7 +126,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     assert.equal(calls.length, 1, 'reset itself does not trigger a comparison');
     assert.equal(saved().same, 2);
     const { text } = await engine.command('difftwice', 'verify');
-    assert.equal(text, '✓ The approved files are unchanged in the working folder\nNothing is staged for the commit yet');
+    assert.equal(text, result + '\n✓ The approved files are unchanged in the working folder\nNothing is staged for the commit yet');
     assert.equal(saved(), undefined);
     assert.equal(comparison()?.canVerify, true);
   });
@@ -141,29 +142,29 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
       const pane = lines(await engine.render('Pane'));
       for (const line of expected) assert.ok(pane.includes(line.replace('⚠️ ', '')), `${line} in ${pane.join('\n')}`);
     };
-    await answers(same, 'Nothing is staged for the commit yet');
+    await answers(result, same, 'Nothing is staged for the commit yet');
     run('add', 'first');
-    await answers(same, '1 of 2 approved files is staged for the commit', 'Not staged yet: second');
+    await answers(result, same, '1 of 2 approved files is staged for the commit', 'Not staged yet: second');
     run('add', 'second');
-    await answers(same, '✓ What is staged matches the approved version · 2 files');
+    await answers(result, same, '✓ What is staged matches the approved version · 2 files');
     edit('stray', 'not reviewed');
-    await answers(same, '✓ What is staged matches the approved version · 2 files', 'Other edits, not reviewed: stray');
+    await answers(result, same, '✓ What is staged matches the approved version · 2 files', 'Other edits, not reviewed: stray');
     run('add', 'stray');
-    const extra = ['2 of 2 approved files are staged for the commit', '⚠️ Staged without a review: stray'];
-    await answers(same, ...extra);
+    const extra = ['⚠️ Staged without a review: stray', result, same, '2 of 2 approved files are staged for the commit'];
+    await answers(...extra);
     fs.rmSync(path.join(cwd, 'stray'));
-    await answers(same, ...extra); // only the index still holds it
+    await answers(...extra); // only the index still holds it
     run('rm', '-q', '--cached', 'stray');
     edit('second', 'older');
     run('add', 'second');
     edit('second', 'approved');
-    await answers(same, '1 of 2 approved files is staged for the commit', '⚠️ Another version is staged for the commit: second');
+    await answers('⚠️ Another version is staged for the commit: second', result, same, '1 of 2 approved files is staged for the commit');
     run('reset', '-q', '--', 'second');
     commit();
-    await answers('1 of 2 approved files is committed', 'Not committed yet: second',
+    await answers(result, '1 of 2 approved files is committed', 'Not committed yet: second',
       '✓ The remaining files are unchanged in the working folder', 'Nothing is staged for the commit yet');
     run('add', 'second');
-    await answers('1 of 2 approved files is committed', 'Not committed yet: second',
+    await answers(result, '1 of 2 approved files is committed', 'Not committed yet: second',
       '✓ The remaining files are unchanged in the working folder', '✓ What is staged matches the approved version · 1 file');
     assert.ok(calls.every(({ argv, code }) => argv.at(-1) === '--json' && code === 0));
   });
@@ -194,7 +195,7 @@ export async function testCommitHook({ test, tmp, repo, elsewhere, languageEngin
     run('add', 'first', 'second');
     commit();
     const { text } = await engine.command('difftwice', 'verify');
-    assert.equal(text, `✓ Commit ${saved().head.slice(0, 7)} holds exactly what was approved`);
+    assert.equal(text, `${result}\n✓ Commit ${saved().head.slice(0, 7)} holds exactly what was approved`);
     assert.ok(calls.every(({ argv }) => argv[4] === id));
   });
 

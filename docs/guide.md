@@ -63,7 +63,7 @@ More to try:
 ```
 /difftwice:run plan     review the plan before any code is written
 /difftwice:run build    the delegate implements a task in its own worktree, Claude reviews
-/difftwice:run audit    a read-only audit with a report of findings
+/difftwice:run audit    an audit with a report of findings
 /difftwice:run code --engine agy    the same with agy instead of Codex
 ```
 
@@ -75,7 +75,7 @@ Every command and option is in [Usage](#usage).
 |---|---|
 | **Review** of a plan, your git changes or any files, negotiated issue by issue | [How negotiation works](#how-negotiation-works) |
 | **Build**: the delegate implements Claude's specification in its own worktree and branch | [Build mode](#build-mode-the-delegate-writes-claude-reviews) |
-| **Audit**: a one-off read-only report with evidence | [Audit mode](#audit-mode-the-delegate-checks-without-changing-anything) |
+| **Audit**: a one-off report with evidence | [Audit mode](#audit-mode) |
 | **Two engines**, Codex or agy, chosen per session | [Engine differences](engines.md#engine-differences) |
 | **A live pane**, a line above the prompt, notifications and sounds | [The `/difftwice` pane](pane.md#the-difftwice-pane-and-safeguards) |
 | **Long turns**: hours per round, resume after an interruption, several tasks in a queue | [Long turns, retries and parallel tasks](#long-turns-retries-and-parallel-tasks) |
@@ -95,7 +95,7 @@ Claude's total includes only turns that began while the task was waiting for Cla
 /difftwice:run code --base main          review the whole branch since its merge-base with main
 /difftwice:run file docs/spec.md         review any files: test cases, SQL, specs, configuration
 /difftwice:run build                     have the delegate implement a task in its own worktree
-/difftwice:run audit                     one-off read-only audit with a report of findings
+/difftwice:run audit                     one-off audit with a report of findings
 /difftwice:run code -- check migrations  text after `--` sets the review focus
 /difftwice:run code --engine agy         choose agy when starting a session
 /difftwice:run status                    current progress, also after context compaction
@@ -107,9 +107,11 @@ Claude's total includes only turns that began while the task was waiting for Cla
 
 You can also ask in plain language: “have Codex review this”, “have agy review this”, “delegate to agy”, or “audit this with agy”.
 
-`"<base>/scripts/difftwice.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or warnings, 1 for a failed check and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
+`"<base>/scripts/difftwice.mjs" doctor [--json]` (where `<base>` is the plugin directory) runs ten local checks covering Node, Git, process identity via `ps`, Codex, agy settings, the default engine, state directory, Git branch and changes, per-turn limit and delegate language. Exit codes are 0 for success or ordinary warnings, 1 for a failed check or a missing default engine, and 2 for invalid usage. Node below 22 fails the check and cannot start a turn. When Codex can report sign-in, a missing login fails the check for the default engine and warns for the optional one. No model is called.
 
-The engine check includes the sandbox mode and its source. The timeout check includes the per-turn limit and its source. Invalid settings and conflicting Codex permissions fail the check. A missing default engine fails its installation check. A missing optional engine gets `info` and leaves the exit code unchanged. For agy, `doctor` checks effort levels and conflicts with a fixed model level offline.
+The engine check includes the sandbox mode and its source. The timeout check includes the per-turn limit and its source. Invalid settings and conflicting Codex permissions fail the check. An explicitly chosen engine fails its installation check if it is missing. A missing optional engine gets `info` and leaves the exit code unchanged. For agy, `doctor` checks effort levels and conflicts with a fixed model level offline.
+
+If only agy is installed and you haven’t chosen an engine, Codex gets `info` and the engine check warns. `doctor` exits 1 because `start` without an engine still exits 2. Claude asks before sending your code to Google. To choose agy yourself, run `/difftwice:run code --engine agy`. If neither engine is installed, install either one.
 
 `doctor` shows the model and effort and their sources. The default engine uses `DIFFTWICE_*`, then the [older names](configuration.md#environment-variables), then its own settings. For Codex, these include the `.codex/config.toml` of a project you trust. With a populated Codex cache, an unknown model selected through the environment or an incompatible effort fails the check when Codex is the default. When agy is the default, Codex model problems only give warnings. If a model from `config.toml` is missing from the cache, `doctor` warns that it cannot verify the model. You can still start a turn with your provider. Explicit selections through `--model` or the environment must be in the cache when it is populated. `doctor` never runs agy to validate its model. If only the index differs from HEAD, the working files have nothing to review and `doctor` explains how to review the staged version.
 
@@ -206,14 +208,14 @@ The approved files match [the commit](https://github.com/VScheglov/difftwice/com
 
 **What the loop missed.** The verification label stayed `partial`, because the command log could not confirm every check. After the release a separate Codex audit found that the pane said “Ready to commit” when only some of the approved files were staged. That is fixed in 0.24.1.
 
-## Audit mode: the delegate checks without changing anything
+## Audit mode
 
 ```
 /difftwice:run audit                     “audit this with Codex …”, “have Codex check … and report back”
 /difftwice:run audit --engine agy        “audit this with agy …”
 ```
 
-A one-off report without negotiation: audit code, data, a reference document or a policy, without Claude spending tokens on answering every finding. Review mode fits poorly when Claude may not change the subject on its own, such as a reference document that changes only with your approval: almost every finding would come back to you. Build mode does not fit either, because an audit must not change anything.
+A one-off report without negotiation: audit code, data, a reference document or a policy, without Claude spending tokens on answering every finding. Review mode fits poorly when Claude may not change the subject on its own, such as a reference document that changes only with your approval: almost every finding would come back to you. A build asks the delegate to make changes. An audit asks only for findings.
 
 1. Claude writes the task: what to examine, which question to answer, the scope, what counts as a finding, and what goes into the notes (a ranking or a table).
 2. The delegate works in the project directory (outside it with `--untrusted`) in `read-only` mode. The runner refuses other `--sandbox` values. Codex applies its read-only shell sandbox. agy denies `write_file`, and its shell commands can still write. The runner checks files after the turn and warns about changes without undoing them. In agy 1.5.10, MCP calls need an Antigravity grant in this mode. An ungranted call is denied and can leave the audit without a usable answer. The prompt forbids writes through granted tools. See [Security](security.md#security).

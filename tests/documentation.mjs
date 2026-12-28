@@ -32,7 +32,7 @@ const reference = [
   'How negotiation works',
   'Stop policy (`scripts/policy.mjs`)',
   'Build mode: the delegate writes, Claude reviews',
-  'Audit mode: the delegate checks without changing anything',
+  'Audit mode',
   'Long turns, retries and parallel tasks',
   'Verification and integrity checks',
   'The `/difftwice` pane and safeguards',
@@ -59,12 +59,36 @@ const reference = [
 ];
 
 export function documentation() {
+  const security = 'https://github.com/VScheglov/difftwice/security/advisories/new';
+  const config = read('.github/ISSUE_TEMPLATE/config.yml');
+  assert.match(config, /^blank_issues_enabled: true\ncontact_links:\n  - name: .+\n    url: /);
+  assert.ok(config.includes('    url: ' + security + '\n    about: '));
+  const form = read('.github/ISSUE_TEMPLATE/problem.yml');
+  assert.match(form, /^name: .+\ndescription: .+\nbody:\n/);
+  const [, privacy, stage, reviewer, happened, expected, versions, doctor] = form.split(/^  - type: /m);
+  assert.match(privacy, /^markdown\n[^]*Do not paste source code, session logs, prompts or account details\.[^]*security.*privately/);
+  assert.ok(privacy.includes(security));
+  const options = field => [...field.matchAll(/^        - (.+)$/gm)].map(m => m[1]);
+  assert.deepEqual(options(stage), ['Installing', 'Demo', 'Doctor', 'Starting a review', 'During a review',
+    'Committing after approval', 'A build or an audit', 'Something else']);
+  assert.deepEqual(options(reviewer), ['Codex', 'agy', 'Both', 'None yet']);
+  for (const field of [stage, reviewer, happened, expected, versions, doctor]) {
+    assert.match(field, /^(dropdown|textarea)\n    id: \w+\n    attributes:\n      label: .+/);
+    if (field !== doctor) assert.match(field, /\n    validations:\n      required: true\n$/);
+  }
+  assert.match(happened, /What happened/);
+  assert.match(expected, /What did you expect/);
+  assert.match(versions, /DiffTwice.*Claude Code.*reviewer's CLI.*operating system/);
+  assert.match(doctor, /\/difftwice doctor \(optional\)/);
+  assert.doesNotMatch(doctor, /required: true/);
+
   const skill = read('skills/run/SKILL.md');
   const runner = '"${CLAUDE_PLUGIN_ROOT}/scripts/difftwice.mjs"';
   assert.deepEqual(skill.match(/^allowed-tools:.+$/gm), [`allowed-tools: Bash(${runner} *) Bash(node ${runner} *)`]);
   const files = dir => fs.readdirSync(path.join(root, dir), { recursive: true })
     .filter(name => name.endsWith('.md')).map(name => path.join(dir, name));
   const docs = files('docs');
+  assert.doesNotMatch(read('docs/verification.md'), /raises no warning/);
   for (const file of ['skills/run/SKILL.md', ...files('references'), ...docs]) {
     const text = read(file).replace(/^allowed-tools:.*$/m, '');
     assert.doesNotMatch(text, /node "[^"\n]*\/scripts\/difftwice\.mjs"|TWICE_JSON|"(?:responses|issues|owner)":/, file);

@@ -121,7 +121,11 @@ function hidesExit(words, inlineInput) {
     const literal = literalWord(word);
     if (ASSIGNMENT.test(literal)) continue; // env accepts quoted NAME=value arguments too
     const name = literal?.split('/').at(-1);
-    if (!name) return true;
+    if (!name) {
+      // In pytest>logs/results the literal program name ends before the redirect.
+      const program = /^([\w./+-]+)&?>/.exec(word)?.[1];
+      return !program || !isTest(program);
+    }
     if (['env', 'command', 'builtin', 'time', 'nohup'].includes(name)) {
       // GNU env accepts options after NAME=value too (env A=1 -S '…'): look past the assignments.
       while (i < words.length) {
@@ -317,11 +321,45 @@ async function completedCommands(file) {
   return commands;
 }
 
+// Known test runners, by the program's own name once settings and launchers are off the front.
+const LAUNCHERS = /^(?:(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'])*|env|time|command|timeout\s+\S+|npx|bunx|(?:pnpm|yarn)\s+(?:exec|dlx)|(?:poetry|uv)\s+run|bundle\s+exec)\s+)+/;
+const TEST_RUNNERS = new RegExp('^(?:' + [
+  String.raw`node\s+(?:--\S+\s+)*--test`, String.raw`node\s+(?:\S*\/)?tests?\/\S+\.[mc]?js`, String.raw`node\s+\S+\.test\.[mc]?js`,
+  String.raw`(?:npm|pnpm|yarn|bun|composer)\s+(?:run\s+)?test`, String.raw`(?:python[\d.]*\s+(?:-\w+\s+)*-m\s+)?(?:pytest|unittest)`,
+  String.raw`(?:go|cargo|dotnet|swift|deno|mix|make|rake|rails)\s+test`, String.raw`cargo\s+nextest`, String.raw`(?:mvnw?|gradlew?)\s+(?:\S+\s+)*(?:\S*:)?test`,
+  'jest', 'vitest', 'mocha', String.raw`playwright\s+test`, 'phpunit', 'rspec', 'tox', 'ctest', String.raw`claude\s+plugin\s+test`,
+].join('|') + ')(?![\\w-])');
+const isTest = (command) => TEST_RUNNERS.test(command.replace(LAUNCHERS, '').replace(/^[^\s<>]*\//, ''));
+export const runsTests = (command) => commandParts(command).segments.some((part) => isTest(part.command));
+
+// One test under two spellings: a redirection does not change what runs, and `npm run test` is `npm test`.
+// `bun test` is Bun's own runner, not the script. Consume quoted text and escapes first so a literal argument
+// like "a > b" stays intact.
+const TEST_SPELLING = /("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:\s+\d+|\s*&?)>>?\s*(?:&\d+|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'<>|;&]+)|\b(npm|pnpm|yarn)\s+run\s+test(?![\w:-])/g;
+export const testName = (command) => command.replace(TEST_SPELLING, (_, literal, runner) => literal ?? (runner ? runner + ' test' : ''));
+
+// Tests inside one command, with the directories it enters first. The same name in another directory is another test.
+const testsIn = (segments) => segments.flatMap(({ command }, i) => isTest(command) ? [{ i, command, name: testName(command),
+  dirs: JSON.stringify(segments.slice(0, i).map((s) => s.command).filter((c) => /^cd\s/.test(c))) }] : []);
+
+// Runs of a known test whose last exit was nonzero. Only an exit that belongs to the test itself counts,
+// so an unclear later run neither raises nor clears a failure.
+function failedTests(events) {
+  const last = new Map();
+  for (const event of events) for (const { i, ...run } of testsIn(event.segments)) {
+    const known = event.segments.length === 1 ? wholeExitKnown(event) : segmentExitKnown(event, i);
+    if (!known || [126, 127].includes(event.exit_code)) continue;
+    const key = JSON.stringify([run.name, event.cwd, run.dirs]);
+    if (event.exit_code === 0) last.delete(key); else last.set(key, { ...run, event });
+  }
+  return [...last.values()];
+}
+
 export const unknownVerification = () => ({ label: 'unknown', checks: [], gaps: [] });
 
 export async function confirmVerification(reply, file) {
   if (!Array.isArray(reply.checks)) return unknownVerification();
-  const commands = reply.checks.length ? await completedCommands(file) : [];
+  const commands = await completedCommands(file);
   const checks = reply.checks.map((check) => ({ ...check, confirmation: check.outcome === 'skipped' ? 'skipped' : 'unconfirmed' }));
   const claims = checks.filter((check) => check.outcome !== 'skipped')
     .map((check) => ({ check, claim: commandParts(check.command) })).reverse();
@@ -338,9 +376,21 @@ export async function confirmVerification(reply, file) {
   // Reserve whole commands first, including compound commands. Separate calls share no shell context.
   // For reruns, the last listed check gets the latest matching run, regardless of the claimed outcome.
   const exact = Map.groupBy(commands, (event) => event.key);
+  const failures = failedTests(commands);
+  const claimed = new Set(claims.map(({ claim }) => claim.key));
   for (const { check, claim } of claims) {
-    const event = exact.get(claim.key)?.pop();
-    if (!event) continue;
+    const runs = exact.get(claim.key);
+    const latest = runs?.at(-1);
+    if (!latest) continue;
+    // Leave an earlier pass for its own claim if the test later failed under a different redirect.
+    // An exact claim for that later run always takes precedence.
+    let later;
+    if (check.outcome === 'failed' && latest.exit_code === 0 && latest.segments.length === 1 && wholeExitKnown(latest)) {
+      const name = testName(latest.segments[0].command);
+      later = failures.find(run => run.name === name && run.event.index > latest.index && run.event.cwd === latest.cwd
+        && run.event.segments.length === 1 && !claimed.has(run.event.key) && !used.has(run.event));
+    }
+    const event = later?.event ?? runs.pop();
     before.set(claim.key, event.index);
     record(check, event, !claim.unsupported && wholeExitKnown(event));
   }
@@ -354,11 +404,36 @@ export async function confirmVerification(reply, file) {
     before.set(claim.key, event.index);
     if (event.segments.some((part, i) => matches(part) && segmentExitKnown(event, i))) record(check, event, true);
   }
+  // A failed test under another redirection is still the test the reply calls failed. One listed as skipped keeps its
+  // exit. A gap can mention a test for other reasons, so only a check speaks for it.
+  const unreported = [];
+  for (const { event, command, name, dirs } of failures) {
+    if (used.has(event)) continue;
+    const { index, cwd, exit_code } = event;
+    let told = false;
+    for (const check of checks) {
+      if (check.outcome === 'passed') continue;
+      const claim = commandParts(check.command);
+      const same = testsIn(claim.segments).filter((test) => test.name === name);
+      if (!same.length) continue;
+      const here = same.some((test) => test.dirs === dirs);
+      if (check.outcome === 'failed') {
+        told = true;
+        // A separate test run cannot prove a pipeline or a claim that also runs other commands.
+        if (here && !check.event && !used.has(event) && wholeExitKnown({ ...claim, exit_code })
+          && claim.segments.slice(0, -1).every(part => /^cd\s/.test(part.command))) record(check, event, true);
+      } else if (here) {
+        told = true;
+        check.exit_code = exit_code;
+      }
+    }
+    if (!told) unreported.push({ index, command, ...(typeof cwd === 'string' && cwd ? { cwd } : {}), exit_code });
+  }
   const gaps = reply.gaps ?? [];
   const confirmed = checks.filter((c) => c.confirmation === 'confirmed').length;
   const label = !confirmed ? 'static-analysis-only'
     : confirmed === checks.length && !gaps.length ? 'executed' : 'partial';
-  return { label, checks, gaps };
+  return { label, checks, gaps, ...(unreported.length ? { unreported } : {}) };
 }
 
 const showCommand = (command) => /[\r\n]/.test(command) ? JSON.stringify(command) : command;
@@ -486,31 +561,44 @@ function failedCheck({ outcome, confirmation }) {
     || (outcome === 'passed' && confirmation === 'contradicted');
 }
 
-export function verificationSummary({ label, checks }) {
+// Failures that no later pass of the same command has cleared.
+export function failedChecks(checks) {
   const lastPass = new Map();
   checks.forEach((check, index) => {
     if (check.confirmation !== 'confirmed' || check.outcome !== 'passed') return;
     const key = runKey(check);
     if (key) lastPass.set(key, Math.max(lastPass.get(key) ?? -1, check.event.index ?? index));
   });
-  const failed = checks.filter((check, index) => failedCheck(check)
+  return checks.filter((check, index) => failedCheck(check)
     && (lastPass.get(runKey(check)) ?? -1) <= (check.event?.index ?? index));
-  if (!failed.length) return label;
+}
+
+export function failedChecksSummary({ checks, unreported = [] }) {
+  const failed = failedChecks(checks);
   const names = failed.map((c) => showCommand(c.command) + (c.outcome === 'passed' ? ' (reported as passed)' : ''));
-  return `${label} · ${failed.length} check${failed.length === 1 ? '' : 's'} failed: ${names.join(', ')}`;
+  for (const { command } of unreported) names.push(`${showCommand(command)} (not reported)`);
+  return names.length ? `${names.length} check${names.length === 1 ? '' : 's'} failed: ${names.join(', ')}` : '';
+}
+
+export function verificationSummary(receipt) {
+  return [receipt.label, failedChecksSummary(receipt)].filter(Boolean).join(' · ');
 }
 
 export function verificationLines(receipt, heading = 'Verification', legacyTests = '') {
-  const { label, checks, gaps } = receipt ?? unknownVerification();
+  receipt ??= unknownVerification();
+  const { label, checks, gaps } = receipt;
   const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
-  const lines = [`${heading}: ${verificationSummary({ label, checks })}`, ''];
+  const lines = [`${heading}: ${verificationSummary(receipt)}`, ''];
+  for (const { command, exit_code } of receipt.unreported ?? []) {
+    lines.push(`- not reported [exit ${exit_code}]: ${showCommand(command)}`);
+  }
   if (label === 'unknown') {
     lines.push(legacyTests ? `- Legacy Tests claim (unconfirmed): ${oneLine(legacyTests)}` : '- Checks not reported.');
   } else if (!checks.length) lines.push('- No verification checks reported.');
   for (const check of checks) {
     const evidence = (check.event ? [check.event] : check.events ?? []).map((event) =>
       `; ${check.events ? `${showCommand(event.command)}: ` : ''}exit ${event.exit_code ?? 'unknown'}${event.status ? `; ${event.status}` : ''}`).join('');
-    const confirmation = check.outcome === 'skipped' ? '' : ` [${check.confirmation}${evidence}]`;
+    const confirmation = check.outcome === 'skipped' ? check.exit_code ? ` [exit ${check.exit_code}]` : '' : ` [${check.confirmation}${evidence}]`;
     const link = check.issue ? ` (${check.issue})` : '';
     lines.push(`- ${check.outcome}${confirmation}${link}: ${showCommand(check.command)}${check.note ? ` — ${oneLine(check.note)}` : ''}`);
     if (check.event?.command) lines.push(`  Matched command: ${showCommand(check.event.command)}`);

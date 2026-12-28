@@ -1,0 +1,65 @@
+name: Report a problem
+description: Tell us where DiffTwice stopped or behaved unexpectedly.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not paste source code, session logs, prompts or account details.
+        For a security problem, [report it privately](https://github.com/VScheglov/difftwice/security/advisories/new).
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where did it stop?
+      options:
+        - Installing
+        - Demo
+        - Doctor
+        - Starting a review
+        - During a review
+        - Committing after approval
+        - A build or an audit
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: reviewer
+    attributes:
+      label: Which reviewer did you use?
+      options:
+        - Codex
+        - agy
+        - Both
+        - None yet
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Include the steps to reproduce it and any error message you can share safely.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: Include DiffTwice, Claude Code, the reviewer's CLI and your operating system.
+      placeholder: |
+        DiffTwice
+        Claude Code
+        Codex CLI or agy
+        Operating system
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of /difftwice doctor (optional)
+      description: Remove private paths and identifying details before sharing.
+      render: text

@@ -19,6 +19,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { confirmVerification, issueRecheck, unknownVerification, verificationClaims, verificationLines, verificationSummary } from './verification.mjs';
+import { resultFacts, resultText } from './result.mjs';
 import { checkQuotes, quoteCheckLine, recitesQuote } from './quotes.mjs';
 import { claimSessionDir, settingName, stateRoot, twiceEnv } from './config.mjs';
 import { AGY_BIN, AGY_READ_ONLY, EFFORTS as AGY_EFFORTS, AgyEvents, agyAnswer, agyArgs, agyConversation, agyDefaults, agyError, agyStartup, checkAgyChoice, confirmAgyVerification, fingerprint, observedAgyModel, readOnlyChanges } from './agy.mjs';
@@ -575,6 +576,9 @@ function writeJSON(file, value) {
 // review: the pane, band, toasts and sounds follow it there. A call from a plain shell keeps the owner.
 function saveState(st) {
   if (CLAUDE_SESSION) Object.assign(st, { owner: CLAUDE_SESSION, ownedAt: COMMAND_STARTED });
+  const result = resultFacts(st, codexVerification(st));
+  if (result) st.result = result;
+  else delete st.result;
   st.updatedAt = now();
   writeJSON(statePath(st.id), st);
 }
@@ -4083,7 +4087,7 @@ function renderBuildSummary(st, approvalCheck = null, warnings = [], newRound = 
   L.push(...advice);
   const d = st.decision;
   if (last.verdict && d?.cause !== 'as-is') L.push(`Your verdict: ${last.verdict} — ${last.summary}`);
-  if (d) L.push(decisionLine(st));
+  if (d) L.push(...resultLines(st), decisionLine(st));
   L.push(...verificationLines(codexVerification(st), 'Tests', lastCodexRound(st)?.author?.tests));
   const open = openIssues(st);
   const parked = parkedIssues(st);
@@ -4757,8 +4761,14 @@ function gapWarning(st) {
 }
 
 const isWorktreeRound = (r) => r.kind === 'post-approval' || r.kind === 'snapshot-recovery';
-const lastCodexRound = (st) => st.rounds.findLast((r) => !isWorktreeRound(r));
+const lastCodexRound = (st) => st.rounds?.findLast((r) => !isWorktreeRound(r));
 const codexVerification = (st) => lastCodexRound(st)?.verification ?? unknownVerification();
+
+function resultLines(st) {
+  const receipt = codexVerification(st);
+  const result = resultFacts(st, receipt);
+  return result ? [`Result: ${resultText(result, engineName(st), st.kind === 'build', receipt)}`] : [];
+}
 
 function recheckLine({ state, round, checks, other }) {
   const [{ exit, again }] = checks;
@@ -5065,6 +5075,7 @@ function renderSummary(st, { newRound = false, check, hidden = hiddenLines(st) }
     ...(d.cause === 'as-is' ? [] : [`${engineName(st)} verdict: ${last.verdict} — ${last.summary}`]),
     ...(last.kind === 'clarification' ? [`The runner asked for specifics once after round ${last.n - 1} returned revise with no open issue.`] : []),
     ...(requestDecision ? [] : requestCheckLines(st)),
+    ...resultLines(st),
     decisionLine(st),
     ...verificationLines(codexVerification(st)),
     ...(d.cause === 'as-is' ? interruptionLines(last) : changeLines(st, last, sessionDir(st.id), git, { done, check, staged })),
@@ -5129,6 +5140,7 @@ function renderReport(st, hidden = hiddenLines(st)) {
     `- Subject: ${subjectLine(st)}`,
     ...hidden.map(line => '- ' + line),
     `- Rounds: ${roundCount(st)}`,
+    ...resultLines(st).map(line => '- ' + line),
     `- Outcome: ${discarded ? discardOutcome(st) : decisionText(st)}`,
     ...(discarded && st.decision ? [`- Last decision: ${decisionText(st)}`] : []),
     ...(discarded && st.kind === 'build' ? [`- ${buildDeletion(st)}`] : []),
@@ -5373,6 +5385,10 @@ async function cmdDoctor(o) {
   const configured = twiceEnv('ENGINE');
   const engine = defaultEngine();
   const source = configured ? settingName('ENGINE') : 'default';
+  const codex = executable(CODEX_BIN);
+  const agy = executable(AGY_BIN);
+  const other = engine === 'agy' ? codex && 'codex' : agy && 'agy';
+  const missingDefault = !configured && !codex;
   const settings = (id, catalog, defaults) => {
     const { selected, choice, listed, problem } = localChoice(id, engineOverrides(id), catalog);
     const file = id === 'codex' ? 'config.toml' : 'settings.json';
@@ -5386,11 +5402,13 @@ async function cmdDoctor(o) {
   };
   function addEngine(id, bin, values, problem, warning, hints) {
     const selected = id === engine;
-    if (!bin) return add(id, { ...values, found: false }, selected ? 'fail' : 'info', selected ? id : null);
+    if (!bin) {
+      if (!selected || (missingDefault && other)) return add(id, { ...values, found: false }, 'info');
+      return add(id, { ...values, found: false }, 'fail', missingDefault ? 'noEngine' : id);
+    }
     const key = problem?.key ?? warning;
     add(id, { ...values, found: true }, selected && problem ? 'fail' : key ? 'warn' : 'ok', key, problem?.values ?? hints);
   }
-  const codex = executable(CODEX_BIN);
   const setup = codex && await codexSetup(codex, process.cwd());
   const signedIn = setup && setup.signIn !== 'other' ? setup.signIn === 'ok' : null;
   const version = setup?.version ?? versionOf(codex);
@@ -5400,7 +5418,6 @@ async function cmdDoctor(o) {
   const key = listed === false ? 'uncachedModel' : !version ? 'version' : !cached ? 'cache' : null;
   addEngine('codex', codex, { bin: codex ?? CODEX_BIN, version, signedIn, ...values, listed, permissions: catalog.permissions, cached },
     signedIn === false ? { key: 'login', values: {} } : problem, key, key === 'uncachedModel' ? { models: listedModels(catalog.models) } : undefined);
-  const agy = executable(AGY_BIN);
   const alternate = settings('agy');
   addEngine('agy', agy, { bin: agy ?? AGY_BIN, ...alternate.values, checked: false }, alternate.problem);
   const found = engine === 'codex' ? codex : engine === 'agy' ? agy : null;
@@ -5412,9 +5429,11 @@ async function cmdDoctor(o) {
     modeSource: inherited ? setup?.source ?? null : null };
   try {
     const permissions = sandboxConflict(engine, checkSandbox(sandbox), catalog);
-    if (permissions) add('engine', selection, 'fail', 'permissions', { permissions });
+    if (missingDefault && other) add('engine', selection, 'warn', 'otherEngine', { other });
+    else if (missingDefault) add('engine', selection, 'fail', 'noEngine');
+    else if (permissions) add('engine', selection, 'fail', 'permissions', { permissions });
     else if (inherited && selection.mode === 'read-only') add('engine', selection, 'warn', 'readOnly', { update: needsUpdate(setup) });
-    else add('engine', selection, found ? 'ok' : 'fail', found ? null : 'engine', { other: alternative(engine) });
+    else add('engine', selection, found ? 'ok' : 'fail', found ? null : 'engine', { other });
   } catch { add('engine', selection, 'fail', 'sandbox', { sandboxes: SANDBOXES }); }
 
   const cwd = process.cwd();
@@ -5458,7 +5477,7 @@ async function cmdDoctor(o) {
 
   if (o.json) console.log(JSON.stringify({ checks }));
   else for (const check of checks) console.log(doctorLine(check).replace(/[\x00-\x1f\x7f]/g, ' '));
-  if (checks.some(c => c.status === 'fail')) process.exitCode = 1;
+  if (missingDefault || checks.some(c => c.status === 'fail')) process.exitCode = 1;
 }
 
 function doctorLine({ id, status, values: v, next }) {
@@ -5493,6 +5512,8 @@ function doctorLine({ id, status, values: v, next }) {
     model: `Choose a valid model${args.models?.length ? ' with --model ' + args.models.join(' or --model ') : ''}.`,
     effort: `Unsupported effort. Choose a valid level${args.efforts?.length ? ' with --effort ' + args.efforts.join(' or --effort ') : ''}.`,
     engine: `Install the selected engine or set DIFFTWICE_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
+    otherEngine: `${engineName(v)} is not installed, ${args.other} is. Start with /difftwice:run code --engine ${args.other}. To make ${args.other} the default, set DIFFTWICE_ENGINE=${args.other}.`,
+    noEngine: 'Install Codex or agy. One is enough.',
     state: 'Set DIFFTWICE_HOME to a writable directory.', visible: 'Git can see this directory. Move DIFFTWICE_HOME outside the project.',
     review: reviewHint(args.base), status: 'Check git status.',
     indexOnly: 'The staged version differs but the working files match HEAD. Use git restore --worktree -- <path>, or commit and review with --base.',
@@ -5514,7 +5535,10 @@ async function cmdStart(o) {
   const bin = engine === 'agy' ? AGY_BIN : CODEX_BIN;
   if (!executable(bin)) {
     const other = alternative(engine);
-    throw new UsageError(`cannot find executable ${bin}. Install ${engine}${other ? ` or use --engine ${other}` : ''}. Run "${COMMAND_PATH}" doctor.`);
+    const advice = o.engine || twiceEnv('ENGINE') ? `Install ${engine}${other ? ` or use --engine ${other}` : ''}.`
+      : other ? `${other} is installed. Ask the owner whether ${other} may review instead: the code then goes to Google. On their yes, repeat the command with --engine ${other}.`
+      : 'Install Codex or agy, one is enough.';
+    throw new UsageError(`cannot find executable ${bin}. ${advice} Run "${COMMAND_PATH}" doctor.`);
   }
   let brief = null;
   if (o.brief != null) {
@@ -5744,6 +5768,7 @@ function cmdStatus(o) {
       }
     }
     const receipt = lastCodexRound(st)?.verification;
+    for (const line of resultLines(st)) console.log(line);
     if (receipt && st.kind !== 'audit') console.log(`Verification: ${verificationSummary(receipt)}`);
     console.log(modelLine(st));
     for (const line of requestRulingLines(st)) console.log(line);
@@ -5822,6 +5847,7 @@ function cmdVerify(o) {
     const receipt = codexVerification(st), checks = verificationSummary(receipt);
     const L = [
       `Approved tree: ${st.approval?.tree ?? 'no approval recorded'}${acceptedNote(st)}`,
+      ...resultLines(st),
       ...(st.decision?.cause === 'as-is' ? [st.decision.reason] : []),
       ...(failure ? [failure] : commitLines(st)),
       `${check.source}: ${check.tree}`,

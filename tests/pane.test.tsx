@@ -357,11 +357,13 @@ const loggedCheck = (command: string, exit_code: number, note = '') => ({
 
 test('executed receipt shows the outstanding failure and its exit code', { options: { language: 'en' } }, async ($, on) => {
   const state = { ...JSON.parse(STATE), owner: 'claude-me', phase: 'done',
+    result: { by: 'reviewer', resolved: 0, withdrawn: 0, open: 6, sentBack: 0, ran: 3, passed: 1 },
     rounds: [{ n: 1, verification: { label: 'executed', gaps: [], checks: [
       loggedCheck('make lint', 7), loggedCheck('make lint', 0), loggedCheck('make test', 7),
     ] } }, { n: 2, kind: 'post-approval' }] }
   const ui = await paneOver($, on, 'desktop', { [`${ID}/state.json`]: JSON.stringify(state) })
-  expect(await ui.find({ type: 'Text', text: /verification: executed/i })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Codex approved · 6 left open · 1 check passed' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /verification: executed/i })).toBeUndefined()
   expect(await ui.find({ key: 'needs-a-look' })).toMatchObject({ props: { borderStyle: 'round', borderColor: 'warning' } })
   expect(await ui.find({ key: 'check-0' })).toMatchObject({
     children: [{ type: 'Text', children: ['make test'] }, { type: 'Text', props: { dimColor: true }, children: ['failed (exit 7)'] }],
@@ -711,6 +713,7 @@ for (const language of LANGUAGES) {
     test(`a completed ${language} build on ${surface} keeps the verification and gaps visible after post-approval`, { options: { language } }, async ($, on) => {
       const state = {
         ...JSON.parse(STATE), owner: 'claude-me', kind: 'build', phase: 'done', round: 2, issues: {},
+        result: { by: 'reviewer', resolved: 0, withdrawn: 0, open: 0, sentBack: 0, ran: 0, passed: 0 },
         subject: { repo: '/work/csv-import', branch: 'receipt', worktree: '/work/receipt' },
         rounds: [
           { n: 1, verification: { label: 'static-analysis-only', checks: [
@@ -720,9 +723,9 @@ for (const language of LANGUAGES) {
         ],
       }
       const expected = {
-        en: /verification: static-analysis-only/i,
-        ru: /проверка: только статический анализ/i,
-        zh: /验证：仅静态分析/,
+        en: 'Claude approved · no issues found · no checks reported in the last round',
+        ru: 'Claude одобрил · замечаний нет · в последнем раунде проверки не указаны',
+        zh: 'Claude 已批准 · 没有发现问题 · 最后一轮未报告检查',
       }
       const ui = await paneOver($, on, surface, { [`${ID}/state.json`]: JSON.stringify(state) })
       expect(await ui.find({ type: 'Text', text: TEXT[language].done })).toMatchObject({ props: { color: 'inverseText', backgroundColor: 'success' } })

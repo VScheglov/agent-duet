@@ -55,11 +55,24 @@ export type TwiceIssue = {
 
 export type TwiceRound = { n: number; verdict: string; seconds: number; open: number; tokens: number | null; cached: number | null }
 
+export type TwiceResult = {
+  by: 'reviewer' | 'owner' | 'as-is' | 'unreviewed'
+  resolved: number
+  withdrawn: number
+  open: number
+  sentBack: number
+  ran?: number // check counts are absent when the last turn has no receipt
+  passed?: number
+  unconfirmed?: number
+  test?: string
+}
+
 export type TwiceVerification = {
   label: 'executed' | 'partial' | 'static-analysis-only' | 'unknown'
   checks: {
     command: string
     outcome: 'passed' | 'failed' | 'skipped'
+    exit_code?: number // a test listed as skipped that failed in the log
     note: string
     issue?: string // reviewer link to a defect in the same reply
     confirmation: 'confirmed' | 'contradicted' | 'unconfirmed' | 'skipped'
@@ -67,6 +80,7 @@ export type TwiceVerification = {
     events?: { command: string; exit_code: number | null; status: string | null }[] // compound check, one event per segment
   }[]
   gaps: string[]
+  unreported?: { index: number; command: string; cwd?: string; exit_code: number }[]
 }
 
 // One finding of an audit (--kind audit); the evidence and the recommendation stay in the session's report.md.
@@ -157,6 +171,7 @@ export type TwiceView = {
   roundMinutes?: number
   requestChecks: { who: string; status: string; notes: string; round?: number; options?: Record<TwiceRequestChoice, string> }[]
   verification: TwiceVerification | null // the latest real Codex turn; null for audits
+  outcome?: TwiceResult // the runner's stored result for finished reviews and builds
   comparison?: TwiceComparison // a finished code review with a recorded starting commit
   readOnlyViolations: TwiceReadOnlyViolation[] // cumulative read-only changes reported by the runner
   turnChanges?: TwiceFileChange[]

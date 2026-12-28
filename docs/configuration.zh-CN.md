@@ -19,7 +19,7 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 ### 要求
 
 - Claude Code 2.1.326 或更新版本。更早的版本只能显示简化的面板，或者完全空白。
-- 已安装并登录的引擎：[Codex CLI](https://github.com/openai/codex)，且 `codex` 在 `PATH` 中；或 agy（Antigravity CLI，已用 1.5.10 测试），且 `agy` 在 `PATH` 中。如需使用其他可执行文件，设置 `DIFFTWICE_CODEX_BIN` 或 `DIFFTWICE_AGY_BIN`。
+- 只需安装并登录一个引擎。可选 [Codex CLI](https://github.com/openai/codex)，且 `codex` 在 `PATH` 中；或 [agy](https://antigravity.google/docs/getting-started/)（Antigravity CLI，已用 1.5.10 测试），且 `agy` 在 `PATH` 中。如需使用其他可执行文件，设置 `DIFFTWICE_CODEX_BIN` 或 `DIFFTWICE_AGY_BIN`。
 - 在 Codex 尚不认识的项目中构建时，需要 Codex CLI 0.169 或更高版本。
 - Node.js 22 或更新版本：运行器是一个 Node 脚本。
 - code 和 build 模式需要 git。

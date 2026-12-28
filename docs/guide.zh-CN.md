@@ -63,7 +63,7 @@ flowchart LR
 ```
 /difftwice:run plan     在写代码之前审查计划
 /difftwice:run build    引擎在独立 worktree 中实现任务，Claude 审查
-/difftwice:run audit    只读审计，输出发现报告
+/difftwice:run audit    审计，输出发现报告
 /difftwice:run code --engine agy    同样的审查，用 agy 代替 Codex
 ```
 
@@ -75,7 +75,7 @@ flowchart LR
 |---|---|
 | **审查**计划、git 改动或任意文件，逐条协商 | [协商过程](#协商过程) |
 | **Build**：引擎在独立的 worktree 和分支中实现 Claude 写的规格 | [build 模式](#build-模式引擎编写claude-审查) |
-| **审计**：一次性只读报告，附带证据 | [audit 模式](#audit-模式引擎只检查不修改) |
+| **审计**：一次性报告，附带证据 | [audit 模式](#audit-模式) |
 | **两个引擎**，Codex 或 agy，按会话选择 | [引擎差异](engines.zh-CN.md#引擎差异) |
 | **实时面板**、输入框上方状态行、通知和声音 | [`/difftwice` 面板](pane.zh-CN.md#difftwice-面板与保护措施) |
 | **长时间运行**：每轮可达数小时，中断后可恢复，多个任务排队 | [长时间运行、重试与并行任务](#长时间运行重试与并行任务) |
@@ -95,7 +95,7 @@ Claude 的总量只统计任务等待 Claude 答复期间开始的回合，包�
 /difftwice:run code --base main          审查从与 main 的 merge-base 起的整个分支
 /difftwice:run file docs/spec.md         审查任意文件：测试用例、SQL、规格、配置
 /difftwice:run build                     让引擎在独立 worktree 中实现任务
-/difftwice:run audit                     一次性只读审计，输出发现报告
+/difftwice:run audit                     一次性审计，输出发现报告
 /difftwice:run code -- 检查迁移          `--` 后面的文字指定审查重点
 /difftwice:run code --engine agy         开始会话时选择 agy
 /difftwice:run status                    当前进度（压缩上下文后也适用）
@@ -107,9 +107,11 @@ Claude 的总量只统计任务等待 Claude 答复期间开始的回合，包�
 
 也可以直接说：“让 Codex 审查代码”“让 agy 审查代码”“让 agy 实现”“用 agy 做审计”。
 
-`"<base>/scripts/difftwice.mjs" doctor [--json]`（其中 `<base>` 为插件目录）执行十项本地检查，涵盖 Node、Git、通过 `ps` 读取进程标识、Codex、agy 设置、默认引擎、状态目录、Git 分支及更改、每轮时限和代理语言。退出码 0 表示成功或有警告，1 表示检查失败，2 表示用法错误。Node 版本低于 22 时检查失败，无法启动新一轮。如果 Codex 报告尚未登录，默认引擎的检查会失败，可选引擎则只会发出警告。检查不会调用模型。
+`"<base>/scripts/difftwice.mjs" doctor [--json]`（其中 `<base>` 为插件目录）执行十项本地检查，涵盖 Node、Git、通过 `ps` 读取进程标识、Codex、agy 设置、默认引擎、状态目录、Git 分支及更改、每轮时限和代理语言。退出码 0 表示成功或有一般警告，1 表示检查失败或缺少默认引擎，2 表示用法错误。Node 版本低于 22 时检查失败，无法启动新一轮。如果 Codex 报告尚未登录，默认引擎的检查会失败，可选引擎则只会发出警告。检查不会调用模型。
 
-引擎检查会显示沙盒模式及其来源，超时检查会显示每轮时限及其来源。配置值无效或与 Codex 权限冲突会导致检查失败。未安装默认引擎时检查失败，未安装可选引擎则标记为 `info`，不影响退出码。对于 agy，`doctor` 会离线检查推理强度及其与模型名中固定级别的冲突。
+引擎检查会显示沙盒模式及其来源，超时检查会显示每轮时限及其来源。配置值无效或与 Codex 权限冲突会导致检查失败。未安装明确指定的引擎时检查失败，未安装可选引擎则标记为 `info`，不影响退出码。对于 agy，`doctor` 会离线检查推理强度及其与模型名中固定级别的冲突。
+
+如果只安装了 agy 且你还没有选择引擎，Codex 会标记为 `info`，引擎检查会给出警告。`doctor` 返回 1，因为不指定引擎的 `start` 仍会返回 2。Claude 会先征得你的同意，再将代码发送给 Google。要直接选择 agy，请运行 `/difftwice:run code --engine agy`。如果两个引擎都没装，安装任意一个即可。
 
 `doctor` 会显示模型、推理强度和各自的来源。默认引擎优先使用 `DIFFTWICE_*`，然后是[旧名称](configuration.zh-CN.md#环境变量)，最后是引擎自身的设置。对于 Codex，这也包括受信任项目中的 `.codex/config.toml`。如果默认引擎为 Codex 且缓存非空，环境变量指定的模型不在缓存中或推理强度不兼容都会导致检查失败。默认引擎为 agy 时，Codex 模型的问题只会触发警告。如果缓存中没有 `config.toml` 指定的模型，`doctor` 会提示无法验证该模型。你仍然可以使用自己的提供商启动回合。当缓存非空时，通过 `--model` 或环境变量显式指定的模型必须在缓存中。`doctor` 不会运行 agy 来验证其模型。如果只有暂存区与 HEAD 不同，工作文件就没有可审查的更改。`doctor` 会说明如何审查暂存版本。
 
@@ -206,14 +208,14 @@ Claude 写下复现方法，并提出另一条规则：只看每次 `git commit`
 
 **没有发现的问题。** 验证标签一直是 `partial`，因为命令日志无法确认每一项检查。发布之后，Codex 的一次独立审计发现，只暂存了部分已批准的文件时，面板仍显示“可以提交”。0.24.1 已修复。
 
-## audit 模式：引擎只检查，不修改
+## audit 模式
 
 ```
 /difftwice:run audit                     “用 Codex 做审计……”“让 Codex 检查……并给出报告”
 /difftwice:run audit --engine agy        “用 agy 做审计……”
 ```
 
-这是一次性报告，不进行协商：审计代码、数据、参考文档或策略，而 Claude 不必花 token 逐条回复发现。如果 Claude 不能自行修改被检查的对象，例如只有经你批准才能修改的参考文档，审查模式就不合适：几乎每个发现都要交给你。build 模式也不合适，因为审计不能修改任何内容。
+这是一次性报告，不进行协商：审计代码、数据、参考文档或策略，而 Claude 不必花 token 逐条回复发现。如果 Claude 不能自行修改被检查的对象，例如只有经你批准才能修改的参考文档，审查模式就不合适：几乎每个发现都要交给你。build 模式要求引擎做出修改。审计只要求提供报告。
 
 1. Claude 编写任务：检查什么、回答什么问题、范围、哪些内容算发现，以及哪些内容放入备注（评分、表格）。
 2. 引擎在项目目录中（使用 `--untrusted` 时在项目外）以 `read-only` 模式工作。运行器会拒绝其他 `--sandbox` 值。Codex 应用只读 shell 沙箱。agy 会拒绝 `write_file`，但 shell 命令仍可写入。运行器在本轮结束后检查文件，对改动发出警告并保留现场。agy 1.5.10 在此模式下调用 MCP 工具需要 Antigravity 授权。未授权的调用会被拒绝，审计可能因此得不到可用答复。提示词禁止通过已授权的工具写入。参见[安全](security.zh-CN.md#安全)。

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { stateRoot } from './config.mjs';
+import { fixCounts } from './result.mjs';
 
 const until = process.argv[2] ?? '9999';
 const root = stateRoot();
@@ -17,12 +18,8 @@ for (const id of fs.existsSync(root) ? fs.readdirSync(root) : []) {
   if ((s.engine ?? 'codex') !== 'codex' || /^(\/private)?\/(tmp|var)\//.test(s.cwd ?? '')) continue;
   if (s.rounds.at(-1).finishedAt >= until) continue;
   reviews++;
-  for (const { history = [] } of Object.values(s.issues ?? {})) history.forEach((answer, i) => {
-    if (answer.by !== 'claude' || answer.action !== 'fixed') return;
-    const next = history.slice(i + 1).find((e) => e.by !== 'claude' && e.by !== 'owner');
-    if (!next) return;
-    fixed++;
-    if (next.status === 'open') sentBack++;
-  });
+  const counts = fixCounts(s);
+  fixed += counts.fixed;
+  sentBack += counts.sentBack;
 }
 console.log(`reviews: ${reviews} · fixes: ${fixed} · sent back: ${sentBack}`);

@@ -4,6 +4,8 @@
 
 ## 故障排查
 
+- **未安装 Codex。** 如果只安装了 agy，请运行 `/difftwice:run code --engine agy`。如果省略参数，Claude 会先询问你是否同意将代码发送给 Google。也可以[将 agy 设为默认引擎](engines.zh-CN.md#引擎差异)。
+
 - **面板打开后是空白的。** Claude Code 版本低于 2.1.326。请运行 `claude update`，然后开始新会话。2.1.323 之前的版本安装插件时不会给出警告；2.1.323 至 2.1.325 会拒绝安装。
 - **每次调用运行器时 Claude Code 都会询问。** 对以 `scripts/difftwice.mjs` 的完整路径开头的命令选择“don't ask again”。请勿授权 `node *`，因为这也会允许运行其他脚本。适用于所有运行器命令的规则及其限制见[会话中运行的程序](security.zh-CN.md#会话中运行的程序)。
 - **出现 `permission denied` 或 `env: node: No such file or directory`。** 运行器可能没有执行权限，或者 `node` 仅作为 shell 函数可用。请让 Claude 在带引号的路径前加上 `node` 重试。要恢复直接调用，请为脚本添加执行权限，并确保能通过 `PATH` 找到 Node.js 可执行文件。

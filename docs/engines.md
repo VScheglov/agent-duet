@@ -4,6 +4,18 @@
 
 ## Engine differences
 
+One signed-in engine is enough. Use [Codex CLI](https://github.com/openai/codex) with ChatGPT Plus or an API key, or [agy](https://antigravity.google/docs/getting-started/) with [Google's free personal plan](https://antigravity.google/docs/plans/). The free plan has a weekly limit.
+
+On a small example, Gemini Helium completed a full review in four rounds in under two minutes. We did not try signing up with a new free account or measure how long its weekly allowance lasts.
+
+To use agy by default, add this setting to `~/.claude/settings.json`.
+
+```json
+{ "env": { "DIFFTWICE_ENGINE": "agy" } }
+```
+
+Start a new Claude Code session.
+
 | Capability | Codex | agy |
 |---|---|---|
 | Models and effort | Default from your Codex settings; checked against `~/.codex/models_cache.json` | Families and levels from `agy models`, usually `--model gemini-4-carbon --effort high`; level names `low`, `medium`, `high`, `xhigh`, `max`; default in agy's `settings.json` |

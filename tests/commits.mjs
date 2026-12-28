@@ -659,7 +659,8 @@ export async function commitTests(test) {
     start();
     const { approval } = state();
     assert.equal(run(['verify']), [
-      'Approved tree: ' + approval.tree, 'Working tree: ' + approval.tree, '- covered: "a"',
+      'Approved tree: ' + approval.tree, 'Result: Codex approved · no issues found',
+      'Working tree: ' + approval.tree, '- covered: "a"',
       'Index compared with the approved tree: 0 of 1 files staged as approved.', '- not staged: "a"', 'Working tree: matches the approved tree', '',
     ].join('\n'));
     assert.match(run(['verify', '--committed'], '', 2), /--json/);
@@ -800,13 +801,22 @@ export async function commitTests(test) {
     text('Commit ' + head().slice(0, 7) + ' holds exactly the accepted files.');
   });
 
-  await scenario('overruling the reviewer also means acceptance by the owner', ({ git, head, start, script, run, state, write, text }) => {
+  await scenario('overruling the reviewer also means acceptance by the owner', ({ git, head, start, script, run, state, states, write, text }) => {
     const issue = { id: 'C1', status: 'open', severity: 'high', title: 'Fix', path: 'a', line: 1, quote: 'submitted' };
     fs.writeFileSync(script, JSON.stringify([{ reply: { verdict: 'revise', issues: [issue], request_check } }]));
     start('--max-rounds', '1');
     run(['reply', '--responses', '-'], { responses: [{ id: 'C1', action: 'owner-decided', note: 'Keep it.' }] });
     assert.equal(state().approval.by, 'owner');
     assert.notEqual(state().decision.cause, 'as-is');
+    const saved = state();
+    for (const result of [undefined, { ...saved.result, by: 'unexpected' }]) {
+      fs.writeFileSync(states()[0], JSON.stringify({ ...saved, result }));
+      for (const command of ['status', 'verify']) {
+        assert.match(run([command]), /^Result: settled by the owner's decisions · 1 withdrawn$/m);
+      }
+      assert.deepEqual(state().result, result, 'displaying the result does not repair or migrate the saved state');
+    }
+    fs.writeFileSync(states()[0], JSON.stringify(saved));
     write('a', 'changed');
     git('commit', '-qam', 'changed');
     text('Commit ' + head().slice(0, 7) + ' does not hold the accepted version of "a".', 1);

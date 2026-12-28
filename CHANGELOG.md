@@ -2,6 +2,22 @@
 
 Notable changes to DiffTwice, newest first. It was called agent-duet before 0.25.0 and codex-duet before 0.13.0; older entries keep the names of their time. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.25.1 (unreleased)
+
+### Changed
+
+- **How the review ended.** One line tells you who approved the work or whether you settled it, how many issues were resolved, which stayed open and how many fixes went back. It also says which checks passed. The pane, Claude's answer, `verify` and the report use the same numbers.
+- **Starting with only agy.** If Codex is missing, Claude asks once whether agy may review your code and tells you it will go to Google. The reviewer changes only with your permission. `/difftwice doctor` shows how to use agy every time.
+
+### Added
+
+- **A warning for a failed test the delegate left out.** The runner looks for known test programs in the command log. A later pass of the same command in the same folder clears the warning. [What the log can prove](docs/verification.md).
+- A [form for reporting problems](.github/ISSUE_TEMPLATE/problem.yml) on GitHub.
+
+### Verified
+
+- **Upgrading on Linux.** After 0.25.0 came out, the upgrade from agent-duet 0.24.1 to DiffTwice 0.25.0 was also checked on Debian 12 arm64 in Docker with Claude Code 2.1.356. Both installations, from the GitHub marketplace and from a clone, kept the language setting. An older review was stopped and resumed, and an existing build was finished. The model answers were scripted.
+
 ## 0.25.0 (2026-12-28)
 
 The plugin has a new name. Claude Duet is Anthropic's own agent, and several repositories are called agent-duet too. Your sessions, settings and builds [carry over](docs/configuration.md#upgrading-from-agent-duet).
@@ -22,7 +38,7 @@ The plugin has a new name. Claude Duet is Anthropic's own agent, and several rep
 
 ### Not verified
 
-- The upgrade from agent-duet was tried on macOS. On Linux only the automated tests ran.
+- At release, the upgrade from agent-duet had been tried only on macOS. It was checked on Linux afterwards, see 0.25.1.
 
 ## 0.24.1 (2026-12-27)
 

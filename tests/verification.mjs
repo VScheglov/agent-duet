@@ -87,8 +87,206 @@ export async function reviewReceipt(dir) {
   return confirmVerification({ checks }, file);
 }
 
+async function unreportedTests(test, dir) {
+  const file = path.join(dir, 'unreported.events.jsonl');
+  const command = 'node --test a.test.mjs';
+  const a = path.join(dir, 'suite-a'), b = path.join(dir, 'suite-b');
+  for (const cwd of [a, b]) {
+    fs.mkdirSync(cwd);
+    fs.writeFileSync(path.join(cwd, 'a.test.mjs'), "import fs from 'node:fs'; process.exit(Number(fs.existsSync('fail')));\n");
+  }
+  const execute = (command, exit_code, cwd = a) => {
+    const r = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' });
+    assert.ok([exit_code].flat().includes(r.status), command + ': ' + r.stderr);
+    return { type: 'command_execution', command, exit_code: r.status, cwd };
+  };
+  const receipt = (events, checks = [], gaps = []) => {
+    fs.writeFileSync(file, events.map(item => JSON.stringify({ type: 'item.completed', item })).join('\n'));
+    return confirmVerification({ checks, gaps }, file);
+  };
+  const pass = execute(command, 0), other = execute(command, 0, b);
+  const redirectedPass = execute(command + ' 2>&1', 0);
+  const chain = execute(command + ' && grep -q nothing a.test.mjs', 1);
+  fs.writeFileSync(path.join(a, 'fail'), '');
+  const fail = execute(command, 1);
+  const masked = execute(command + ' ; echo done', 0);
+  const warning = { index: 0, command, cwd: a, exit_code: 1 };
+  await test('unreported: a test missing from an empty or unrelated list does not change the label', async () => {
+    const empty = await receipt([fail]);
+    assert.deepEqual(empty, { label: 'static-analysis-only', checks: [], gaps: [], unreported: [warning] });
+    const unrelated = await receipt([fail, execute('pwd', 0)], [{ command: 'pwd', outcome: 'passed', note: '' }]);
+    assert.equal(unrelated.label, 'executed');
+    assert.deepEqual(unrelated.unreported, [warning]);
+    assert.equal(verificationSummary(unrelated), 'executed · 1 check failed: ' + command + ' (not reported)');
+    assert.ok(verificationLines(unrelated).includes('- not reported [exit 1]: ' + command));
+    const redirected = execute(command + ' 2>&1', 1);
+    assert.deepEqual((await receipt([redirected])).unreported, [{ ...warning, command: redirected.command }]);
+  });
+  await test('unreported: a listed failure, skip or contradiction accounts for a test, a gap does not', async () => {
+    for (const outcome of ['failed', 'skipped', 'passed']) {
+      const result = await receipt([fail], [{ command, outcome, note: '' }]);
+      assert.ok(!('unreported' in result));
+      if (outcome === 'passed') assert.equal(result.checks[0].confirmation, 'contradicted');
+    }
+    assert.deepEqual((await receipt([fail], [], ['Could not run ' + command])).unreported, [warning]);
+    const piped = execute(command + ' | tail -5', 0);
+    assert.ok(!('unreported' in await receipt([fail, piped], [{ command: piped.command, outcome: 'failed', note: '' }])));
+  });
+  await test('unreported: output redirects and the run alias do not change the test', async () => {
+    const redirectedFail = execute(command + ' 2>&1', 1);
+    for (const [failure, success] of [[fail, redirectedPass], [redirectedFail, pass]]) {
+      assert.equal((await receipt([failure, success])).unreported, undefined);
+      assert.deepEqual((await receipt([success, failure])).unreported, [{ ...warning, index: 1, command: failure.command }]);
+    }
+    const npm = { ...fail, command: 'npm test' };
+    for (const command of ['npm test 2>&1', 'npm run test', 'npm run test > "test log" 2>&1']) {
+      assert.equal((await receipt([npm, { ...pass, command }])).unreported, undefined, command);
+    }
+    for (const command of ['CI=1 npm test', 'npm run test:e2e']) {
+      assert.deepEqual((await receipt([npm, { ...pass, command }])).unreported, [{ ...warning, command: 'npm test' }]);
+    }
+  });
+  const claim = (command, outcome = 'failed') => ({ command, outcome, note: '' });
+  const redirected = { ...fail, command: 'npm test 2>&1' };
+  await test('verification: a reported test failure can omit the output redirect', async () => {
+    const listed = await receipt([redirected], [claim('npm test')]);
+    assert.equal(listed.unreported, undefined);
+    assert.equal(listed.checks[0].confirmation, 'confirmed');
+    assert.equal(listed.checks[0].event.exit_code, 1);
+    assert.equal(verificationSummary(listed), 'executed · 1 check failed: npm test');
+    assert.ok(verificationLines(listed).includes('  Matched command: npm test 2>&1'));
+    const rerun = await receipt([redirected, { ...redirected, exit_code: 0 }], [claim('npm test')]);
+    assert.equal(rerun.checks[0].confirmation, 'unconfirmed');
+    assert.equal(rerun.unreported, undefined);
+  });
+  await test('verification: a reported pass requires the redirect and cannot hide a failure', async () => {
+    for (const exit_code of [0, 1]) {
+      const result = await receipt([{ ...redirected, exit_code }], [claim('npm test', 'passed')]);
+      assert.equal(result.checks[0].confirmation, 'unconfirmed');
+      assert.deepEqual(result.unreported, exit_code ? [{ ...warning, command: redirected.command }] : undefined);
+    }
+  });
+  await test('verification: only one failed claim can take a redirected run', async () => {
+    const result = await receipt([redirected], [claim('npm test'), claim('npm test')]);
+    assert.deepEqual(result.checks.map(c => c.confirmation).sort(), ['confirmed', 'unconfirmed']);
+    assert.equal(verificationSummary(result), 'partial · 1 check failed: npm test');
+    assert.equal(result.unreported, undefined);
+  });
+  await test('verification: a separate redirected run cannot confirm a masked failure claim', async () => {
+    for (const command of ['npm test | tail -5', 'npm test || true', 'npm test; echo done', 'set -n; npm test', 'npm test && make lint']) {
+      const result = await receipt([redirected], [claim(command)]);
+      assert.equal(result.checks[0].confirmation, 'unconfirmed', command);
+      assert.equal(result.checks[0].event, undefined);
+    }
+  });
+  await test('verification: an earlier exact pass cannot hide a later reported failure with a redirect', async () => {
+    const runs = [{ ...pass, command: 'npm test' }, redirected];
+    const result = await receipt(runs, [claim('npm test')]);
+    assert.equal(verificationSummary(result), 'executed · 1 check failed: npm test');
+    assert.equal(result.checks[0].event.index, 1);
+    assert.equal(result.unreported, undefined);
+    const both = await receipt(runs, [claim('npm test', 'passed'), claim('npm test')]);
+    assert.deepEqual(both.checks.map(c => c.event.index), [0, 1]);
+    assert.equal(both.label, 'executed');
+    const exact = await receipt(runs, [claim(redirected.command), claim('npm test')]);
+    assert.deepEqual(exact.checks.map(c => c.event.index), [1, 0]);
+    assert.deepEqual(exact.checks.map(c => c.confirmation), ['confirmed', 'contradicted']);
+  });
+  await test('unreported: a skip can only account for a failed test in the same directory', async () => {
+    for (const [run, here, elsewhere] of [['npm test', 'npm test', 'cd e2e && npm test'],
+      ['cd e2e; npm test', 'cd e2e && npm test', 'cd unit && npm test']]) {
+      const event = { ...fail, command: run };
+      const same = await receipt([event], [claim(here, 'skipped')]);
+      assert.equal(same.unreported, undefined);
+      assert.equal(same.checks[0].exit_code, 1);
+      const other = await receipt([event], [claim(elsewhere, 'skipped')]);
+      assert.deepEqual(other.unreported, [{ ...warning, command: 'npm test' }]);
+      assert.equal(other.checks[0].exit_code, undefined);
+      const listed = await receipt([event], [claim(elsewhere)]);
+      assert.equal(listed.checks[0].confirmation, 'unconfirmed');
+      assert.equal(listed.unreported, undefined);
+    }
+  });
+  await test('unreported: pnpm and yarn allow run, but Bun has two separate test commands', async () => {
+    for (const tool of ['pnpm', 'yarn', 'bun']) {
+      const short = tool + ' test', script = tool + ' run test';
+      for (const [command, retry] of [[short, script], [script, short]]) {
+        const event = { ...fail, command };
+        const result = await receipt([event, { ...pass, command: retry }]);
+        const expected = tool === 'bun' ? [{ ...warning, command }] : undefined;
+        assert.deepEqual(result.unreported, expected, command);
+        const listed = await receipt([event], [claim(retry)]);
+        assert.deepEqual(listed.unreported, expected, command);
+        assert.equal(listed.checks[0].confirmation, tool === 'bun' ? 'unconfirmed' : 'confirmed', command);
+      }
+    }
+  });
+  await test('unreported: output and combined redirects can touch the command', async () => {
+    const actual = execute(command + '>out.log', 1);
+    assert.equal((await receipt([actual, pass])).unreported, undefined);
+    for (const command of ['npm test>out.log', 'npm test&>out.log', 'npm test &> "test log"']) {
+      const event = { ...fail, command };
+      const result = await receipt([event], [claim('npm test')]);
+      assert.equal(result.checks[0].confirmation, 'confirmed', command);
+      assert.equal(result.checks[0].event.command, command);
+      assert.equal((await receipt([event, { ...pass, command: 'npm test' }])).unreported, undefined);
+    }
+  });
+  await test('unreported: the path of a redirect is not part of the executable path', async () => {
+    for (const command of ['pytest>logs/results', './bin/pytest&>logs/results']) {
+      const result = await receipt([{ ...fail, command }]);
+      assert.deepEqual(result.unreported, [{ ...warning, command }]);
+    }
+    assert.equal((await receipt([{ ...fail, command: 'cat>logs/pytest' }])).unreported, undefined);
+  });
+  await test('unreported: a redirect inside a quoted argument is part of the test name', async () => {
+    for (const quote of ['"', "'"]) {
+      const command = 'npm test -- ' + quote + 'a > b' + quote;
+      assert.equal(verification.testName(command + ' 2>&1'), command);
+      const literal = 'npm test -- ' + quote + 'npm run test' + quote;
+      assert.equal(verification.testName(literal), literal);
+      const result = await receipt([{ ...fail, command }, { ...pass, command: 'npm test -- ' + quote + 'a' + quote }]);
+      assert.deepEqual(result.unreported, [{ ...warning, command }]);
+    }
+  });
+  await test('unreported: a gap cannot hide a failure and a skipped check keeps its exit', async () => {
+    const npm = { ...fail, command: 'npm test' };
+    for (const gap of ['did not run npm test:e2e', 'npm test on Windows']) {
+      assert.deepEqual((await receipt([npm], [], [gap])).unreported, [{ ...warning, command: 'npm test' }]);
+    }
+    const result = await receipt([npm], [{ command: 'npm test', outcome: 'skipped', note: 'no time' }]);
+    assert.equal(result.unreported, undefined);
+    assert.equal(result.checks[0].exit_code, 1);
+    assert.equal(result.checks[0].confirmation, 'skipped');
+    assert.ok(verificationLines(result).includes('- skipped [exit 1]: npm test — no time'));
+  });
+  await test('unreported: only a known pass in the same folder clears a failure', async () => {
+    assert.ok(!('unreported' in await receipt([fail, pass])));
+    assert.deepEqual((await receipt([fail, other])).unreported, [warning]);
+    assert.deepEqual((await receipt([fail, masked])).unreported, [warning]);
+    assert.deepEqual((await receipt([fail, execute(command + ' | tail -5', 0)])).unreported, [warning]);
+  });
+  await test('unreported: inconclusive exits, missing runners and non-tests stay quiet', async () => {
+    const ignored = [chain, masked, execute('cd missing && ' + command, [1, 2]),
+      execute('./missing/pytest -q', 127), execute('grep -q nothing a.test.mjs', 1),
+      execute('node -e "process.exit(1)"', 1),
+      ...['npm run lint', "rg 'pytest -q' README.md"].map(command => ({ ...fail, command }))];
+    assert.ok(!('unreported' in await receipt(ignored)));
+  });
+  await test('test names: recognize test programs after launchers and directory changes', () => {
+    for (const check of ['cd api && npm test', 'CI=true npx vitest', 'uv run python3 -m pytest', 'node tests/run.mjs',
+      'env CI=1 /bin/go test ./...', './gradlew :app:test', 'pnpm exec playwright test']) {
+      assert.ok(verification.runsTests(check), check);
+    }
+    for (const check of ['node --test-reporter spec', 'echo npm test', 'pytest-helper', 'npm run lint']) {
+      assert.equal(verification.runsTests(check), false, check);
+    }
+  });
+}
+
 export async function matchingTests(test, dir) {
   const file = path.join(dir, 'matching.events.jsonl');
+  await unreportedTests(test, dir);
   await recheckTests(test, file);
   for (const { name, label, checks, failures } of failureCases) {
     await test(`verification summary: ${name}`, () => {

@@ -39,7 +39,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 
 点击选项或按 `1` 或 `2`，然后展开 C1：测试先失败，修复后通过。输入 `/difftwice` 退出演示。
 
-实际审查需要 macOS 或 Linux、Node.js 22+、git，以及已登录的 Codex 或 agy。
+实际审查需要 macOS 或 Linux、Node.js 22+、git，以及一个已登录的审查引擎。**不需要第二个付费订阅：**agy 包含在 [Google 的免费方案](https://antigravity.google/docs/plans/)中，每周有用量上限。Codex CLI 需要 [ChatGPT Plus 或 API 密钥](https://developers.openai.com/codex/pricing/)。
 
 检查配置。
 
@@ -53,7 +53,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 /difftwice:run code
 ```
 
-默认使用你设置的模型和推理强度。想让第一次运行更快，可以[要求使用 medium 强度](docs/engines.zh-CN.md#选择模型)。
+默认由 Codex 审查，加上 `--engine agy` 则由 agy 审查。使用 [medium 强度](docs/engines.zh-CN.md#选择模型)会更快。`/difftwice stop` 会停止当前一轮。
 
 提交前，将暂存的内容与获批版本比对。
 
@@ -69,17 +69,17 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 |---|---|
 | [审查](docs/guide.zh-CN.md#使用) | 逐条讨论改动（`code`）、计划（`plan`）或文件（`file`）中的问题。即使审查通过，Medium 和 Low 级别的问题也可能尚未解决，报告会列出它们。 |
 | [构建](docs/guide.zh-CN.md#build-模式引擎编写claude-审查) | 引擎在独立的 worktree 中实现规格，Claude 负责审查。 |
-| [审计](docs/guide.zh-CN.md#audit-模式引擎只检查不修改) | 进行一次只读检查，生成附有证据的报告。 |
+| [审计](docs/guide.zh-CN.md#audit-模式) | 进行一次检查，生成附有证据的报告。 |
 
 **只需要审查一遍？**那么 [OpenAI 的 Codex 插件](https://github.com/openai/codex-plugin-cc)更简单。DiffTwice 负责之后的工作：每个问题都有固定编号，由同一个 Codex 对话逐一核对每次修复。
 
 ## 为什么结果可信
 
-- **逐项核实。** 脚本对照命令日志核实报告的测试结果，对照文件核实引文。除非你另有决定，否则构建只会提交 Claude 批准的内容。
+- **逐项核实。** 脚本对照命令日志核实报告的测试结果，对照文件核实引文。
 - **以你的原话为准。** 请求原文会完整传递。若范围被缩小，由你决定是否接受。
 - **明确说明限制。** Codex 沿用你的沙箱设置，因此可能有权修改文件。agy 没有强制只读模式。提交保护不能替代沙箱。详见[安全](docs/security.zh-CN.md)。
-- **代码和提示词会通过你所选模型提供商的 CLI 发送给该提供商。** 审查方还可以使用你的 MCP 服务器和网页搜索。插件本身不发起网络请求，也不收集遥测数据。
-- **测试与审计。** 超过 2,000 个自动化测试在每次推送时于 Linux 上运行，并在每次发布前于 macOS 上运行。[更新日志](CHANGELOG.md)记录了各次审计。
+- **代码和提示词会通过你所选模型提供商的 CLI 发送给该提供商。** 审查方还可以使用你的 MCP 服务器和网页搜索。插件不发起网络请求，也不收集遥测数据。
+- **经过测试。** 每次发布前，都会在 Linux 和 macOS 上运行超过 2,000 个测试。
 
 ## 了解更多
 

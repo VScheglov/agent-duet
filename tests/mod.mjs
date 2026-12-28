@@ -13,6 +13,7 @@ import { olderPlugin } from './older-plugin.mjs';
 import { testCommitHook } from './commit-hook.mjs';
 import { testCommitPane } from './commit-pane.mjs';
 import { failureCases, rerunCases, reviewReceipt } from './verification.mjs';
+import { resultFacts, resultText } from '../scripts/result.mjs';
 import { assertRunnerCommands } from './answers.mjs';
 import { decisionCard, layout as captureLayout } from '../assets/capture/pane.mjs';
 
@@ -892,7 +893,7 @@ await test('the sound toggle: off silences the cues, toasts stay; the setting is
   await E.tick();
   assert.deepEqual(E.sounds, ['tool_approval_needed.mp3'], 'no done cue while muted');
   assert.ok(E.toasts.some((t) => /ревью завершено за 3/.test(t)));
-  assert.match(lines(await E.render('AbovePrompt'))[0], /✅ готово · проверка: неизвестно/, 'a recently finished review shows its verification');
+  assert.match(lines(await E.render('AbovePrompt'))[0], /✅ Codex одобрил · 1 замечание закрыто · открыто 1/, 'a recently finished review shows its result');
   assert.equal(await E.render('SessionMode'), BELOW);
   assert.match((await E.command('difftwice', 'sound on')).text, /Звук.*вкл/i);
 });
@@ -1348,6 +1349,223 @@ const failedDone = {
   zh: { code: '审查完成 · 1 项检查失败', build: '开发完成 · 1 项检查失败' },
 };
 const paneText = (tree) => lines(tree).join('\n');
+
+const outcomes = {
+  en: {
+    counts: '3 issues resolved · 1 withdrawn · 1 left open · 2 fixes sent back',
+    checks: '3 checks passed, including npm test', reviewer: 'agy approved', owner: 'Settled by your decisions',
+    build: 'Claude approved', ended: 'Ended by your decision', unrechecked: '1 fix not rechecked (C2)',
+    missing: 'agy did not report: npm test (exit 1)',
+    unreviewed: 'Finished without an approval', open: '1 left open', none: 'no issues found',
+    noChecks: 'no checks reported in the last round', skipped: 'skipped', pass: 'npm test passed',
+    unconfirmed: { 1: '1 check not confirmed', 2: '2 checks not confirmed', 5: '5 checks not confirmed' },
+  },
+  ru: {
+    counts: '3 замечания закрыты · 1 снято · открыто 1 · 2 правки возвращены',
+    checks: 'прошли 3 проверки, в том числе npm test', reviewer: 'agy одобрил', owner: 'Закрыто твоими решениями',
+    build: 'Claude одобрил', ended: 'Закончено по твоему решению', unrechecked: 'исправлений без проверки: 1 (C2)',
+    missing: 'agy не сообщил: npm test (exit 1)',
+    unreviewed: 'Закончено без одобрения', open: 'открыто 1', none: 'замечаний нет',
+    noChecks: 'в последнем раунде проверки не указаны', skipped: 'пропущено', pass: 'npm test прошёл',
+    unconfirmed: { 1: 'не подтверждена 1 проверка', 2: 'не подтверждены 2 проверки', 5: 'не подтверждено 5 проверок' },
+  },
+  zh: {
+    counts: '已解决 3 个问题 · 已撤回 1 个 · 1 个未解决 · 退回 2 次修复',
+    checks: '3 项检查通过，包括 npm test', reviewer: 'agy 已批准', owner: '已按你的决定处理',
+    build: 'Claude 已批准', ended: '已按你的决定结束', unrechecked: '1 项修复尚未复查 (C2)',
+    missing: 'agy 未报告：npm test（exit 1）',
+    unreviewed: '未经批准即完成', open: '1 个未解决', none: '没有发现问题',
+    noChecks: '最后一轮未报告检查', skipped: '已跳过', pass: 'npm test 已通过',
+    unconfirmed: { 1: '1 项检查未确认', 2: '2 项检查未确认', 5: '5 项检查未确认' },
+  },
+};
+
+for (const [language, words] of Object.entries(outcomes)) {
+  for (const rejectRich of [false, 'validation']) {
+    await test(`${language}: the pane words the runner's facts at both widths (plain: ${!!rejectRich})`, async () => {
+      const { engine, write } = await languageEngine({ language }, {}, undefined, { rejectRich });
+      const checks = ['make lint', 'npm test', 'make build', 'npm test'].map(command =>
+        ({ command, outcome: 'passed', confirmation: 'confirmed', note: '' }));
+      const receipt = { label: 'partial', checks, gaps: ['Browser'] };
+      for (const [kind, phase, by] of [['plan', 'done', 'reviewer'], ['file', 'done', 'owner'], ['code', 'done', 'as-is'],
+        ['build', 'done', 'reviewer'], ['build', 'finished', 'reviewer'], ['build', 'finished', 'as-is']]) {
+        const build = kind === 'build', author = build ? 'codex' : 'claude', reviewer = build ? 'claude' : 'codex';
+        const history = [{ by: author, action: 'fixed' }, { by: reviewer, status: 'open' }];
+        const issues = Object.fromEntries(['resolved', 'withdrawn', 'open', 'resolved', 'resolved'].map((status, i) =>
+          ['C' + i, issue('C' + i, status, 'low', { history: i < 2 ? [...history, { by: reviewer, status }] : [] })]));
+        const st = { ...(build ? buildOf('receipt') : { kind }), engine: 'agy', phase, issues, round: 2,
+          decision: { action: 'done', issues: ['C2'], reason: 'Done', ...(by === 'as-is' ? { cause: by, unrechecked: ['C2'] } : {}) },
+          rounds: [{ n: 1, verification: receipt }, { n: 2, ...(build ? { kind: 'post-approval' } : { verification: receipt }),
+            verdict: by === 'reviewer' ? 'approve' : 'revise' }] };
+        const result = resultFacts(st, receipt);
+        assert.deepEqual(result, { by, resolved: 3, withdrawn: 1, open: 1, sentBack: 2, ran: 4, passed: 3, unconfirmed: 0, test: 'npm test' });
+        write({ ...st, result });
+        await engine.tick();
+        const first = by === 'as-is' ? words.ended : build ? words.build : words[by];
+        const prefix = build ? (language === 'zh' ? 'agy：' : 'agy: ') : '';
+        const rest = words.counts + ' · ' + prefix + words.checks;
+        const whole = first + ' · ' + rest;
+        const ending = words.ended + ' · ' + words.unrechecked;
+        if (language === 'en' && by === 'reviewer') assert.equal(whole, resultText(result, 'agy', build, receipt));
+        for (const bodyColumns of [44, 80]) {
+          const pane = await engine.render('Pane', { bodyColumns });
+          const line = byKey(pane, 'result');
+          assert.equal(paneText(line), by === 'as-is' ? rest : whole);
+          assert.equal(line.props.wrap, 'wrap');
+          assert.ok(!line.props.dimColor && !line.props.weight);
+          assert.match(paneText(pane), /Browser/);
+          assert.doesNotMatch(paneText(pane), /partial|executed|static-analysis-only|Confirmed|Подтверждено|已确认/);
+          const widget = await engine.render('Pane', { bodyColumns, placement: 'widget' });
+          assert.ok(lines(widget).includes(by === 'as-is' ? ending : whole), paneText(widget));
+          const band = await engine.render('AbovePrompt', { bodyColumns });
+          if (phase === 'finished' && by !== 'as-is') assert.equal(band, BELOW);
+          else if (by === 'as-is' && bodyColumns === 80) assert.equal(lines(band)[0], ending);
+          else assert.ok(lines(band)[0].startsWith((by === 'as-is' ? '' : '✅ ') + first), paneText(band));
+        }
+      }
+    });
+  }
+
+  await test(`${language}: an unreviewed finish takes precedence over any earlier verdict or decision`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    const receipt = { label: 'unknown', checks: [], gaps: [] };
+    for (const verdict of [undefined, 'revise', 'approve', 'as-is']) {
+      const st = { ...buildOf('unreviewed'), phase: 'finished', finish: { unreviewed: true },
+        issues: verdict === 'revise' ? { C1: issue('C1', 'open') } : {},
+        decision: verdict === 'as-is' ? { action: 'done', cause: 'as-is', issues: [] } : null,
+        rounds: [{ n: 1, verdict: verdict === 'as-is' ? 'revise' : verdict, verification: receipt }] };
+      write({ ...st, result: resultFacts(st, receipt) });
+      await engine.tick();
+      const line = words.unreviewed + (verdict === 'revise' ? ' · ' + words.open : '');
+      for (const bodyColumns of [44, 80]) {
+        const pane = await engine.render('Pane', { bodyColumns });
+        assert.equal(paneText(byKey(pane, 'result')), line);
+        assert.equal(lines(await engine.render('Pane', { bodyColumns, placement: 'widget' })).at(-1), line);
+      }
+      assert.equal(await engine.render('AbovePrompt'), BELOW);
+    }
+  });
+
+  await test(`${language}: only reviewer approval can say no issues were found`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    const receipt = { label: 'unknown', checks: [], gaps: [] };
+    for (const cause of ['round-limit', 'as-is']) {
+      const st = { kind: 'code', phase: 'done', issues: {}, decision: { action: 'done', cause, issues: [] },
+        rounds: [{ n: 1, verdict: 'revise', verification: receipt }] };
+      const result = resultFacts(st, receipt);
+      assert.ok(!resultText(result, 'Codex', false, receipt).includes('no issues found'));
+      write({ ...st, result });
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      assert.ok(!paneText(pane).includes(words.none));
+      assert.ok(lines(pane).includes(cause === 'as-is' ? words.ended : words.owner));
+    }
+  });
+
+  await test(`${language}: the last round's unconfirmed checks follow its pass in the pane, band and widget`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    for (const build of [false, true]) {
+      const first = (build ? words.build : words.reviewer) + ' · ' + words.none;
+      const pass = (build ? (language === 'zh' ? 'agy：' : 'agy: ') : '') + words.pass;
+      for (const count of [1, 2, 5]) {
+        const checks = [{ command: 'npm test', outcome: 'passed', confirmation: 'confirmed', note: '' },
+          ...Array.from({ length: count }, (_, n) => ({ command: 'make check-' + n, outcome: 'passed', confirmation: 'unconfirmed', note: '' }))];
+        const receipt = { label: 'partial', checks, gaps: [] };
+        const st = { ...(build ? buildOf('checks') : { kind: 'code' }), phase: 'done', engine: 'agy', issues: {},
+          rounds: [{ n: 1, verdict: 'approve', verification: receipt }] };
+        const result = resultFacts(st, receipt);
+        const line = [first, pass, words.unconfirmed[count]].join(' · ');
+        if (language === 'en') assert.equal(resultText(result, 'agy', build, receipt), line);
+        write({ ...st, result });
+        await engine.tick();
+        const pane = await engine.render('Pane');
+        assert.equal(paneText(byKey(pane, 'result')), line);
+        assert.equal(lines(await engine.render('Pane', { placement: 'widget' })).at(-1), line);
+        assert.ok(lines(await engine.render('AbovePrompt', { bodyColumns: 200 }))[0].includes(line));
+      }
+    }
+  });
+
+  await test(`${language}: a skipped failure shows its exit and a later failure removes the earlier pass`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    const command = 'npm test';
+    const first = words.reviewer + ' · ' + words.none;
+    const pass = { command: 'npm run test', outcome: 'passed', confirmation: 'confirmed', note: '' };
+    const skip = { command, outcome: 'skipped', confirmation: 'skipped', exit_code: 1, note: 'no time' };
+    const fail = { command, outcome: 'failed', confirmation: 'confirmed', note: '', event: { command, index: 1, exit_code: 1 } };
+    for (const [label, checks] of [['static-analysis-only', [skip]], ['partial', [pass, skip]], ['executed', [pass, fail]]]) {
+      const skipped = checks.includes(skip);
+      const receipt = { label, checks, gaps: [] };
+      const st = { kind: 'code', phase: 'done', engine: 'agy', issues: {}, rounds: [{ n: 1, verdict: 'approve', verification: receipt }] };
+      const result = resultFacts(st, receipt);
+      write({ ...st, result });
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      const line = first + (checks.includes(pass) ? '' : ' · ' + words.noChecks);
+      assert.equal(paneText(byKey(pane, 'result')), line);
+      if (language === 'en') assert.equal(resultText(result, 'agy', false, receipt), (skipped ? '' : '1 check failed: npm test · ') + line);
+      if (skipped) {
+        const row = byKey(pane, 'verification-0');
+        assert.ok(row.props.dimColor);
+        assert.equal(paneText(row), words.skipped + ': npm test (exit 1) — no time');
+      } else {
+        assert.ok(paneText(pane).includes(failedDone[language].code));
+        assert.equal(lines(await engine.render('Pane', { placement: 'widget' })).at(-1), command);
+      }
+    }
+  });
+
+  await test(`${language}: unreported failures lead the warnings and stay folded while Claude reviews`, async () => {
+    const { engine, write } = await languageEngine({ language });
+    const receipt = { label: 'static-analysis-only', checks: [], gaps: [], unreported: [{ index: 0, command: 'npm test', exit_code: 1 }] };
+    const fields = { engine: 'agy', issues: {}, rounds: [{ n: 1, verdict: 'approve', verification: receipt }] };
+    write({ ...buildOf('checks'), ...fields, phase: 'awaiting-review' });
+    await engine.tick();
+    const folded = await engine.render('Pane');
+    assert.ok(byKey(folded, 'fold-build-checks').props.dimColor);
+    await engine.press(folded, 'fold-build-checks');
+    assert.equal(paneText(byKey(await engine.render('Pane'), 'check-0')), words.missing);
+    for (const kind of ['code', 'build']) {
+      const st = { ...(kind === 'build' ? buildOf('checks') : { kind }), ...fields, phase: 'done', round: kind === 'code' ? 1 : 2 };
+      write({ ...st, result: resultFacts(st, receipt) });
+      await engine.tick();
+      const pane = await engine.render('Pane');
+      assert.equal(paneText(byKey(pane, 'check-0')), words.missing);
+      assert.ok(lines(pane).indexOf(words.missing) < lines(pane).indexOf(paneText(byKey(pane, 'result'))));
+      const widget = paneText(await engine.render('Pane', { placement: 'widget' }));
+      assert.equal(widget.split('\n').at(-1), words.missing);
+      for (const text of [widget, paneText(byKey(pane, 'status')), paneText(await engine.render('AbovePrompt')), engine.toasts.at(-1)]) {
+        assert.ok(text.includes(failedDone[language][kind]), text);
+      }
+      if (kind === 'build') {
+        write({ ...st, phase: 'finished', result: resultFacts(st, receipt) });
+        await engine.tick();
+        assert.equal(await engine.render('AbovePrompt'), BELOW);
+        const ready = await engine.render('Pane', { placement: 'widget', bodyColumns: 44 });
+        assert.equal(lines(ready).at(-1), words.missing);
+      }
+    }
+  });
+}
+
+await test('missing or broken result data keeps the short ending and the coverage note', async () => {
+  const { engine, write } = await languageEngine({ language: 'en' });
+  const saved = { by: 'reviewer', resolved: 1, withdrawn: 0, open: 0, sentBack: 0, ran: 1, passed: 1, test: 'npm test' };
+  for (const result of [undefined, 'approved', {}, { ...saved, by: 'unknown' }, { ...saved, open: -1 }, { ...saved, ran: 0 },
+    { ...saved, ran: undefined }, { ...saved, passed: undefined }, { ...saved, ran: undefined, passed: undefined },
+    { ...saved, test: undefined, ran: undefined }, { ...saved, test: undefined, passed: undefined },
+    { ...saved, unconfirmed: 1 }, { ...saved, unconfirmed: -1 }, { ...saved, unconfirmed: null }, { ...saved, unconfirmed: 0.5 },
+    { ...saved, passed: '1' }, { ...saved, test: 'npm test\nextra' }, { ...saved, test: 'x'.repeat(41) }]) {
+    write({ phase: 'done', issues: {}, result, rounds: [{ n: 1, verdict: 'approve', verification: {
+      label: 'partial', checks: [{ command: 'npm test', outcome: 'passed', confirmation: 'confirmed' }], gaps: ['Browser'],
+    } }] });
+    await engine.tick();
+    const pane = await engine.render('Pane');
+    assert.equal(byKey(pane, 'result'), undefined);
+    assert.match(paneText(pane), /Confirmed 1 of 1 · Codex did not check: Browser/);
+    assert.equal(lines(await engine.render('AbovePrompt'))[0], '✅ done · DiffTwice · r1/10');
+  }
+});
 
 const codexUsage = (input_tokens, cached_input_tokens, output_tokens) => ({
   input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens: 100, cache_write_input_tokens: 50,
@@ -2238,6 +2456,17 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
     const levels = await render();
     assert.match(levels, /^– Codex /m);
     assert.match(levels, /✗ agy .*turbo \(DIFFTWICE_EFFORT\).*low.*medium.*high/);
+    Object.assign(check('engine'), { status: 'warn', next: { key: 'otherEngine', values: { other: 'agy' } } });
+    const hint = await render();
+    assert.ok(hint.includes({
+      en: 'Codex is not installed, but agy is. Start with /difftwice:run code --engine agy. To use agy every time, set DIFFTWICE_ENGINE=agy.',
+      ru: 'Codex не установлен, зато есть agy. Запусти /difftwice:run code --engine agy. Чтобы всегда проверял agy, задай DIFFTWICE_ENGINE=agy.',
+      zh: '未安装 Codex，但已安装 agy。请运行 /difftwice:run code --engine agy。如需始终使用 agy，请设置 DIFFTWICE_ENGINE=agy。',
+    }[language]), hint);
+    assert.equal(hint.match(/--engine agy/g).length, 1);
+    Object.assign(check('engine'), { status: 'fail', next: { key: 'noEngine', values: {} } });
+    assert.ok((await render()).includes({ en: 'Install Codex or agy. One is enough.', ru: 'Установи Codex или agy. Достаточно одного.',
+      zh: '请安装 Codex 或 agy，任选其一即可。' }[language]));
     for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
       response = { exitCode, stdout, stderr: 'secret' };
       const failure = (await engine.command('difftwice', 'doctor')).text;
@@ -3909,7 +4138,7 @@ await test('a new review follows a failure across a commit, a changed --base or 
     const view = engine.atoms.get('difftwice:view');
     assert.equal(view.id, sessionId(second.out), change);
     assert.equal(view.phase, 'done');
-    assert.match(paneText(await engine.render('AbovePrompt')), /done/i);
+    assert.match(paneText(await engine.render('AbovePrompt')), /✅ Codex approved · no issues found/);
     assert.equal(await engine.render('SessionMode'), BELOW);
     assert.equal((await engine.prompt('Hi')).context, undefined);
     assert.ok(byKey(await engine.render('Pane'), `task-${failed.id}`));
@@ -6052,7 +6281,7 @@ for (const [language, warning, changes] of [
 }
 
 for (const [language, missing, other, partial] of [
-  ['en', 'quote missing', 'quote in another file', 'partial match · quote a contiguous passage'],
+  ['en', 'quote missing', 'quote in another file', 'incomplete match · quote a contiguous passage'],
   ['ru', 'цитата не найдена', 'цитата в другом файле', 'частичное совпадение · нужен цельный фрагмент'],
   ['zh', '未找到引文', '引文在其他文件中', '部分匹配 · 请引用连续原文'],
 ]) {
@@ -6384,10 +6613,10 @@ for (const kind of ['code', 'build']) {
   });
 }
 
-for (const [language, done, labels, skipped, failed, gaps] of [
-  ['en', '✅ done · verification: ', ['executed', 'partial', 'static-analysis-only', 'unknown'], 'skipped', 'failed', 'Codex did not check: '],
-  ['ru', '✅ готово · проверка: ', ['выполнена', 'частичная', 'только статический анализ', 'неизвестно'], 'пропущено', 'упало', 'Codex не проверял: '],
-  ['zh', '✅ 已完成 · 验证：', ['已执行', '部分执行', '仅静态分析', '未知'], '已跳过', '失败', 'Codex 未检查：'],
+for (const [language, done, approved, skipped, failed, gaps] of [
+  ['en', '✅ done', 'Claude approved · no issues found', 'skipped', 'failed', 'Codex did not check: '],
+  ['ru', '✅ готово', 'Claude одобрил · замечаний нет', 'пропущено', 'упало', 'Codex не проверял: '],
+  ['zh', '✅ 已完成', 'Claude 已批准 · 没有发现问题', '已跳过', '失败', 'Codex 未检查：'],
 ]) {
   for (const kind of ['code', 'build']) {
     await test(`check results appear in the status chip, task list, band, widget and toast (${kind}, ${language})`, async () => {
@@ -6442,7 +6671,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
           for (const tree of [row, band]) {
             const text = nodes(tree).find((node) => node.type === 'Text');
             assert.equal(text.props.color, tone);
-            assert.ok(paneText(text).includes(hasFailure ? warning : done + labels[0]), paneText(text));
+            assert.ok(paneText(text).includes(hasFailure ? warning : done), paneText(text));
             if (hasFailure) assert.doesNotMatch(paneText(text), /✅|✓/);
           }
           if (hasFailure) {
@@ -6451,7 +6680,8 @@ for (const [language, done, labels, skipped, failed, gaps] of [
             assert.doesNotMatch(paneText(widget), /✅|✓/);
           } else {
             assert.equal(byKey(pane, 'needs-a-look'), undefined);
-            assert.ok(paneText(widget).includes(done.split(' · ')[1] + labels[0]));
+            assert.doesNotMatch(paneText(widget), /verification:|проверка:|验证：/);
+            assert.equal(byKey(pane, 'result'), undefined, 'legacy state');
           }
         }
       }
@@ -6460,7 +6690,7 @@ for (const [language, done, labels, skipped, failed, gaps] of [
 
   await test(`${language}: DONE in pane and band carries the last Codex verification, including after post-approval`, async () => {
     const { engine, write } = await languageEngine({ language });
-    for (const [i, label] of ['executed', 'partial', 'static-analysis-only', 'unknown'].entries()) {
+    for (const label of ['executed', 'partial', 'static-analysis-only', 'unknown']) {
       const receipt = {
         label,
         checks: label === 'executed' ? [{ command: 'node --test', outcome: 'passed', note: '', confirmation: 'confirmed' }] : [
@@ -6471,6 +6701,9 @@ for (const [language, done, labels, skipped, failed, gaps] of [
       };
       write({
         ...buildOf('receipt'), phase: 'done', round: 2,
+        result: { by: 'reviewer', resolved: 0, withdrawn: 0, open: 0, sentBack: 0,
+          ...(label === 'unknown' ? {} : { ran: label === 'static-analysis-only' ? 0 : 1, passed: label === 'executed' ? 1 : 0 }),
+          ...(label === 'executed' ? { test: 'node --test' } : {}) },
         rounds: [
           { n: 1, verdict: 'approve', ...(label === 'unknown' ? {} : { verification: receipt }) },
           { n: 2, kind: 'post-approval', verdict: 'approve' },
@@ -6480,8 +6713,14 @@ for (const [language, done, labels, skipped, failed, gaps] of [
       await engine.tick();
       const pane = lines(await engine.render('Pane'));
       const band = lines(await engine.render('AbovePrompt'));
-      assert.ok(pane.some((line) => line.toLowerCase().includes(done.split(' · ')[1] + labels[i])), pane.join('\n'));
-      assert.ok(band[0].includes(label === 'partial' ? failedDone[language].build : done + labels[i]), band.join('\n'));
+      const pass = { en: 'Codex: node --test passed', ru: 'Codex: node --test прошёл', zh: 'Codex：node --test 已通过' }[language];
+      const none = outcomes[language].noChecks;
+      const result = label === 'executed' ? approved + ' · ' + pass : label === 'static-analysis-only' ? approved + ' · ' + none : approved;
+      assert.ok(pane.includes(result), pane.join('\n'));
+      const widget = lines(await engine.render('Pane', { placement: 'widget' }));
+      assert.equal(widget.at(-1), label === 'partial' ? 'node repro.mjs' : result);
+      assert.ok(band[0].includes(label === 'partial' ? failedDone[language].build : '✅ ' + approved), band.join('\n'));
+      assert.doesNotMatch([...pane, ...band].join('\n'), /executed|partial|static-analysis-only|Confirmed|Подтверждено|已确认/);
       if (label === 'partial' || label === 'static-analysis-only') {
         assert.ok(pane.some((line) => line.includes(`${skipped}: npm run integration — Missing credentials`)), pane.join('\n'));
         if (label === 'partial') {

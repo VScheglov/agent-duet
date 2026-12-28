@@ -1411,6 +1411,8 @@ await test('C6: at the round limit owner decisions are recorded without another 
   });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Decision: DONE/);
+  assert.match(r.out, /^Result: settled by the owner's decisions · 1 withdrawn$/m);
+  assert.equal(state(sid).result.by, 'owner');
   assert.equal(state(sid).issues.C1.status, 'withdrawn');
   assert.equal(calls().length, 1, 'no new Codex round');
 });
@@ -1966,6 +1968,8 @@ await test('continuation: the owner can end the review while a parked issue wait
   const end = twice(['reply', '--session', sid, '--as-is'], { env: realPolicy });
   assert.equal(end.code, 0, end.err);
   assert.match(end.out, /Fixed but not rechecked: C1\. Still open: C2\./);
+  assert.match(end.out, /^Result: ended by the owner as is · 2 left open$/m);
+  assert.equal(state(sid).result.by, 'as-is');
   assert.equal(state(sid).issues.C2.parked, false);
   assert.equal(calls().length, 1);
 });
@@ -5774,6 +5778,117 @@ function receiptReview(checks, gaps = [], commands = []) {
     report: fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8') };
 }
 
+for (const stage of ['before review', 'after revise', 'after approval and a new file']) {
+  await test('result: finish --unreviewed ' + stage + ' never claims an approval', () => {
+    const { sid, worktree } = approvalBuild({ maxRounds: 1 });
+    if (stage === 'after revise') {
+      const input = reviewJSON('revise', [reviewIssue('C1', 'open')]);
+      const review = twice(['review', '--session', sid, '--issues', '-'], { input, env: realPolicy });
+      assert.equal(review.code, 0, review.err);
+    } else if (stage === 'after approval and a new file') {
+      approveBuild(sid);
+      fs.writeFileSync(path.join(worktree, 'extra.txt'), 'unreviewed\n');
+    }
+    const finish = twice(['finish', '--session', sid, '--unreviewed'], { env: gitIdentity });
+    assert.equal(finish.code, 0, finish.err);
+    assert.equal(state(sid).result.by, 'unreviewed');
+    const line = 'Result: finished by the owner without an approval' + (stage === 'after revise' ? ' · 1 left open' : '');
+    const saved = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
+    assert.ok(saved.includes('- ' + line + '\n- Outcome:'), saved);
+    for (const command of ['status', 'verify', 'report']) {
+      const result = twice([command, '--session', sid]);
+      assert.equal(result.code, command === 'verify' ? 1 : 0, result.err);
+      assert.ok(result.out.split('\n').includes((command === 'report' ? '- ' : '') + line), result.out);
+    }
+  });
+}
+
+await test('result: a reported failure under redirection reaches the decision, result and report', () => {
+  const r = receiptReview([check('npm test', 'failed')], [], [{ command: 'npm test 2>&1', exit_code: 1 }]);
+  assert.match(r.out, /^Decision: DONE.*verification: executed · 1 check failed: npm test$/m);
+  assert.match(r.out, /^Result: 1 check failed: npm test · Codex approved · no issues found$/m);
+  assert.equal(state(r.sid).result.unconfirmed, 0);
+  for (const text of [r.out, r.report]) {
+    assert.match(text, /failed \[confirmed; exit 1; failed\]: npm test\n  Matched command: npm test 2>&1/);
+  }
+});
+
+await test('result: a later failure cancels a pass even when the delegate leaves it out', () => {
+  for (const omitted of [false, true]) {
+    const command = omitted ? 'npm run test 2>&1' : 'npm test';
+    const checks = [check('npm test')];
+    if (!omitted) checks.push(check(command, 'failed'));
+    const r = receiptReview(checks, [], [{ command: 'npm test', exit_code: 0 }, { command, exit_code: 1 }]);
+    const { passed, test } = state(r.sid).result;
+    assert.equal(passed, 0);
+    assert.equal(test, undefined);
+    const line = 'Result: 1 check failed: ' + command + (omitted ? ' (not reported)' : '') + ' · Codex approved · no issues found';
+    assert.ok(r.out.includes(line + '\nDecision: DONE'), r.out);
+    assert.ok(r.report.includes('- ' + line + '\n- Outcome:'), r.report);
+  }
+  const skipped = receiptReview([check('npm test'), check('npm run test', 'skipped', 'no time')], [],
+    [{ command: 'npm test', exit_code: 0 }, { command: 'npm run test', exit_code: 1 }]);
+  assert.ok(skipped.out.includes('- skipped [exit 1]: npm run test — no time'), skipped.out);
+  assert.equal(state(skipped.sid).result.passed, 0);
+  assert.match(skipped.out, /^Result: Codex approved · no issues found$/m);
+});
+
+await test('result: checks missing from the log follow the confirmed pass in reviews and builds', () => {
+  const checks = ['npm test', 'make lint', 'node --check file.js'].map(c => check(c));
+  const commands = [{ command: 'npm test', exit_code: 0 }];
+  const review = receiptReview(checks, [], commands);
+  scriptCodex([withReceipt(author('Implemented.'), checks, [], commands)]);
+  const start = twice(['start', '--kind', 'build', '--subject', '-'], { cwd: approvalRepo(), input: requestSpec, env: realPolicy });
+  assert.equal(start.code, 0, start.err);
+  const sid = sessionId(start.out);
+  const build = approveBuild(sid);
+  for (const [id, out, prefix] of [[review.sid, review.out, 'Codex approved · no issues found · '],
+    [sid, build.out, 'Claude approved · no issues found · Codex: ']]) {
+    const line = 'Result: ' + prefix + 'npm test passed · 2 checks not confirmed';
+    assert.equal(state(id).result.unconfirmed, 2);
+    assert.ok(out.includes(line + '\nDecision: DONE'), out);
+    assert.ok(twice(['status', '--session', id]).out.includes(line + '\nDecision: DONE'));
+    assert.ok(fs.readFileSync(path.join(home, id, 'report.md'), 'utf8').includes('- ' + line + '\n- Outcome:'));
+  }
+  assert.equal(twice(['discard', '--session', sid]).code, 0);
+});
+
+await test('result: approval, returned fixes and distinct checks agree in all four summaries', () => {
+  const cwd = approvalRepo();
+  fs.writeFileSync(path.join(cwd, 'reviewed.txt'), 'edited\n');
+  const opened = [issue('C1', 'open'), issue('C2', 'open')];
+  const closed = [issue('C1', 'resolved'), issue('C2', 'withdrawn'), issue('C3', 'open', 'low')];
+  const commands = ['node --check file.js', 'node --test ' + 'x'.repeat(29), 'npm test', 'npm test'];
+  scriptCodex([turn('revise', opened), turn('revise', [opened[0], issue('C2', 'withdrawn')]),
+    withReceipt(turn('approve', closed), [...commands.map(c => check(c)), check('make e2e', 'skipped', 'offline')], ['UI'],
+      [...commands.map(command => ({ command, exit_code: 0 })), { command: 'pytest -q', exit_code: 3 }])]);
+  const start = twice(['start', '--kind', 'code'], { cwd, env: realPolicy });
+  const sid = sessionId(start.out);
+  const answer = ids => twice(['reply', '--session', sid, '--responses', '-'], {
+    cwd, env: realPolicy, input: responses('Fixed.', ids.map(id => ({ id, action: 'fixed', note: 'Fixed.' }))),
+  });
+  const next = answer(['C1', 'C2']);
+  assert.equal(next.code, 0, next.err);
+  assert.doesNotMatch(next.out, /^Result:/m);
+  assert.ok(!('result' in state(sid)));
+  const done = answer(['C1']);
+  assert.equal(done.code, 0, done.err);
+  assert.deepEqual(state(sid).result, { by: 'reviewer', resolved: 1, withdrawn: 1, open: 1, sentBack: 1, ran: 5, passed: 3, unconfirmed: 0, test: 'npm test' });
+  const line = 'Result: 1 check failed: pytest -q (not reported) · Codex approved · 1 issue resolved · 1 withdrawn · 1 left open · 1 fix sent back · 3 checks passed, including npm test';
+  const status = twice(['status', '--session', sid], { cwd });
+  for (const text of [done.out, status.out]) {
+    assert.ok(text.includes(line + '\nDecision: DONE'), text);
+    assert.ok(text.includes('- not reported [exit 3]: pytest -q'));
+  }
+  const verify = twice(['verify', '--session', sid], { cwd });
+  assert.equal(verify.code, 0, verify.err);
+  assert.equal(verify.out.split('\n')[1], line);
+  const report = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
+  assert.ok(report.includes('- ' + line + '\n- Outcome:'));
+  assert.equal(twice(['discard', '--session', sid], { cwd }).code, 0);
+  assert.ok(!('result' in state(sid)));
+});
+
 await test('verification: a review links passes and explained failures only to issues in that reply', () => {
   const checks = [
     { ...check('pytest -q', 'failed', 'pytest is not installed.'), issue: '' },
@@ -6051,6 +6166,7 @@ await test('verification: agreeing passed and failed checks are executed, shown 
     index: 1, command: 'node repro.mjs', loggedCommand: "/bin/zsh -lc 'node repro.mjs'", exit_code: 1, status: 'failed',
   });
   assert.match(r.out, /^Decision: DONE.* · verification: executed · 1 check failed: node repro\.mjs$/m);
+  assert.match(r.out, /^Result: 1 check failed: node repro\.mjs · Codex approved · no issues found · node --test passed$/m);
   assert.match(r.out, /Verification: executed · 1 check failed: node repro\.mjs\n\n- passed \[confirmed; exit 0; completed\]: node --test/);
   assert.match(r.out, /failed \[confirmed; exit 1; failed\]: node repro.mjs — Reproduced the reported crash/);
   assert.match(r.report, /## Verification\n\n- Round 1: executed/);
@@ -6153,6 +6269,7 @@ await test('verification: exact masked commands remain unconfirmed in the summar
   const r = receiptReview(checks, [], commands);
   assert.equal(r.receipt.label, 'static-analysis-only');
   assert.deepEqual(r.receipt.checks.map((c) => c.confirmation), ['unconfirmed', 'unconfirmed', 'unconfirmed']);
+  assert.match(r.out, /^Result: Codex approved · no issues found · 3 checks not confirmed$/m);
   assert.match(r.out, /^Decision: DONE.*verification: static-analysis-only$/m);
   for (const text of [r.out, r.report]) {
     for (const { command } of checks) assert.ok(text.includes(`passed [unconfirmed; exit 0; completed]: ${command}`), text);
@@ -6210,6 +6327,10 @@ await test('verification: empty, skipped, contradicted or unmatched checks alone
     const r = receiptReview(checks, [], commands);
     assert.equal(r.receipt.label, 'static-analysis-only');
     assert.equal(r.out.match(/^Decision: DONE.*verification: (.*)$/m)?.[1], 'static-analysis-only' + warning);
+    if (checks.every(c => c.outcome === 'skipped')) {
+      assert.match(r.out, /^Result: Codex approved · no issues found · no checks reported in the last round$/m);
+      assert.equal(state(r.sid).result.ran, 0);
+    }
     assert.match(r.report, /Round 1: static-analysis-only/);
     if (checks[0]?.outcome === 'skipped') assert.match(r.out, /Sandbox denied execution/);
   }
@@ -6281,6 +6402,8 @@ await test('verification: build Tests block shows facts before review and keeps 
   assert.equal(state(sid).rounds[0].author.tests, undefined, 'new replies need no free-text tests field');
   const reviewed = approveBuild(sid);
   assert.match(reviewed.out, /^Decision: DONE.*verification: partial · 1 check failed: npm run lint \(reported as passed\)$/m);
+  const line = 'Result: 1 check failed: npm run lint (reported as passed) · Claude approved · no issues found · Codex: node --test passed';
+  assert.ok(reviewed.out.includes(line + '\nDecision: DONE'));
   assert.equal(state(sid).rounds[0].verification.label, 'partial');
   const report = fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8');
   assert.match(report, /## Verification\n\n- Round 1: partial/);
@@ -6289,6 +6412,8 @@ await test('verification: build Tests block shows facts before review and keeps 
   const finish = twice(['finish', '--session', sid]);
   assert.equal(finish.code, 0, finish.err);
   assert.doesNotMatch(finish.out, /Verification:|npm run lint/);
+  assert.ok(twice(['status', '--session', sid]).out.includes(line + '\nVerification:'));
+  assert.ok(fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8').includes('- ' + line + '\n- Outcome:'));
   for (const result of [twice(['status', '--session', sid]), twice(['report', '--session', sid])]) {
     assert.equal(result.code, 0, result.err);
     assert.match(result.out, /^Verification: partial · 1 check failed: npm run lint \(reported as passed\)$/m);
@@ -6302,17 +6427,23 @@ await test('verification: legacy review/build replies and older round records st
     assert.equal(start.code, 0, start.err);
     const sid = sessionId(start.out);
     assert.equal(state(sid).rounds[0].verification.label, 'unknown');
-    if (kind === 'build') {
-      assert.match(start.out, /Tests: unknown\n\n- Legacy Tests claim \(unconfirmed\): node --test: ok/);
-      assert.match(approveBuild(sid).out, /verification: unknown/);
-    } else assert.match(start.out, /verification: unknown/);
+    if (kind === 'build') assert.match(start.out, /Tests: unknown\n\n- Legacy Tests claim \(unconfirmed\): node --test: ok/);
+    const done = kind === 'build' ? approveBuild(sid) : start;
+    const line = `Result: ${kind === 'build' ? 'Claude' : 'Codex'} approved · no issues found`;
+    assert.match(done.out, /verification: unknown/);
+    assert.ok(done.out.includes(line + '\nDecision: DONE'), done.out);
     const old = state(sid);
+    assert.deepEqual(old.result, { by: 'reviewer', resolved: 0, withdrawn: 0, open: 0, sentBack: 0 });
+    delete old.result;
     delete old.rounds[0].verification;
     fs.writeFileSync(path.join(home, sid, 'state.json'), JSON.stringify(old));
     const status = twice(['status', '--session', sid]);
     assert.equal(status.code, 0, status.err);
     assert.match(status.out, /verification: unknown/);
-    assert.match(twice(['report', '--session', sid]).out, /Round 1: unknown/);
+    assert.ok(status.out.includes(line + '\nDecision: DONE'), status.out);
+    const report = twice(['report', '--session', sid]).out;
+    assert.match(report, /Round 1: unknown/);
+    assert.ok(report.includes('- ' + line + '\n- Outcome:'), report);
     if (kind === 'build') assert.equal(twice(['discard', '--session', sid]).code, 0);
   }
 });
@@ -6377,9 +6508,11 @@ await test('verification: post-approval rounds have no receipt and retain the la
   assert.equal(drift.code, 0, drift.err);
   assert.equal(state(sid).rounds.at(-1).kind, 'post-approval');
   assert.equal(state(sid).rounds.at(-1).verification, undefined);
+  assert.ok(!('result' in state(sid)));
   assert.match(drift.out, /Last Codex turn: round 1\nTests: partial/);
   assert.match(drift.out, /Missing credentials/);
   assert.match(approveBuild(sid).out, /^Decision: DONE.*verification: partial$/m);
+  assert.deepEqual(state(sid).result, { by: 'reviewer', resolved: 0, withdrawn: 0, open: 0, sentBack: 0, ran: 1, passed: 1, unconfirmed: 0, test: 'node --test' });
   assert.match(twice(['status', '--session', sid]).out, /verification: partial/);
   const report = twice(['report', '--session', sid]).out;
   const section = report.split('## Verification\n')[1].split('| ID |')[0];

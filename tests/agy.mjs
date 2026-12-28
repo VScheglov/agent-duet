@@ -59,6 +59,64 @@ export async function agyTests(test, parent) {
   const feedback = JSON.stringify({ responses: [{ id: 'C1', action: 'fixed', note: 'fixed' }] });
   const eventsOf = (x, file, round = 1) => fs.readFileSync(path.join(x.home, x.state().id, `round-${round}.${file}.jsonl`), 'utf8').trim().split('\n').map(JSON.parse);
 
+  await test('doctor and start: use the default when present and never switch engines without consent', () => {
+    for (const codex of [false, true]) for (const agy of [false, true]) {
+      const x = setup([{ reply: review({ verdict: 'approve', issues: [] }), commands: [{ command: 'npm test', exit_code: 1 }] }]);
+      const env = {
+        DIFFTWICE_ENGINE: undefined, FIXTURE_DECISIONS: '{"1":"done"}',
+        DIFFTWICE_CODEX_BIN: codex ? x.env.DIFFTWICE_CODEX_BIN : path.join(x.cwd, 'codex'),
+        DIFFTWICE_AGY_BIN: agy ? x.env.DIFFTWICE_AGY_BIN : path.join(x.cwd, 'agy'),
+      };
+      const run = (...args) => x.run(args, '', env);
+      const doctor = run('doctor'), json = run('doctor', '--json');
+      assert.deepEqual([doctor.code, json.code], codex ? [0, 0] : [1, 1], doctor.out + doctor.err);
+      const checks = Object.fromEntries(JSON.parse(json.out).checks.map(c => [c.id, c]));
+      assert.equal(checks.engine.status, codex ? 'ok' : agy ? 'warn' : 'fail');
+      assert.equal(checks.agy.status, agy ? 'ok' : 'info');
+      if (!codex && agy) {
+        assert.equal(checks.codex.status, 'info');
+        assert.equal(checks.codex.next, null);
+        assert.deepEqual(checks.engine.next, { key: 'otherEngine', values: { other: 'agy' } });
+        assert.match(doctor.out, /^info Codex .*\(not installed, optional\)$/m);
+        assert.ok(doctor.out.includes('Codex is not installed, agy is. Start with /difftwice:run code --engine agy. To make agy the default, set DIFFTWICE_ENGINE=agy.'));
+        assert.doesNotMatch(doctor.out, /^fail |Install Codex/m);
+      } else if (!codex) {
+        assert.equal(checks.codex.status, 'fail');
+        assert.equal(checks.codex.next.key, 'noEngine');
+        assert.equal(checks.engine.next.key, 'noEngine');
+        assert.ok(doctor.out.includes('Install Codex or agy. One is enough.'));
+      }
+      if (codex !== agy) {
+        const missing = codex ? 'agy' : 'codex', other = codex ? 'codex' : 'agy';
+        const explicit = run('start', '--kind', 'code', '--engine', missing);
+        assert.equal(explicit.code, 2);
+        assert.ok(explicit.err.includes(`Install ${missing} or use --engine ${other}. Run "${TWICE}" doctor.`));
+        for (const key of ['DIFFTWICE_ENGINE', 'AGENT_DUET_ENGINE', 'CODEX_DUET_ENGINE']) {
+          const chosen = { ...env, [key]: missing };
+          const configured = x.run(['doctor', '--json'], '', chosen);
+          assert.equal(configured.code, 1);
+          assert.equal(JSON.parse(configured.out).checks.find(c => c.id === missing).status, 'fail');
+          assert.deepEqual(x.run(['start', '--kind', 'code'], '', chosen), explicit);
+        }
+      }
+      assert.ok(!fs.existsSync(x.home));
+      const first = run('start', '--kind', 'code');
+      if (!codex) {
+        assert.equal(first.code, 2);
+        const advice = agy ? 'agy is installed. Ask the owner whether agy may review instead: the code then goes to Google. On their yes, repeat the command with --engine agy.'
+          : 'Install Codex or agy, one is enough.';
+        assert.ok(first.err.includes(`cannot find executable ${env.DIFFTWICE_CODEX_BIN}. ${advice} Run "${TWICE}" doctor.`), first.err);
+        assert.ok(!fs.existsSync(x.home) && !fs.existsSync(x.callsFile));
+        if (!agy) continue;
+      }
+      const accepted = codex ? first : run('start', '--kind', 'code', '--engine', 'agy');
+      assert.equal(accepted.code, 0, accepted.err);
+      assert.equal(x.state().engine, codex ? 'codex' : 'agy');
+      assert.equal(x.state().result.ran, 1);
+      assert.ok(accepted.out.includes(`Result: 1 check failed: npm test (not reported) · ${codex ? 'Codex' : 'agy'} approved · no issues found\nDecision: DONE`), accepted.out);
+    }
+  });
+
   await test('agy: truncated command parameters recover by planner and tool index, or explain an unconfirmed check', () => {
     const prefix = "node -e '/*" + '検'.repeat(515);
     const commands = [prefix + "*/process.exit(1)'", prefix + "*/process.exit(0)'", 'echo …'];
