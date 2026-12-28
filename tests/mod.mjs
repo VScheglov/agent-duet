@@ -101,9 +101,17 @@ function git(args) {
 }
 const sessionId = (out) => /difftwice (\d{8}-\d{6}-[0-9a-f]{4})/.exec(out)?.[1];
 const stateFile = (sid) => path.join(home, sid, 'state.json');
+// The pane rereads a ledger only when its mtime or size changes, and Linux can give two quick writes the same mtime.
+function writeLedger(file, text) {
+  const before = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  fs.writeFileSync(file, text);
+  if (!(fs.statSync(file).mtimeMs <= before)) return;
+  fs.utimesSync(file, Date.now() / 1000, (before + 1) / 1000);
+  assert.ok(fs.statSync(file).mtimeMs > before);
+}
 const rewrite = (sid, change) => {
   const st = JSON.parse(fs.readFileSync(stateFile(sid), 'utf8'));
-  fs.writeFileSync(stateFile(sid), JSON.stringify({ ...st, ...change(st), updatedAt: new Date().toISOString() }));
+  writeLedger(stateFile(sid), JSON.stringify({ ...st, ...change(st), updatedAt: new Date().toISOString() }));
 };
 const footer = async (E, options) => lines(await E.render('SessionMode', options));
 const RUNNER = `"${TWICE}"`;
@@ -1151,7 +1159,7 @@ await test('a review from before owners shows in other windows of its project, b
   const st = JSON.parse(fs.readFileSync(stateFile(foreign), 'utf8'));
   delete st.owner;
   st.updatedAt = new Date(Date.now() - 3_600_000).toISOString();
-  fs.writeFileSync(stateFile(foreign), JSON.stringify(st));
+  writeLedger(stateFile(foreign), JSON.stringify(st));
   const late = await boot(compiled, { options: { language: 'ru' }, env: { HOME: os.homedir(), DIFFTWICE_HOME: home, CODEX_HOME: baseEnv.CODEX_HOME }, cwd: repo, sessionId: 'claude-fourth' });
   await late.tick();
   assert.match(lines(await late.render('AbovePrompt'))[0], /ждёт твоего решения: C1/, 'shown here, as before owners');
@@ -1159,7 +1167,7 @@ await test('a review from before owners shows in other windows of its project, b
   // without an owner the hold keeps its old test: this session ran the runner, and sits in the project
   const waiting = JSON.parse(fs.readFileSync(stateFile(foreign), 'utf8'));
   waiting.phase = 'awaiting-author';
-  fs.writeFileSync(stateFile(foreign), JSON.stringify(waiting));
+  writeLedger(stateFile(foreign), JSON.stringify(waiting));
   assert.equal((await late.stop()).block, undefined, 'a session that never ran the runner is left alone');
   await late.bash(`${RUNNER} status --session ${foreign}`);
   assert.match((await late.stop()).block ?? '', new RegExp(`^difftwice ${foreign}:`));
@@ -1179,7 +1187,7 @@ await test('the commit guard covers every running review, not only the one this 
 const craft = (sid, fields) => {
   const base = JSON.parse(fs.readFileSync(stateFile(id), 'utf8'));
   fs.mkdirSync(path.join(home, sid), { recursive: true });
-  fs.writeFileSync(stateFile(sid), JSON.stringify({
+  writeLedger(stateFile(sid), JSON.stringify({
     ...base, id: sid, owner: 'claude-me', issues: {}, rounds: [], decision: null, updatedAt: new Date().toISOString(), ...fields,
   }));
 };
@@ -1329,7 +1337,7 @@ async function languageEngine(options, localeEnv = {}, defaultsResult, bootOptio
   const sid = '20991231-123456-abcd';
   const write = (fields = {}, sessionId = sid) => {
     fs.mkdirSync(path.join(stateHome, sessionId), { recursive: true });
-    fs.writeFileSync(path.join(stateHome, sessionId, 'state.json'), JSON.stringify({
+    writeLedger(path.join(stateHome, sessionId, 'state.json'), JSON.stringify({
       id: sessionId, kind: 'code', cwd: repo, owner: 'claude-me', subject: { mode: 'diff' },
       round: 1, maxRounds: 10, phase: 'awaiting-author', updatedAt: new Date().toISOString(),
       rounds: [{ n: 1, verdict: 'revise', startedAt: ago(10_000), finishedAt: ago(0), open: 2, parked: 0 }],
@@ -4829,7 +4837,7 @@ await test('Dismiss needs an idle, owned or ownerless failure, and toasts the ru
   const ledger = path.join(stateHome, sid, 'state.json');
   const failed = JSON.parse(fs.readFileSync(ledger, 'utf8'));
   const lock = path.join(stateHome, sid, 'lock');
-  const write = (fields) => fs.writeFileSync(ledger, JSON.stringify({ ...failed, ...fields }));
+  const write = (fields) => writeLedger(ledger, JSON.stringify({ ...failed, ...fields }));
   const command = ['node', `${pluginRoot}/scripts/difftwice.mjs`, 'discard', '--session', sid];
   const refusal = `difftwice: session ${sid} is busy: another difftwice call is running; wait for it to finish`;
   let calls = 0;
@@ -5191,10 +5199,10 @@ await test('Stop selects the focused queued runner and revalidates the running p
     const previous = fs.readFileSync(ledger, 'utf8');
     const changed = JSON.parse(previous);
     changed.pending.startedAt = ago(60_000); // same PID and round number, different attempt
-    fs.writeFileSync(ledger, JSON.stringify(changed));
+    writeLedger(ledger, JSON.stringify(changed));
     await engine.press(runningPane, 'stop');
     assert.match(engine.toasts.at(-1), /verify/);
-    fs.writeFileSync(ledger, previous);
+    writeLedger(ledger, previous);
     // Even a real runner from the same project cannot be stopped using another session's lock.
     const queuedLock = path.join(stateHome, queued, 'lock');
     fs.writeFileSync(queuedLock, String(children[0].pid));
@@ -5248,16 +5256,16 @@ await test('Stop selects the focused queued runner and revalidates the running p
     await engine.press(runningPane, 'stop');
     assert.match(engine.toasts.at(-1), /verify/);
     fs.writeFileSync(lock, pid);
-    duringStop = () => fs.writeFileSync(ledger, JSON.stringify(changed));
+    duringStop = () => writeLedger(ledger, JSON.stringify(changed));
     await engine.press(runningPane, 'stop');
     assert.match(engine.toasts.at(-1), /verify/);
-    fs.writeFileSync(ledger, previous);
+    writeLedger(ledger, previous);
     duringStop = () => {
       // A running turn observes a model and rewrites its ledger while Stop checks its process.
       const state = JSON.parse(fs.readFileSync(ledger, 'utf8'));
       delete state.pending.stopRequests; // simulate an older runner
       state.pending.codexModel = { model: 'observed-during-the-turn' };
-      fs.writeFileSync(ledger, JSON.stringify(state));
+      writeLedger(ledger, JSON.stringify(state));
     };
     await engine.press(runningPane, 'stop');
     assert.match(engine.toasts.at(-1), /Stopping round 1/);
