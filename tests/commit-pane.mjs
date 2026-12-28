@@ -399,7 +399,8 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       assert.ok((await verify(4)).endsWith('node c.js' + t.fourth), await verify(4));
       assert.equal(await verify(2, true), '', 'the owner has already accepted these failures');
       files = { ready: 1, missing: none, staged: helper };
-      rounds = [{ n: 1, verdict: 'approve', verification: { label: 'executed', checks: [], gaps: [],
+      rounds = [{ n: 1, verdict: 'approve', verification: { label: 'static-analysis-only', gaps: [],
+        checks: [{ command: 'npm run lint', outcome: 'skipped', confirmation: 'skipped', note: 'no config', exit_code: 2 }],
         unreported: [{ index: 0, command: 'npm test', exit_code: 3 }] } }];
       write({ ...done(null), rounds, result: { by: 'reviewer', resolved: 0, withdrawn: 0, open: 0, sentBack: 0, ran: 1, passed: 0 } });
       await engine.tick();
@@ -408,9 +409,11 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
       assert.ok(answer[1].startsWith('⚠️ '));
       assert.equal(answer[2], { en: 'agy did not report: npm test (exit 3)', ru: 'agy не сообщил: npm test (exit 3)',
         zh: 'agy 未报告：npm test（exit 3）' }[language]);
-      assert.equal(answer[3], { en: 'agy approved · no issues found', ru: 'agy одобрил · замечаний нет',
+      assert.equal(answer[3], { en: 'agy marked as skipped: npm run lint (exit 2) — no config', ru: 'agy отметил как пропущенную: npm run lint (exit 2) — no config',
+        zh: 'agy 标记为已跳过：npm run lint（exit 2） — no config' }[language]);
+      assert.equal(answer[4], { en: 'agy approved · no issues found', ru: 'agy одобрил · замечаний нет',
         zh: 'agy 已批准 · 没有发现问题' }[language]);
-      assert.ok(answer[4].startsWith('✓ ' + t.same));
+      assert.ok(answer[5].startsWith('✓ ' + t.same));
     });
   }
 

@@ -54,7 +54,7 @@ A complete fragment gets `ok` near the cited line, `moved:<L>` if it starts fart
 
 **Result.** At DONE, the summary, `status`, `verify` and `report.md` say who approved the work, or whether you settled the issues or ended the review as is. After `finish --unreviewed`, the result says the build finished without an approval, even if Claude approved an earlier version. Only a reviewer’s approval can give “no issues found”. The line counts resolved, withdrawn and still open issues. It counts a fix as sent back if the author's `fixed` reply was followed by the other side leaving that issue open. This is the rule behind the README figures. In a build, the delegate is the author and Claude reviews.
 
-Only the last delegate turn counts for checks. Failures come first. Each distinct command with a confirmed pass counts once, unless its last run failed. The line names the first passing test command that fits on one line of at most 40 characters. It omits the pass count if none passed. The number of checks the log could not confirm comes last. An empty list or a list of skips means the delegate reported no checks in that round. Other commands may have run. Without a receipt the line makes no claim about checks.
+Only the last delegate turn counts for checks. Failures come first. Each distinct command with a confirmed pass counts once, unless its last run failed. The line names the first passing test command that fits on one line of at most 40 characters. It omits the pass count if none passed. The number of checks the log could not confirm comes last. An empty list, or only skips and none of them failed, means the delegate reported no checks in that round. Other commands may have run. Without a receipt the line makes no claim about checks.
 
 The runner computes the result from the session history, even for an older session. The pane only shows the result if the runner saved it.
 
@@ -66,7 +66,11 @@ For this warning, `npm test`, `npm run test`, `npm test 2>&1` and `npm test>out.
 
 If the delegate reports that `npm test` failed, the same test in the same folder can confirm the failure even if the output redirection differs. `Matched command` shows the actual command, such as `npm test 2>&1`. A reported pass still requires the exact spelling, including redirects.
 
-A failure the delegate left out appears as `not reported` with its exit code. Mentioning it in a gap does not clear the warning. A failure reported for another folder prevents a duplicate warning but does not confirm the claim. A skip only accounts for a failure in the same folder and shows its exit code. Skipping `cd e2e && npm test` leaves a warning for `npm test` in the project root. The warning changes no label, approval, stop decision or exit code.
+A failure the delegate left out appears as `not reported` with its exit code. If the test ran in a subfolder, the `cd` is shown too. The warning disappears only if a check on the delegate’s list already counts as this failure. A gap, a failure reported for another folder or an unconfirmed `npm test | tail -5` does not clear it.
+
+**Skipped checks that failed.** If the log shows that a check listed as skipped ran and failed, it counts as failed and is marked `reported as skipped`. This applies to any command, not only tests. The last clear exit of the same command in the same folder counts, so skipping `cd e2e && npm test` leaves a warning for `npm test` in the project root. The exit code does not explain the failure, so the delegate’s reason is shown beside it. A skipped check that never ran stays a dim note without a warning.
+
+These warnings change no label, approval, stop decision or exit code.
 
 If the delegate reports a pass and the log proves a nonzero exit, that check counts as failed. At DONE, the pane and notification show how many checks failed in the last delegate turn. Claude, `status`, `verify`, the report and `/difftwice verify` also name the commands. For a reported check, a later confirmed pass in that turn clears the warning only if the full commands in the log match and any recorded working directories agree. The label never changes the stop decision and does not include the checks Claude runs itself when reviewing a build.
 

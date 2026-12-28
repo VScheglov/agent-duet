@@ -25,10 +25,10 @@ export function resultFacts(st, receipt) {
   };
   // An older reply without a receipt says nothing about whether checks ran.
   if (receipt.label === 'unknown') return result;
-  const checks = receipt.checks.filter(c => c.outcome !== 'skipped');
+  // A skipped check with an exit did run, and failed.
+  const checks = receipt.checks.filter(c => c.outcome !== 'skipped' || c.exit_code);
   // A command whose last run failed did not pass, whatever an earlier run showed.
-  const skippedFailures = receipt.checks.filter(c => c.outcome === 'skipped' && c.exit_code);
-  const failed = new Set([...failedChecks(checks), ...skippedFailures, ...(receipt.unreported ?? [])].map(c => testName(c.command)));
+  const failed = new Set([...failedChecks(checks), ...(receipt.unreported ?? [])].map(c => testName(c.command)));
   const passed = new Set(checks.filter(c => c.outcome === 'passed' && c.confirmation === 'confirmed' && !failed.has(testName(c.command))).map(c => c.command));
   const unconfirmed = checks.filter(c => c.confirmation === 'unconfirmed').length;
   const test = [...passed].find(c => c.length <= 40 && !/[\r\n]/.test(c) && runsTests(c));

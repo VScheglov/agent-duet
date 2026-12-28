@@ -5830,7 +5830,32 @@ await test('result: a later failure cancels a pass even when the delegate leaves
     [{ command: 'npm test', exit_code: 0 }, { command: 'npm run test', exit_code: 1 }]);
   assert.ok(skipped.out.includes('- skipped [exit 1]: npm run test — no time'), skipped.out);
   assert.equal(state(skipped.sid).result.passed, 0);
-  assert.match(skipped.out, /^Result: Codex approved · no issues found$/m);
+  assert.match(skipped.out, /^Result: 1 check failed: npm run test \(reported as skipped\) · Codex approved · no issues found$/m);
+});
+
+await test('result: a skip or a failure in another folder cannot hide a failed test from any summary', () => {
+  for (const [claim, command, failure, rest] of [
+    [check('npm test', 'skipped', 'no time'), 'npm test', 'npm test (reported as skipped)', ''],
+    [check('cd ui && npm test', 'skipped', 'no time'), 'cd ui && npm test', 'cd ui && npm test (reported as skipped)', ''],
+    [check('cd ui && npm test', 'failed', 'fails in ui'), 'npm test', 'npm test (not reported)', ' · 1 check not confirmed'],
+  ]) {
+    const cwd = approvalRepo();
+    fs.writeFileSync(path.join(cwd, 'reviewed.txt'), 'edited\n');
+    scriptCodex([withReceipt(turn('approve', []), [check('npm run lint'), claim], [],
+      [{ command: 'npm run lint', exit_code: 0 }, { command, exit_code: 1 }])]);
+    const start = twice(['start', '--kind', 'code'], { cwd, env: realPolicy });
+    const sid = sessionId(start.out);
+    assert.match(start.out, /^Decision: DONE — reviewer approved/m, 'the warning decides nothing');
+    const { ran, passed, unconfirmed } = state(sid).result;
+    assert.deepEqual({ ran, passed, unconfirmed }, { ran: rest ? 3 : 2, passed: 1, unconfirmed: rest ? 1 : 0 });
+    const line = 'Result: 1 check failed: ' + failure + ' · Codex approved · no issues found · 1 check passed' + rest;
+    for (const { code, out } of [start, ...['status', 'verify'].map(name => twice([name, '--session', sid], { cwd }))]) {
+      assert.equal(code, 0);
+      assert.ok(out.split('\n').includes(line), out);
+      assert.ok(out.split('\n').some(l => l.endsWith(' · 1 check failed: ' + failure)), out);
+    }
+    assert.ok(fs.readFileSync(path.join(home, sid, 'report.md'), 'utf8').includes('- ' + line + '\n- Outcome:'));
+  }
 });
 
 await test('result: checks missing from the log follow the confirmed pass in reviews and builds', () => {

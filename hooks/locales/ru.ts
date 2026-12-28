@@ -120,6 +120,7 @@ export const ru: Locale = {
     delegate: (engine, checks) => `${engine}: ${checks}`,
   },
   unreported: (engine, command, exit) => `${engine} не сообщил: ${command} (exit ${exit})`,
+  reportedSkipped: (engine, command, exit) => `${engine} отметил как пропущенную: ${command} (exit ${exit})`,
   doneWithFailures: (build: boolean, n: number) => `${build ? 'Сборка окончена' : 'Ревью окончено'} · ${plural(n, 'упала', 'упали', 'упало')} ${n} ${plural(n, 'проверка', 'проверки', 'проверок')}`,
   verificationChecks: { skipped: 'пропущено', failed: 'упало', unconfirmed: 'не подтверждено', contradicted: 'противоречит событиям' },
   couldNotRun: 'не удалось запустить команду',

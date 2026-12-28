@@ -114,6 +114,7 @@ export const zh: Locale = {
     delegate: (engine, checks) => `${engine}：${checks}`,
   },
   unreported: (engine, command, exit) => `${engine} 未报告：${command}（exit ${exit}）`,
+  reportedSkipped: (engine, command, exit) => `${engine} 标记为已跳过：${command}（exit ${exit}）`,
   doneWithFailures: (build: boolean, n: number) => `${build ? '开发' : '审查'}完成 · ${n} 项检查失败`,
   verificationChecks: { skipped: '已跳过', failed: '失败', unconfirmed: '未确认', contradicted: '与事件矛盾' },
   couldNotRun: '无法运行命令',

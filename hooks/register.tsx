@@ -149,10 +149,13 @@ const tail = (file: string) => String(file).split('/').filter(Boolean).slice(-2)
 const isBlocking = (issue: TwiceIssue) => (SEVERITY_RANK[issue.severity] ?? 0) >= SEVERITY_RANK.high!
 
 type VerificationCheck = TwiceVerification['checks'][number]
-type Unreported = NonNullable<TwiceVerification['unreported']>[number]
+type MissedFailure = VerificationCheck | NonNullable<TwiceVerification['unreported']>[number]
 const failedCheck = ({ outcome, confirmation }: VerificationCheck) =>
   (outcome === 'failed' && confirmation === 'confirmed')
   || (outcome === 'passed' && confirmation === 'contradicted')
+// Failures in the log that the delegate left out or listed as skipped.
+const missedFailures = (receipt?: TwiceVerification | null): MissedFailure[] =>
+  [...(receipt?.unreported ?? []), ...(receipt?.checks ?? []).filter(check => check.outcome === 'skipped' && check.exit_code)]
 
 // As in verificationSummary, only identical claims have a known relative
 // order in old receipts that lack the log index.
@@ -177,7 +180,7 @@ function paneVerification(receipt?: TwiceVerification): TwiceVerification {
 }
 
 function doneWarning(view: TwiceView) {
-  const failed = (view.verification?.checks.filter(failedCheck).length ?? 0) + (view.verification?.unreported?.length ?? 0)
+  const failed = (view.verification?.checks.filter(failedCheck).length ?? 0) + missedFailures(view.verification).length
   return failed ? locale.doneWithFailures(view.kind === 'build', failed) : ''
 }
 
@@ -227,7 +230,10 @@ const viewResult = (view: TwiceView, showEnding = true) => resultText(view.outco
 const CHECK_COMMAND_MAX = 100
 const checkCommand = (command: string) =>
   (/\n/.test(command.trim()) || oneLine(command).length > CHECK_COMMAND_MAX ? describeCommand(command) : oneLine(command))
-const unreportedLine = (engine: string, check: Unreported) => locale.unreported(engine, checkCommand(check.command), check.exit_code)
+function missedLine(engine: string, check: MissedFailure) {
+  const line = locale['outcome' in check ? 'reportedSkipped' : 'unreported'](engine, checkCommand(check.command), check.exit_code!)
+  return 'note' in check && check.note ? `${line} — ${oneLine(check.note)}` : line
+}
 
 // Coverage stays separate from alerts. A confirmed failure counts as a run the log backs, too.
 function verificationNotes(view: TwiceView) {
@@ -238,8 +244,8 @@ function verificationNotes(view: TwiceView) {
     checks.length && !view.outcome ? locale.verificationConfirmed(checks.filter((c) => c.confirmation === 'confirmed').length, checks.length) : '',
     gaps.length ? locale.verificationGaps(gaps.map(oneLine).join('; '), engineName(view)) : '',
   ].filter(Boolean).join(' · ')
-  const skipped = checks.filter((c) => c.outcome === 'skipped').map((c) =>
-    `${locale.verificationChecks.skipped}: ${checkCommand(c.command)}${c.exit_code ? ` (exit ${c.exit_code})` : ''}${c.note ? ` — ${oneLine(c.note)}` : ''}`)
+  const skipped = checks.filter((c) => c.outcome === 'skipped' && !c.exit_code).map((c) =>
+    `${locale.verificationChecks.skipped}: ${checkCommand(c.command)}${c.note ? ` — ${oneLine(c.note)}` : ''}`)
   return [coverage, ...skipped].filter(Boolean)
 }
 
@@ -2039,14 +2045,15 @@ function comparisonLines(t: ReturnType<Locale['compare']>, c: TwiceCommit | null
 // Matching files say nothing about the checks. The command's answer stands alone, so it repeats the title's warning.
 function failedCheckLines(st: any, t: ReturnType<Locale['compare']>) {
   if (st.decision?.cause === 'as-is') return []
-  const { checks, unreported = [] } = paneVerification(lastTurnOf(st)?.verification)
-  const failed = checks.filter(failedCheck)
-  const count = failed.length + unreported.length
+  const receipt = paneVerification(lastTurnOf(st)?.verification)
+  const failed = receipt.checks.filter(failedCheck)
+  const missed = missedFailures(receipt)
+  const count = failed.length + missed.length
   if (!count) return []
   const warning = locale.doneWithFailures(false, count)
   const commands = failed.slice(0, 3).map(check => checkCommand(check.command)).join(t.separator)
     + (failed.length > 3 ? t.more(failed.length - 3) : '')
-  return [`⚠️ ${commands ? t.checks(warning, commands) : warning}`, ...unreported.map(check => unreportedLine(engineName(st), check))]
+  return [`⚠️ ${commands ? t.checks(warning, commands) : warning}`, ...missed.map(check => missedLine(engineName(st), check))]
 }
 
 // A click refers to a particular approval. The command takes the review picked in the task list, otherwise the one
@@ -2359,8 +2366,8 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
   ))
   // The log confirms the exit. The reviewer must explain how it shows an open defect.
   const reviewing = (ownerEnded(view) || !['done', 'discarded'].includes(view.phase)) && ['plan', 'code', 'file'].includes(view.kind)
-  const warnings: ({ check: VerificationCheck; status: CheckStatus; unavailable?: boolean } | { unreported: Unreported })[] =
-    (view.verification?.unreported ?? []).map(unreported => ({ unreported }))
+  const warnings: ({ check: VerificationCheck; status: CheckStatus; unavailable?: boolean } | { missed: MissedFailure })[] =
+    missedFailures(view.verification).map(missed => ({ missed }))
   const probes: VerificationCheck[] = []
   for (const check of view.verification?.checks ?? []) {
     if (check.outcome === 'skipped') continue
@@ -2376,12 +2383,12 @@ function verificationBlocks(kit: PaneKit, view: PaneView, expanded: Record<strin
   }
   if (warnings.length) {
     const summary = (['unconfirmed', 'contradicted', 'failed'] as const).map((status) => {
-      const count = warnings.filter((row) => 'unreported' in row ? status === 'failed'
+      const count = warnings.filter((row) => 'missed' in row ? status === 'failed'
         : status === 'failed' ? failedCheck(row.check) : row.status === status).length
       return count ? locale.checkCounts[status](count) : ''
     }).filter(Boolean).join(' · ')
-    const rows = (items: typeof warnings) => items.map((row, n) => 'unreported' in row
-      ? <Text key={`check-${n}`} wrap="wrap">{unreportedLine(engineName(view), row.unreported)}</Text>
+    const rows = (items: typeof warnings) => items.map((row, n) => 'missed' in row
+      ? <Text key={`check-${n}`} wrap="wrap">{missedLine(engineName(view), row.missed)}</Text>
       : checkRow(kit, `check-${n}`, row.check, row.unavailable ? locale.couldNotRun : locale.verificationChecks[row.status]))
     // Claude handles these checks until the build ends or needs the owner's decision.
     if (view.kind === 'build' && ['queued', 'awaiting-codex', 'awaiting-review', 'codex-failed'].includes(view.phase)) {
@@ -2519,7 +2526,7 @@ function paneHeader($: EngineInterface, kit: PaneKit, view: TwiceView, escalatio
 function widgetResult(view: TwiceView) {
   if (ownerEnded(view)) return ownerEnding(view)
   const commands = view.verification ? [
-    ...(view.verification.unreported ?? []).map(check => unreportedLine(engineName(view), check)),
+    ...missedFailures(view.verification).map(check => missedLine(engineName(view), check)),
     ...view.verification.checks.filter(failedCheck).map(check => checkCommand(check.command)),
   ].join(', ') : ''
   return commands || viewResult(view)

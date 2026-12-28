@@ -11,7 +11,8 @@ Notable changes to DiffTwice, newest first. It was called agent-duet before 0.25
 
 ### Added
 
-- **A warning for a failed test the delegate left out.** The runner looks for known test programs in the command log. A later pass of the same command in the same folder clears the warning. [What the log can prove](docs/verification.md).
+- **A warning for a failed test the delegate left out.** The runner looks for known test programs in the command log. A later pass of the same command in the same folder clears the warning. A failure reported for another folder does not.
+- **Skipped checks that failed.** If the log shows that a check listed as skipped ran and failed, it counts as failed, and the delegate's reason is shown beside it. Rounds finished before the update are not checked again. [What the log can prove](docs/verification.md).
 - A [form for reporting problems](.github/ISSUE_TEMPLATE/problem.yml) on GitHub.
 
 ### Verified

@@ -1355,7 +1355,7 @@ const outcomes = {
     counts: '3 issues resolved · 1 withdrawn · 1 left open · 2 fixes sent back',
     checks: '3 checks passed, including npm test', reviewer: 'agy approved', owner: 'Settled by your decisions',
     build: 'Claude approved', ended: 'Ended by your decision', unrechecked: '1 fix not rechecked (C2)',
-    missing: 'agy did not report: npm test (exit 1)',
+    missing: 'agy did not report: npm test (exit 1)', called: 'agy marked as skipped: npm test (exit 1) — no time',
     unreviewed: 'Finished without an approval', open: '1 left open', none: 'no issues found',
     noChecks: 'no checks reported in the last round', skipped: 'skipped', pass: 'npm test passed',
     unconfirmed: { 1: '1 check not confirmed', 2: '2 checks not confirmed', 5: '5 checks not confirmed' },
@@ -1364,7 +1364,7 @@ const outcomes = {
     counts: '3 замечания закрыты · 1 снято · открыто 1 · 2 правки возвращены',
     checks: 'прошли 3 проверки, в том числе npm test', reviewer: 'agy одобрил', owner: 'Закрыто твоими решениями',
     build: 'Claude одобрил', ended: 'Закончено по твоему решению', unrechecked: 'исправлений без проверки: 1 (C2)',
-    missing: 'agy не сообщил: npm test (exit 1)',
+    missing: 'agy не сообщил: npm test (exit 1)', called: 'agy отметил как пропущенную: npm test (exit 1) — no time',
     unreviewed: 'Закончено без одобрения', open: 'открыто 1', none: 'замечаний нет',
     noChecks: 'в последнем раунде проверки не указаны', skipped: 'пропущено', pass: 'npm test прошёл',
     unconfirmed: { 1: 'не подтверждена 1 проверка', 2: 'не подтверждены 2 проверки', 5: 'не подтверждено 5 проверок' },
@@ -1373,7 +1373,7 @@ const outcomes = {
     counts: '已解决 3 个问题 · 已撤回 1 个 · 1 个未解决 · 退回 2 次修复',
     checks: '3 项检查通过，包括 npm test', reviewer: 'agy 已批准', owner: '已按你的决定处理',
     build: 'Claude 已批准', ended: '已按你的决定结束', unrechecked: '1 项修复尚未复查 (C2)',
-    missing: 'agy 未报告：npm test（exit 1）',
+    missing: 'agy 未报告：npm test（exit 1）', called: 'agy 标记为已跳过：npm test（exit 1） — no time',
     unreviewed: '未经批准即完成', open: '1 个未解决', none: '没有发现问题',
     noChecks: '最后一轮未报告检查', skipped: '已跳过', pass: 'npm test 已通过',
     unconfirmed: { 1: '1 项检查未确认', 2: '2 项检查未确认', 5: '5 项检查未确认' },
@@ -1486,7 +1486,7 @@ for (const [language, words] of Object.entries(outcomes)) {
     }
   });
 
-  await test(`${language}: a skipped failure shows its exit and a later failure removes the earlier pass`, async () => {
+  await test(`${language}: a failure listed as skipped leads the result and a later failure removes the earlier pass`, async () => {
     const { engine, write } = await languageEngine({ language });
     const command = 'npm test';
     const first = words.reviewer + ' · ' + words.none;
@@ -1495,22 +1495,30 @@ for (const [language, words] of Object.entries(outcomes)) {
     const fail = { command, outcome: 'failed', confirmation: 'confirmed', note: '', event: { command, index: 1, exit_code: 1 } };
     for (const [label, checks] of [['static-analysis-only', [skip]], ['partial', [pass, skip]], ['executed', [pass, fail]]]) {
       const skipped = checks.includes(skip);
-      const receipt = { label, checks, gaps: [] };
+      const untested = { command: 'make e2e', outcome: 'skipped', confirmation: 'skipped', note: 'offline' };
+      const receipt = { label, checks: [...checks, untested], gaps: [] };
       const st = { kind: 'code', phase: 'done', engine: 'agy', issues: {}, rounds: [{ n: 1, verdict: 'approve', verification: receipt }] };
       const result = resultFacts(st, receipt);
       write({ ...st, result });
       await engine.tick();
       const pane = await engine.render('Pane');
-      const line = first + (checks.includes(pass) ? '' : ' · ' + words.noChecks);
-      assert.equal(paneText(byKey(pane, 'result')), line);
-      if (language === 'en') assert.equal(resultText(result, 'agy', false, receipt), (skipped ? '' : '1 check failed: npm test · ') + line);
+      assert.equal(paneText(byKey(pane, 'result')), first);
+      if (language === 'en') assert.equal(resultText(result, 'agy', false, receipt), '1 check failed: npm test' + (skipped ? ' (reported as skipped)' : '') + ' · ' + first);
+      const widget = await engine.render('Pane', { placement: 'widget' });
+      assert.equal(lines(widget).at(-1), skipped ? words.called : command);
       if (skipped) {
-        const row = byKey(pane, 'verification-0');
-        assert.ok(row.props.dimColor);
-        assert.equal(paneText(row), words.skipped + ': npm test (exit 1) — no time');
-      } else {
-        assert.ok(paneText(pane).includes(failedDone[language].code));
-        assert.equal(lines(await engine.render('Pane', { placement: 'widget' })).at(-1), command);
+        const row = byKey(pane, 'check-0');
+        assert.equal(paneText(row), words.called);
+        assert.ok(!row.props.dimColor);
+        assert.ok(lines(pane).indexOf(words.called) < lines(pane).indexOf(first), 'the failure comes before the approval');
+      }
+      for (const text of [paneText(widget), paneText(byKey(pane, 'status')), paneText(await engine.render('AbovePrompt')), engine.toasts.at(-1)]) {
+        assert.ok(text.includes(failedDone[language].code), text);
+      }
+      // A check that never ran stays a dim note, and the failure is not repeated there.
+      if (label !== 'executed') {
+        const notes = nodes(pane).filter(n => /^verification-\d/.test(n.props.key ?? ''));
+        assert.deepEqual(notes.map(n => [paneText(n), !!n.props.dimColor]), [[words.skipped + ': make e2e — offline', true]]);
       }
     }
   });

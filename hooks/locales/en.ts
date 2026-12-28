@@ -115,6 +115,7 @@ export const en = {
     delegate: (engine: string, checks: string) => `${engine}: ${checks}`,
   },
   unreported: (engine: string, command: string, exit: number) => `${engine} did not report: ${command} (exit ${exit})`,
+  reportedSkipped: (engine: string, command: string, exit: number) => `${engine} marked as skipped: ${command} (exit ${exit})`,
   doneWithFailures: (build: boolean, n: number) => `${build ? 'Build' : 'Review'} complete · ${n} ${plural(n, 'check', 'checks')} failed`,
   verificationChecks: { skipped: 'skipped', failed: 'failed', unconfirmed: 'unconfirmed', contradicted: 'contradicted' },
   couldNotRun: 'command could not run',

@@ -122,15 +122,19 @@ async function unreportedTests(test, dir) {
     const redirected = execute(command + ' 2>&1', 1);
     assert.deepEqual((await receipt([redirected])).unreported, [{ ...warning, command: redirected.command }]);
   });
-  await test('unreported: a listed failure, skip or contradiction accounts for a test, a gap does not', async () => {
-    for (const outcome of ['failed', 'skipped', 'passed']) {
+  await test('unreported: a check accounts for a failed test only by counting as failed, a gap never does', async () => {
+    for (const [outcome, label, said] of [['failed', 'executed', ''], ['passed', 'static-analysis-only', ' (reported as passed)'],
+      ['skipped', 'static-analysis-only', ' (reported as skipped)']]) {
       const result = await receipt([fail], [{ command, outcome, note: '' }]);
       assert.ok(!('unreported' in result));
-      if (outcome === 'passed') assert.equal(result.checks[0].confirmation, 'contradicted');
+      assert.equal(verificationSummary(result), label + ' · 1 check failed: ' + command + said);
     }
     assert.deepEqual((await receipt([fail], [], ['Could not run ' + command])).unreported, [warning]);
+    // The log cannot confirm what a pipe hides, so the plain run that failed keeps its own warning.
     const piped = execute(command + ' | tail -5', 0);
-    assert.ok(!('unreported' in await receipt([fail, piped], [{ command: piped.command, outcome: 'failed', note: '' }])));
+    const masked = await receipt([fail, piped], [{ command: piped.command, outcome: 'failed', note: '' }]);
+    assert.equal(masked.checks[0].confirmation, 'unconfirmed');
+    assert.deepEqual(masked.unreported, [warning]);
   });
   await test('unreported: output redirects and the run alias do not change the test', async () => {
     const redirectedFail = execute(command + ' 2>&1', 1);
@@ -177,6 +181,7 @@ async function unreportedTests(test, dir) {
       const result = await receipt([redirected], [claim(command)]);
       assert.equal(result.checks[0].confirmation, 'unconfirmed', command);
       assert.equal(result.checks[0].event, undefined);
+      assert.deepEqual(result.unreported, [{ ...warning, command: redirected.command }], command);
     }
   });
   await test('verification: an earlier exact pass cannot hide a later reported failure with a redirect', async () => {
@@ -192,20 +197,93 @@ async function unreportedTests(test, dir) {
     assert.deepEqual(exact.checks.map(c => c.event.index), [1, 0]);
     assert.deepEqual(exact.checks.map(c => c.confirmation), ['confirmed', 'contradicted']);
   });
-  await test('unreported: a skip can only account for a failed test in the same directory', async () => {
+  await test('unreported: a check in another directory cannot account for a failed test', async () => {
     for (const [run, here, elsewhere] of [['npm test', 'npm test', 'cd e2e && npm test'],
-      ['cd e2e; npm test', 'cd e2e && npm test', 'cd unit && npm test']]) {
+      ['cd e2e; npm test', 'cd e2e && npm test', 'cd unit && npm test'], ['cd e2e; npm test', 'cd e2e && npm test', 'npm test -- unit']]) {
       const event = { ...fail, command: run };
       const same = await receipt([event], [claim(here, 'skipped')]);
       assert.equal(same.unreported, undefined);
       assert.equal(same.checks[0].exit_code, 1);
-      const other = await receipt([event], [claim(elsewhere, 'skipped')]);
-      assert.deepEqual(other.unreported, [{ ...warning, command: 'npm test' }]);
-      assert.equal(other.checks[0].exit_code, undefined);
-      const listed = await receipt([event], [claim(elsewhere)]);
-      assert.equal(listed.checks[0].confirmation, 'unconfirmed');
-      assert.equal(listed.unreported, undefined);
+      // The warning names the directory: `npm test` alone would blame the project root.
+      const missing = [{ ...warning, command: here }];
+      for (const outcome of ['skipped', 'failed']) {
+        const other = await receipt([event], [claim(elsewhere, outcome)]);
+        assert.equal(other.checks[0].confirmation, outcome === 'failed' ? 'unconfirmed' : 'skipped');
+        assert.equal(other.checks[0].exit_code, undefined);
+        assert.deepEqual(other.unreported, missing);
+        assert.equal(verificationSummary(other), 'static-analysis-only · 1 check failed: ' + here + ' (not reported)');
+      }
     }
+    // A pass in another directory does not clear the failure either.
+    for (const enter of ['cd e2e', 'pushd e2e']) {
+      const { unreported } = await receipt([{ ...fail, command: 'npm test' }, { ...pass, command: enter + ' && npm test' }]);
+      assert.deepEqual(unreported, [{ ...warning, command: 'npm test' }], enter);
+    }
+    // The root suite passed and was reported. The failure in ui is another test.
+    const both = await receipt([{ ...fail, command: 'cd ui; npm test' }, { ...pass, command: 'npm test' }], [claim('npm test', 'passed')]);
+    assert.equal(verificationSummary(both), 'executed · 1 check failed: cd ui && npm test (not reported)');
+  });
+  await test('unreported: the same failed test in two recorded folders needs two checks', async () => {
+    const npm = cwd => ({ ...fail, command: 'npm test', cwd });
+    for (const outcome of ['failed', 'skipped']) {
+      const one = await receipt([npm(a), npm(b)], [claim('npm test', outcome)]);
+      assert.equal(verification.failedChecks(one.checks).length, 1);
+      assert.equal(one.unreported.length, 1, outcome);
+      const two = await receipt([npm(a), npm(b)], [claim('npm test', outcome), claim('npm test', outcome)]);
+      assert.equal(verification.failedChecks(two.checks).length, 2);
+      assert.equal(two.unreported, undefined, outcome);
+    }
+  });
+  await test('verification: a skipped check that ran and failed counts as failed, whatever the command', async () => {
+    const failed = command => ({ ...fail, command });
+    for (const command of ['cd ui && npm test', 'npm run lint', 'npm run lint && npm test', 'npm test; npm run lint', 'npm run lint; npm test']) {
+      const skip = claim(command, 'skipped');
+      const result = await receipt([failed(command)], [skip]);
+      assert.deepEqual(result.checks, [{ ...skip, confirmation: 'skipped', exit_code: 1 }], command);
+      assert.equal(result.unreported, undefined);
+      assert.equal(verificationSummary(result), 'static-analysis-only · 1 check failed: ' + command + ' (reported as skipped)');
+      assert.ok(verificationLines(result).includes('- skipped [exit 1]: ' + command));
+      // One run is counted once, and only the last clear exit matters.
+      assert.equal(verification.failedChecks((await receipt([failed(command)], [skip, skip])).checks).length, 1, command);
+      const reported = await receipt([failed(command)], [skip, claim(command)]);
+      assert.equal(verificationSummary(reported), 'partial · 1 check failed: ' + command);
+      for (const later of [command, command + ' 2>&1']) {
+        if (command.includes(';')) continue; // exit 0 of a sequence hides its first command
+        const passed = await receipt([failed(command), { ...pass, command: later }], [skip]);
+        assert.deepEqual(passed.checks, [{ ...skip, confirmation: 'skipped' }], later);
+      }
+      for (const quiet of [[], [{ ...fail, command, exit_code: 127 }], [{ ...fail, command, exit_code: null }], [failed(command + ' | cat')]]) {
+        assert.equal((await receipt(quiet, [skip])).checks[0].exit_code, undefined, command);
+      }
+    }
+    // Inside a longer script the last command supplies its own exit. Behind && the exit may belong to the part before it.
+    const exits = async events => {
+      const found = [];
+      for (const op of [' && ', '; ']) found.push((await receipt(events, [claim('cd web' + op + 'npm run build', 'skipped')])).checks[0].exit_code);
+      assert.equal(found[0], found[1], 'either spelling of the claim');
+      return found[0];
+    };
+    for (const command of ['cd web; npm run build', 'set -x\ncd web\nnpm run build', 'npm ci; cd web; npm run build']) {
+      assert.equal(await exits([failed(command)]), 1, command);
+      for (const later of ['cd web && npm run build', 'cd web && npm ci && npm run build']) {
+        assert.equal(await exits([failed(command), { ...pass, command: later }]), undefined, later);
+      }
+      assert.equal(await exits([failed(command), { ...pass, command: 'npm run build' }]), 1, 'another directory');
+    }
+    for (const command of ['npm ci && cd web && npm run build', 'cd web; npm run build; echo done', 'npm run build']) {
+      assert.equal(await exits([failed(command)]), undefined, command);
+    }
+    // Only the delegate's own list makes a lint run a check. An unlisted one stays quiet.
+    assert.equal((await receipt([failed('npm run lint')], [claim('npm run build', 'skipped')])).unreported, undefined);
+    // For other claims a redirect still makes a lint run a different command, even beside a skip.
+    const lint = await receipt([{ ...pass, command: 'npm run lint' }, failed('npm run lint 2>&1')],
+      [claim('npm run lint'), claim('npm run lint', 'skipped')]);
+    assert.deepEqual(lint.checks.map(c => [c.confirmation, c.event?.index, c.exit_code]), [['contradicted', 0, undefined], ['skipped', undefined, 1]]);
+    // A skipped chain does not turn into proof for another claim about the same test, and does not take its proof away.
+    const chain = failed('cd ui && npm test'), claims = [claim('cd ui && npm test', 'skipped'), claim('cd ui; npm test 2>&1')];
+    const seen = async events => (await receipt(events, claims)).checks.map(c => [c.confirmation, c.exit_code]);
+    assert.deepEqual(await seen([chain]), [['skipped', 1], ['unconfirmed', undefined]]);
+    assert.deepEqual(await seen([failed('cd ui; npm test'), chain]), [['skipped', undefined], ['confirmed', undefined]]);
   });
   await test('unreported: pnpm and yarn allow run, but Bun has two separate test commands', async () => {
     for (const tool of ['pnpm', 'yarn', 'bun']) {
@@ -249,7 +327,7 @@ async function unreportedTests(test, dir) {
       assert.deepEqual(result.unreported, [{ ...warning, command }]);
     }
   });
-  await test('unreported: a gap cannot hide a failure and a skipped check keeps its exit', async () => {
+  await test('unreported: a gap cannot hide a failure and a skipped check gets its exit', async () => {
     const npm = { ...fail, command: 'npm test' };
     for (const gap of ['did not run npm test:e2e', 'npm test on Windows']) {
       assert.deepEqual((await receipt([npm], [], [gap])).unreported, [{ ...warning, command: 'npm test' }]);
@@ -259,6 +337,7 @@ async function unreportedTests(test, dir) {
     assert.equal(result.checks[0].exit_code, 1);
     assert.equal(result.checks[0].confirmation, 'skipped');
     assert.ok(verificationLines(result).includes('- skipped [exit 1]: npm test — no time'));
+    assert.equal(verificationLines(result)[0], 'Verification: static-analysis-only · 1 check failed: npm test (reported as skipped)');
   });
   await test('unreported: only a known pass in the same folder clears a failure', async () => {
     assert.ok(!('unreported' in await receipt([fail, pass])));

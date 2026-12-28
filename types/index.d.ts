@@ -72,7 +72,7 @@ export type TwiceVerification = {
   checks: {
     command: string
     outcome: 'passed' | 'failed' | 'skipped'
-    exit_code?: number // a test listed as skipped that failed in the log
+    exit_code?: number // only on a check listed as skipped: how it failed in the log
     note: string
     issue?: string // reviewer link to a defect in the same reply
     confirmation: 'confirmed' | 'contradicted' | 'unconfirmed' | 'skipped'

@@ -338,19 +338,39 @@ export const runsTests = (command) => commandParts(command).segments.some((part)
 const TEST_SPELLING = /("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:\s+\d+|\s*&?)>>?\s*(?:&\d+|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'<>|;&]+)|\b(npm|pnpm|yarn)\s+run\s+test(?![\w:-])/g;
 export const testName = (command) => command.replace(TEST_SPELLING, (_, literal, runner) => literal ?? (runner ? runner + ' test' : ''));
 
-// Tests inside one command, with the directories it enters first. The same name in another directory is another test.
-const testsIn = (segments) => segments.flatMap(({ command }, i) => isTest(command) ? [{ i, command, name: testName(command),
-  dirs: JSON.stringify(segments.slice(0, i).map((s) => s.command).filter((c) => /^cd\s/.test(c))) }] : []);
+// What one command runs that matters here: known tests and whatever the delegate lists as skipped. Each carries the
+// directories entered before it, because the same command in another directory is another check.
+const entersDirectory = ({ command }) => /^(?:cd|pushd)\s/.test(command);
+const runsIn = ({ segments }, skipped) => segments.flatMap((segment, i) => {
+  const test = isTest(segment.command);
+  if (!test && !skipped?.size) return [];
+  const command = [...segments.slice(0, i).filter(entersDirectory), segment].map((part) => part.command).join(' && ');
+  const name = testName(command);
+  return test || skipped.has(name) ? [{ i, command, name, test }] : [];
+});
+// `cd ui; npm test` and `cd ui && npm test` are the same check.
+const wholeName = ({ segments, operators }) => {
+  const plain = segments.slice(0, -1).every(entersDirectory) && !operators.some((op) => op.startsWith('|'));
+  return testName(segments.map(({ command }, i) => command + (operators[i] ? plain ? ' && ' : ` ${operators[i]} ` : '')).join(''));
+};
 
-// Runs of a known test whose last exit was nonzero. Only an exit that belongs to the test itself counts,
-// so an unclear later run neither raises nor clears a failure.
-function failedTests(events) {
+// Runs whose last clear exit was nonzero. An unclear later run neither raises nor clears a failure. A clear exit
+// belongs to the test itself. For a skipped check the exit of its whole command is enough: a failed
+// `cd ui && npm test` did run, even if the log cannot say which part failed.
+function failedRuns(events, skipped) {
   const last = new Map();
-  for (const event of events) for (const { i, ...run } of testsIn(event.segments)) {
-    const known = event.segments.length === 1 ? wholeExitKnown(event) : segmentExitKnown(event, i);
-    if (!known || [126, 127].includes(event.exit_code)) continue;
-    const key = JSON.stringify([run.name, event.cwd, run.dirs]);
-    if (event.exit_code === 0) last.delete(key); else last.set(key, { ...run, event });
+  for (const event of events) {
+    const { command, segments, cwd, exit_code } = event;
+    if ([126, 127].includes(exit_code)) continue;
+    const key = (name) => JSON.stringify([name, cwd]);
+    const runs = runsIn(event, skipped).filter(({ i }) => segments.length === 1 ? wholeExitKnown(event) : segmentExitKnown(event, i));
+    const whole = skipped.size && wholeExitKnown(event) ? wholeName(event) : null;
+    if (exit_code === 0) {
+      for (const name of [...runs.map((run) => run.name), whole]) last.delete(key(name));
+    } else {
+      for (const run of runs) last.set(key(run.name), { ...run, event });
+      if (!runs.length && skipped.has(whole) && !last.has(key(whole))) last.set(key(whole), { command, name: whole, event });
+    }
   }
   return [...last.values()];
 }
@@ -361,8 +381,11 @@ export async function confirmVerification(reply, file) {
   if (!Array.isArray(reply.checks)) return unknownVerification();
   const commands = await completedCommands(file);
   const checks = reply.checks.map((check) => ({ ...check, confirmation: check.outcome === 'skipped' ? 'skipped' : 'unconfirmed' }));
-  const claims = checks.filter((check) => check.outcome !== 'skipped')
-    .map((check) => ({ check, claim: commandParts(check.command) })).reverse();
+  const listed = checks.map((check) => {
+    const claim = commandParts(check.command);
+    return { check, claim, whole: wholeName(claim), names: runsIn(claim).map((run) => run.name) };
+  });
+  const claims = listed.filter(({ check }) => check.outcome !== 'skipped').reverse();
   const used = new Set();
   const before = new Map();
   function record(check, event, known) {
@@ -376,7 +399,7 @@ export async function confirmVerification(reply, file) {
   // Reserve whole commands first, including compound commands. Separate calls share no shell context.
   // For reruns, the last listed check gets the latest matching run, regardless of the claimed outcome.
   const exact = Map.groupBy(commands, (event) => event.key);
-  const failures = failedTests(commands);
+  const failures = failedRuns(commands, new Set(listed.filter(({ check }) => check.outcome === 'skipped').map(({ whole }) => whole)));
   const claimed = new Set(claims.map(({ claim }) => claim.key));
   for (const { check, claim } of claims) {
     const runs = exact.get(claim.key);
@@ -387,7 +410,7 @@ export async function confirmVerification(reply, file) {
     let later;
     if (check.outcome === 'failed' && latest.exit_code === 0 && latest.segments.length === 1 && wholeExitKnown(latest)) {
       const name = testName(latest.segments[0].command);
-      later = failures.find(run => run.name === name && run.event.index > latest.index && run.event.cwd === latest.cwd
+      later = failures.find(run => run.test && run.name === name && run.event.index > latest.index && run.event.cwd === latest.cwd
         && run.event.segments.length === 1 && !claimed.has(run.event.key) && !used.has(run.event));
     }
     const event = later?.event ?? runs.pop();
@@ -404,30 +427,26 @@ export async function confirmVerification(reply, file) {
     before.set(claim.key, event.index);
     if (event.segments.some((part, i) => matches(part) && segmentExitKnown(event, i))) record(check, event, true);
   }
-  // A failed test under another redirection is still the test the reply calls failed. One listed as skipped keeps its
-  // exit. A gap can mention a test for other reasons, so only a check speaks for it.
+  // Every failure reaches the result. A failed test under another redirection is still the test the reply calls failed.
+  // One listed as skipped gets its exit. Unless a check already counts as this failure, it is listed on its own:
+  // an unconfirmed claim, another directory or a gap cannot speak for it.
   const unreported = [];
-  for (const { event, command, name, dirs } of failures) {
+  for (const { event, command, name, test } of failures) {
     if (used.has(event)) continue;
     const { index, cwd, exit_code } = event;
-    let told = false;
-    for (const check of checks) {
-      if (check.outcome === 'passed') continue;
-      const claim = commandParts(check.command);
-      const same = testsIn(claim.segments).filter((test) => test.name === name);
-      if (!same.length) continue;
-      const here = same.some((test) => test.dirs === dirs);
-      if (check.outcome === 'failed') {
-        told = true;
-        // A separate test run cannot prove a pipeline or a claim that also runs other commands.
-        if (here && !check.event && !used.has(event) && wholeExitKnown({ ...claim, exit_code })
-          && claim.segments.slice(0, -1).every(part => /^cd\s/.test(part.command))) record(check, event, true);
-      } else if (here) {
-        told = true;
-        check.exit_code = exit_code;
-      }
-    }
-    if (!told) unreported.push({ index, command, ...(typeof cwd === 'string' && cwd ? { cwd } : {}), exit_code });
+    const same = listed.filter(({ check, whole, names }) => check.outcome === 'skipped' ? whole === name || names.includes(name)
+      : test && check.outcome === 'failed' && names.includes(name));
+    // A separate test run cannot prove a pipeline or a claim that also runs other commands.
+    const failed = same.find(({ check, claim }) => check.outcome === 'failed' && !check.event
+      && wholeExitKnown({ ...claim, exit_code }) && claim.segments.slice(0, -1).every(entersDirectory));
+    const skipped = same.find(({ check }) => check.outcome === 'skipped' && !check.exit_code);
+    const counted = failedChecks(checks);
+    if (failed) record(failed.check, event, true);
+    else if (same.some(({ check, run = check.event }) => counted.includes(check) && (run?.cwd || '') === (cwd || ''))) continue;
+    else if (skipped) {
+      skipped.run = event;
+      skipped.check.exit_code = exit_code;
+    } else unreported.push({ index, command, ...(typeof cwd === 'string' && cwd ? { cwd } : {}), exit_code });
   }
   const gaps = reply.gaps ?? [];
   const confirmed = checks.filter((c) => c.confirmation === 'confirmed').length;
@@ -556,9 +575,10 @@ function runKey({ command: claim, event }) {
   return JSON.stringify([command, event.cwd, event.index === undefined ? claim : null]);
 }
 
-function failedCheck({ outcome, confirmation }) {
+function failedCheck({ outcome, confirmation, exit_code }) {
   return (outcome === 'failed' && confirmation === 'confirmed')
-    || (outcome === 'passed' && confirmation === 'contradicted');
+    || (outcome === 'passed' && confirmation === 'contradicted')
+    || (outcome === 'skipped' && !!exit_code);
 }
 
 // Failures that no later pass of the same command has cleared.
@@ -575,7 +595,7 @@ export function failedChecks(checks) {
 
 export function failedChecksSummary({ checks, unreported = [] }) {
   const failed = failedChecks(checks);
-  const names = failed.map((c) => showCommand(c.command) + (c.outcome === 'passed' ? ' (reported as passed)' : ''));
+  const names = failed.map((c) => showCommand(c.command) + (c.outcome === 'failed' ? '' : ` (reported as ${c.outcome})`));
   for (const { command } of unreported) names.push(`${showCommand(command)} (not reported)`);
   return names.length ? `${names.length} check${names.length === 1 ? '' : 's'} failed: ${names.join(', ')}` : '';
 }
