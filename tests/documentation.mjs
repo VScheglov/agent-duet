@@ -137,7 +137,7 @@ export function documentation() {
     assert.doesNotMatch(card, /\/difftwice/);
     assert.deepEqual([...start.matchAll(/^```[^\n]*\n([^]*?)\n^```/gm)].map(([, block]) => block), [
       '/plugin install difftwice --marketplace VScheglov/difftwice',
-      '/difftwice demo', '/difftwice doctor', '/difftwice:run code', '/difftwice verify',
+      '/difftwice demo', '/difftwice doctor', '/difftwice:run code', '/difftwice:run code --engine agy', '/difftwice verify',
     ], file);
     assert.equal(modes.match(/\]\(docs\/guide[^)]*#/g)?.length, 3, file);
     assert.equal(trust.match(/^- /gm)?.length, 5, file);

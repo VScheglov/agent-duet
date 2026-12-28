@@ -39,7 +39,7 @@ Choose a phone number in the demo. No second account or tokens needed. If the co
 
 Click a choice or press `1` or `2`, then expand C1: a test fails, then passes. `/difftwice` leaves the demo.
 
-A real review needs macOS or Linux, Node.js 22+, git and one signed-in reviewer. **No second paid plan needed:** agy is part of [Google's free one](https://antigravity.google/docs/plans/), with a weekly limit. Codex CLI needs [ChatGPT Plus or an API key](https://developers.openai.com/codex/pricing/).
+A real review needs macOS or Linux, Node.js 22+, git and one signed-in reviewer. **No second paid plan needed:** agy is part of [Google's free one](https://antigravity.google/docs/plans/), with a weekly limit. Codex CLI accepts [eligible ChatGPT plans or API keys](https://developers.openai.com/codex/pricing/).
 
 Check your setup.
 
@@ -47,13 +47,19 @@ Check your setup.
 /difftwice doctor
 ```
 
-Review your uncommitted changes. `/difftwice:run` starts the work, `/difftwice` shows it.
+Review your uncommitted changes with Codex.
 
 ```
 /difftwice:run code
 ```
 
-Codex reviews unless you add `--engine agy`. [Medium effort](docs/engines.md#choosing-a-model) is quicker. `/difftwice stop` ends a round.
+Or with agy.
+
+```
+/difftwice:run code --engine agy
+```
+
+`/difftwice` shows progress, `/difftwice stop` ends a round. [Medium effort](docs/engines.md#choosing-a-model) is quicker.
 
 Before committing, compare what you staged with what was approved.
 

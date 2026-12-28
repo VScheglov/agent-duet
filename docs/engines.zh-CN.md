@@ -4,7 +4,7 @@
 
 ## 引擎差异
 
-只需登录一个引擎。[Codex CLI](https://github.com/openai/codex) 需要 ChatGPT Plus 或 API 密钥。[agy](https://antigravity.google/docs/getting-started/) 可使用 [Google 的免费个人方案](https://antigravity.google/docs/plans/)，每周有用量上限。
+只需登录一个引擎。[Codex CLI](https://github.com/openai/codex) 需要[符合条件的 ChatGPT 方案或 API 密钥](https://developers.openai.com/codex/pricing/)。[agy](https://antigravity.google/docs/getting-started/) 可使用 [Google 的免费个人方案](https://antigravity.google/docs/plans/)，每周有用量上限。
 
 在一个小例子中，Gemini Helium 用不到两分钟完成了四轮审查。我们没有尝试注册新的免费账号，也没有测试每周的额度能用多久。
 

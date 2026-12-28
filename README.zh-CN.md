@@ -39,7 +39,7 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 
 点击选项或按 `1` 或 `2`，然后展开 C1：测试先失败，修复后通过。输入 `/difftwice` 退出演示。
 
-实际审查需要 macOS 或 Linux、Node.js 22+、git，以及一个已登录的审查引擎。**不需要第二个付费订阅：**agy 包含在 [Google 的免费方案](https://antigravity.google/docs/plans/)中，每周有用量上限。Codex CLI 需要 [ChatGPT Plus 或 API 密钥](https://developers.openai.com/codex/pricing/)。
+实际审查需要 macOS 或 Linux、Node.js 22+、git，以及一个已登录的审查引擎。**不需要第二个付费订阅：**agy 包含在 [Google 的免费方案](https://antigravity.google/docs/plans/)中，每周有用量上限。Codex CLI 可使用[符合条件的 ChatGPT 方案或 API 密钥](https://developers.openai.com/codex/pricing/)。
 
 检查配置。
 
@@ -47,13 +47,19 @@ Claude 会修复每个问题，或提出异议。审查方会复核每一处修�
 /difftwice doctor
 ```
 
-审查尚未提交的改动。`/difftwice:run` 启动工作，`/difftwice` 显示进度。
+让 Codex 审查尚未提交的改动。
 
 ```
 /difftwice:run code
 ```
 
-默认由 Codex 审查，加上 `--engine agy` 则由 agy 审查。使用 [medium 强度](docs/engines.zh-CN.md#选择模型)会更快。`/difftwice stop` 会停止当前一轮。
+也可以让 agy 审查。
+
+```
+/difftwice:run code --engine agy
+```
+
+`/difftwice` 显示进度，`/difftwice stop` 会停止当前一轮。使用 [medium 强度](docs/engines.zh-CN.md#选择模型)会更快。
 
 提交前，将暂存的内容与获批版本比对。
 

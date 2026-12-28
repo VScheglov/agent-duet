@@ -4,7 +4,7 @@
 
 ## Различия движков
 
-Достаточно войти в один движок. Для [Codex CLI](https://github.com/openai/codex) нужен ChatGPT Plus или ключ API. Для [agy](https://antigravity.google/docs/getting-started/) подходит [бесплатный личный план Google](https://antigravity.google/docs/plans/) с недельным лимитом.
+Достаточно войти в один движок. Для [Codex CLI](https://github.com/openai/codex) нужна [подписка ChatGPT, в которую он входит, или ключ API](https://developers.openai.com/codex/pricing/). Для [agy](https://antigravity.google/docs/getting-started/) подходит [бесплатный личный план Google](https://antigravity.google/docs/plans/) с недельным лимитом.
 
 На небольшом примере Gemini Helium провёл полное ревью за четыре раунда меньше чем за две минуты. Регистрацию нового бесплатного аккаунта не проверяли. На сколько хватит недельного лимита, не измеряли.
 

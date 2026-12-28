@@ -4,7 +4,7 @@
 
 ## Engine differences
 
-One signed-in engine is enough. Use [Codex CLI](https://github.com/openai/codex) with ChatGPT Plus or an API key, or [agy](https://antigravity.google/docs/getting-started/) with [Google's free personal plan](https://antigravity.google/docs/plans/). The free plan has a weekly limit.
+One signed-in engine is enough. Use [Codex CLI](https://github.com/openai/codex) with [an eligible ChatGPT plan or an API key](https://developers.openai.com/codex/pricing/), or [agy](https://antigravity.google/docs/getting-started/) with [Google's free personal plan](https://antigravity.google/docs/plans/). The free plan has a weekly limit.
 
 On a small example, Gemini Helium completed a full review in four rounds in under two minutes. We did not try signing up with a new free account or measure how long its weekly allowance lasts.
 
