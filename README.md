@@ -19,7 +19,7 @@ If they can't agree, two buttons show what each choice does.
 
 <p align="center"><img src="assets/review.svg" alt="Claude marks a fix, Codex runs the test and sends it back, the second passes. When they can't agree, you pick a button." width="760"></p>
 
-**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). Three returned fixes were run again, and [all three were still broken](docs/guide.md#were-the-returned-fixes-really-broken).
+**The numbers** come from the author's 22 reviews. [How they were counted](docs/guide.md#where-286-and-93-come-from). Three returned fixes were run again, and [all three really were broken](docs/guide.md#were-the-returned-fixes-really-broken).
 
 ## Try it
 
