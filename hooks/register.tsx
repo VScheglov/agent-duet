@@ -10,7 +10,7 @@ import { changeSession, owns, related, replacedFailures } from './sessions.ts'
 import { claudeTotal, delegateRounds, recordTurn, validSessionId } from './usage.ts'
 import type { WaitingTask } from './usage.ts'
 
-import type { TwiceChoice, TwiceCommit, TwiceComparison, TwiceContinuation, TwiceDiag, TwiceEscalation, TwiceFiles, TwiceIssue, TwiceModel, TwicePaths, TwicePlace, TwicePlanStep, TwicePrefs, TwiceRecheck, TwiceRequestChoice, TwiceResult, TwiceSessions, TwiceVerification, TwiceView } from '../types'
+import type { TwiceChoice, TwiceCommit, TwiceComparison, TwiceContinuation, TwiceDemo, TwiceDiag, TwiceEscalation, TwiceFiles, TwiceIssue, TwiceModel, TwicePaths, TwicePlace, TwicePlanStep, TwicePrefs, TwiceRecheck, TwiceRequestChoice, TwiceResult, TwiceSessions, TwiceVerification, TwiceView } from '../types'
 
 // The difftwice runner keeps everything a session knows in <state home>/<session>/:
 // state.json (the ledger) and round-N.events.jsonl (the delegate's live event stream).
@@ -90,6 +90,7 @@ const clip = (text: string, width: number) => (text.length > width ? `${text.sli
 
 // Count wide characters in cells and never split a surrogate pair.
 const wide = /[\p{Emoji_Presentation}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3ffff}]/u
+const cellsOf = (text: string) => [...text].reduce((sum, ch) => sum + (wide.test(ch) ? 2 : 1), 0)
 function clipLabel(text: string, columns: number) {
   let used = 0, cut = 0
   for (const ch of text) {
@@ -1073,6 +1074,33 @@ function pickSession(seen: SessionFile[], now: number, latest: Map<string, Sessi
     ?? null
 }
 
+// The task this window has started since the demo opened, if any. Its own id, owner and creation prove that. A command's
+// text, a changed file or any running task do not: an older review moves on, another window works in the same folder.
+// A session is `starting` until its checks pass, and a refused start leaves none.
+function startedSince(demo: TwiceDemo, seen: SessionFile[]) {
+  return seen.filter(({ id, st }) => st.owner && isMine(st) && !['starting', 'discarded'].includes(st.phase)
+    && !demo.known?.includes(id) && Date.parse(st.createdAt) >= demo.since) // an older ledger can turn up late
+    .sort((a, b) => started(b) - started(a))[0]
+}
+
+// The task that has just taken the pane from the demo. Without a Codex sign-in the runner refuses the start only after its
+// first moments and removes the session. Then the demo comes back as the person left it, over the task picked before it.
+let handover: { id: string; demo: TwiceDemo; focus: string; at: number } | undefined
+async function refusedStart($: EngineInterface, seen: SessionFile[], unreadable: Set<string>, now: number) {
+  const { id = '', demo, focus = '', at = 0 } = handover ?? {}
+  const task = seen.find((s) => s.id === id)
+  if (!demo || task || unreadable.has(id)) {
+    if (task?.st.round || now - at > 60_000) handover = undefined
+    return
+  }
+  handover = undefined
+  // The person may have picked another task or opened the demo again.
+  const picked = await read($, focusAtom)
+  if (now - at > 60_000 || (picked && picked !== id)) return
+  await update($, focusAtom, () => rememberedFocus = focus)
+  await update($, demoAtom, (current) => current ?? demo)
+}
+
 async function setDiag($: EngineInterface, diag: TwiceDiag) {
   if (JSON.stringify(await read($, diagAtom)) !== JSON.stringify(diag)) await update($, diagAtom, () => diag)
 }
@@ -1150,17 +1178,20 @@ async function readSession($: EngineInterface) {
       || (now - Date.parse(s.st.updatedAt) < RECENT_MS && recent++ < 30)
       || recentMismatch(s, now))
     const picked = pickSession(visible, now, latest)
+    await refusedStart($, seen, unreadable, now)
     let focus: string = (await read($, focusAtom)) ?? ''
     const previousFocus = lastList.find(v => v.id === focus)
     const replacement = replaced.get(focus)
     const newReview = replacement && mine.some(s => s.id === replacement.id)
       && !lastList.some(v => v.id === replacement.id && v.phase !== 'starting')
     const justClosed = previousFocus?.phase !== 'discarded' && seen.some(s => s.id === focus && s.st.phase === 'discarded')
-    if (hiddenIds.has(focus) || (previousFocus && (newReview || justClosed))) {
-      const closedFocus = focus
-      await update($, focusAtom, (current) => rememberedFocus = current === closedFocus ? '' : current)
-      focus = (await read($, focusAtom)) ?? ''
-    }
+    if (hiddenIds.has(focus) || (previousFocus && (newReview || justClosed))) focus = await dropPick($, focus)
+    const demo = await read($, demoAtom)
+    const begun = demo && startedSince(demo, visible)
+    // The new task takes the pane the way it would without a demo. Picking it here would hold the pane, Stop and verify on
+    // it after the next one starts: only the person picks a task to stay.
+    const earlier = focus
+    if (begun) focus = await dropPick($, focus)
     const detailed = new Set([picked?.id, focus].filter(Boolean))
     const viewOf = async (s: SessionFile) => {
       const ahead = queue.indexOf(s.id)
@@ -1190,6 +1221,8 @@ async function readSession($: EngineInterface) {
     lastList = list
     const visibleList = list.filter((v) => !hiddenIds.has(v.id))
     await publish($, view, visibleList)
+    // Only the demo this read has seen: the person may have opened it again meanwhile, over that same task.
+    if (begun && await leaveDemo($, demo.opening)) handover = { id: begun.id, demo, focus: earlier, at: now }
     await setDiag($, { root, error })
     await trace($, root, view ? { session: view.id, phase: view.phase, round: view.round, mine: view.isMine, tasks: visibleList.length } : { session: null })
   } catch (err) {
@@ -2730,7 +2763,8 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: TwiceView, width:
     const pick = issue.choices ? { side, outcome: issue.choices[side] } : side
     const onPress = async () => {
       if (view.id === DEMO) {
-        await update($, demoAtom, current => !current || current.sent.C3 ? current : { ...current, sent: { C3: side } })
+        await update($, demoAtom, current => !current || current.sent.C3 || current.opening !== (shown as TwiceDemo).opening
+          ? current : { ...current, sent: { C3: side } })
         return scrollDemo($)
       }
       if (direct) return sendDecisions($, view, shown, { issues: [issue], singleChoice: side })
@@ -2738,7 +2772,8 @@ function decisionBlock($: EngineInterface, kit: PaneKit, view: TwiceView, width:
       return changeEscalation($, view.id, shown, (current) => current.sent[issue.id] ? current
         : { ...current, picked: { ...current.picked, [issue.id]: pick } })
     }
-    const buttonKey = `pick-${side}-${issue.id}`
+    // A surface finds a button again by its key after a redraw: a late press on the demo must never land on a real card.
+    const buttonKey = `${view.id === DEMO ? 'demo-' : ''}pick-${side}-${issue.id}`
     const hotkey = single ? (side === 'codex' ? '1' : '2') : undefined
     if (plain) return <Button key={buttonKey} label={label} onPress={onPress} hotkey={view.id === DEMO ? hotkey : undefined} />
     return (
@@ -3132,6 +3167,12 @@ function contextNote(view: TwiceView, runner: string, escalations: Record<string
   ].filter(Boolean).join(' ')
 }
 
+// Forgets the task picked in the list, unless the person has just picked another one. The usual order decides again.
+async function dropPick($: EngineInterface, id: string): Promise<string> {
+  await update($, focusAtom, (current) => rememberedFocus = current === id ? '' : current)
+  return (await read($, focusAtom)) ?? ''
+}
+
 async function selectTask($: EngineInterface, id: string) {
   if (lastComparison && lastComparison.id !== id) lastComparison = undefined
   await update($, focusAtom, () => rememberedFocus = id)
@@ -3165,18 +3206,30 @@ function taskList($: EngineInterface, { Box, Text, Button }: PaneKit, list: Twic
 const DEMO = ':demo:'
 const demoPhones = { codex: '020 7946 0123', claude: '020 7946 0456' }
 const demoAtom = atom({ plugin: 'difftwice', key: 'demo' } as const, null)
-const leaveDemo = ($: EngineInterface) => update($, demoAtom, () => null)
-async function scrollDemo($: EngineInterface) {
+let openings = 0
+async function scrollToStart($: EngineInterface) {
   // An older host can lack scroll, and some surfaces refuse to move the pane.
-  try {
-    if (await read($, demoAtom)) await $.ui.scroll({ in: PANE, to: 'start' })
-  } catch {}
+  try { await $.ui.scroll({ in: PANE, to: 'start' }) } catch {}
+}
+const scrollDemo = async ($: EngineInterface) => { if (await read($, demoAtom)) await scrollToStart($) }
+
+// Leaves the demo that is open, or only the given opening of it. Then the task drawn in its place starts from the top.
+async function leaveDemo($: EngineInterface, opening?: string) {
+  let left = false
+  await update($, demoAtom, (demo) => {
+    left = !!demo && (opening === undefined || demo.opening === opening)
+    return left ? null : demo
+  })
+  if (left && opening !== undefined) await scrollToStart($)
+  return left
 }
 
 async function startDemo($: EngineInterface, open = false) {
   await update($, expandedAtom, folds => Object.fromEntries(Object.entries(folds).filter(([key]) => !key.startsWith(DEMO + ':'))))
+  const known = (await $.fs.list(await stateRoot($)).catch(() => [])).filter((entry) => entry.kind === 'dir').map((entry) => entry.name)
+  const since = await $.clock.now()
   await update($, demoAtom, () => ({
-    round: 3, openedAt: '2026-01-01T00:03:00Z', picked: {}, sent: {},
+    round: 3, openedAt: '2026-01-01T00:03:00Z', picked: {}, sent: {}, opening: `${since}:${++openings}`, since, known,
   }))
   const opened = open ? await showPane($, true) : undefined
   await scrollDemo($)
@@ -3193,7 +3246,7 @@ function demoView(shown: TwiceEscalation) {
   const view = buildView({
     id: DEMO, cwd: 'acme/contacts-import', kind: 'code', phase: side ? 'awaiting-author' : 'escalated',
     round: shown.round, maxRounds: 10, updatedAt: shown.openedAt,
-    decision: side ? { action: 'owner-decided', reason: `${d.decided} · ${d[side]} · ${demoPhones[side]}`, issues: [] }
+    decision: side ? { action: 'owner-decided', reason: `${d.decided} · ${side === 'codex' ? 'Codex' : 'Claude'} · ${d[side]} · ${demoPhones[side]}`, issues: [] }
       : { action: 'escalate', cause: 'deadlock', reason: d.deadlock, issues: ['C3'] },
     rounds: [
       { n: 1, verdict: 'revise', open: 3, startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:00Z' },
@@ -3217,7 +3270,7 @@ function demoView(shown: TwiceEscalation) {
   return view
 }
 
-async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: TwiceEscalation,
+async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: TwiceDemo, task: TwiceView | null,
   list: TwiceView[], escalations: Record<string, TwiceEscalation>,
   pane: { surface: string, props: { placement?: string, scroll?: { bodyRows: number } | null } }, plain = false) {
   const { Box, Text, Button } = kit
@@ -3225,12 +3278,28 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
   const view = demoView(shown)
   const side = shown.sent.C3
   const badge = plain ? <Text>{d.chip}</Text> : chip(kit, d.chip, 'suggestion', 'demo-chip')
-  if (pane.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{badge}</Box>
+  // A task that was running before the person opened the demo stays in sight and one press away.
+  const real = [task, ...list].find((v) => v?.isMine && activeInPane(v))
+  const realLine = real ? d.real(taskLine(real, escalationFor(real, escalations))) : ''
+  if (pane.props.placement === 'widget') return <Box flexDirection="column"><Text>{paneTitle(view)}</Text>{badge}
+    {real ? <Text maxLines={1} wrap="truncate-end">{realLine}</Text> : null}
+  </Box>
+  // It shares the first row when at least the task's name fits there: the choices stay in the first six rows.
+  // What does not fit goes under it. A wrapped row would put its gap, an empty line, between the two.
+  const cells = (parts: string[]) => parts.reduce((sum, text) => sum + cellsOf(text) + 1, -1)
+  const room = width - cells([` ${d.chip} `, paneTitle(view), `[ ${d.leave} ]`, '[  ]'])
+  // Going back to the task that waits under the demo is no pick either: the next task may still take the pane.
+  const back = async (id: string) => (await focusedView($))?.id === id ? leaveDemo($) : selectTask($, id)
+  const toReal = real ? <Button key="demo-real-task" label={clipLabel(realLine, room >= 24 ? room : width - 4)} onPress={() => back(real.id)} /> : null
   // With normal card spacing, the last line of the hint fits in 12 rows, or 13 with stacked choices.
   const compact = pane.surface === 'terminal' && pane.props.placement === 'inline'
     && (pane.props.scroll?.bodyRows ?? Infinity) < (stackDemoChoices(width, plain) ? 13 : 12)
   const { expanded, toggle } = await paneFolds($)
   const phone = view.issues.find(issue => issue.id === 'C3')
+  const crash = view.issues.find(issue => issue.id === 'C1')!
+  const proof = `C1 · ${issueResult(crash)}`
+  const isProven = expanded[`${DEMO}:proof`] ?? false
+  const isHintBeside = cells([`3: [ ▸ ${proof} ]`, d.proof]) <= width
   const closed = view.issues.filter(issue => issue.status !== 'open').length
   return (
     <Box width={width} flexDirection="column" gap={1}>
@@ -3239,14 +3308,30 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
           {badge}
           <Text>{paneTitle(view)}</Text>
           <Button key="leave-demo" label={d.leave} onPress={() => leaveDemo($)} />
+          {room >= 24 ? toReal : null}
         </Box>
+        {room >= 24 ? null : toReal}
         {side ? <Box key="esc-C3" flexDirection="column">
-          <Text wrap="wrap">{`${d.chip} · ${side === 'codex' ? 'Codex' : 'Claude'} · ${d[side]}`}</Text>
           <Text wrap="wrap">{view.decision?.reason}</Text>
+          {/* The point of the plugin: the same check failed and then passed. Its two runs open right here. */}
+          {plain ? <Text wrap="wrap">{proof}</Text> : <Box flexDirection={isHintBeside ? 'row' : 'column'} gap={isHintBeside ? 1 : 0}>
+            <Button key="demo-proof" label={`${isProven ? '▾' : '▸'} ${proof}`} hotkey="3" onPress={toggle(`${DEMO}:proof`)} />
+            {isProven ? null : <Text key="demo-proof-hint" wrap="wrap">{d.proof}</Text>}
+          </Box>}
+          {/* Six rows of a small terminal hold the two runs. What each side said is in the list of issues. */}
+          {isProven && !plain ? <Box key="demo-proof-runs">
+            {issueHistory(kit, view, compact ? { ...crash, authorNote: '', codexReply: '' } : crash, '', compact)}
+          </Box> : null}
           <Text wrap="wrap">{side === 'codex' ? d.change : d.keep}</Text>
           {plain ? <Text wrap="wrap">{`Codex: ${phone?.codexReply}`}</Text> : null}
           {plain ? <Text wrap="wrap">{`Claude: ${phone?.authorNote}`}</Text> : null}
         </Box> : decisionBlock($, kit, view, width, shown, plain, compact)}
+        {side ? <Box key="demo-next" flexDirection="column">
+          <Text wrap="wrap">{`${d.check} · ${paneCommand()} doctor`}</Text>
+          {/* Before the command: a small pane can end right after it. */}
+          <Text wrap="wrap">{d.cost}</Text>
+          <Text wrap="wrap">{`${d.start} · /difftwice:run code`}</Text>
+        </Box> : null}
       </Box>
       <Box flexDirection="column">
         <Text wrap="wrap">{`${paneSubject(view)} · ${locale.roundOf(view.round, view.maxRounds)}`}</Text>
@@ -3266,22 +3351,35 @@ async function demoPane($: EngineInterface, kit: PaneKit, width: number, shown: 
         <Text>{`C2 · ${d.bom} · ${d.quote}`}</Text>
       </Box> : issuesBlock(kit, view, expanded, toggle)}
       {plain && !side ? null : await detailsBlock($, kit, view, expanded, toggle, '', plain)}
-      {side ? <Box flexDirection="column">
-        <Text wrap="wrap">{`${d.start} · /difftwice:run code`}</Text>
-        <Text wrap="wrap">{`${d.check} · ${paneCommand()} doctor`}</Text>
-      </Box> : null}
     </Box>
   )
+}
+
+// Why the diagnostics gave no answer, as far as that can be told without Node. A program that did not start proves
+// little: a missing working folder fails the same way, with ENOENT. So ask the shell before calling Node missing.
+async function nodeTrouble($: EngineInterface, hasRun: boolean) {
+  const d = locale.doctor
+  const ask = async (argv: string[]) => {
+    const result = await $.process.run(argv, { cwd: '/', timeoutMs: 5000 }).catch(() => null)
+    return result?.exitCode === 0 ? result.stdout.trim() : ''
+  }
+  if (!hasRun && await ask(['/bin/sh', '-c', 'if command -v node >/dev/null 2>&1; then echo found; else echo missing; fi']) === 'missing') {
+    return `✗ ${d.noNode}`
+  }
+  const [, version = '', major] = /^v((\d+)\.\d+\.\d+\S*)$/.exec(await ask(['node', '--version'])) ?? []
+  return Number(major) < 22 ? `✗ Node ${version}${d.end}${locale.doctorHints.node}` : ''
 }
 
 async function doctor($: EngineInterface) {
   const script = `${$.plugin.root}/scripts/difftwice.mjs`
   const d = locale.doctor
+  let hasRun = false
   try {
     const result = await $.process.run(['node', script, 'doctor', '--json'], {
       cwd: await $.session.cwd(), timeoutMs: 30000,
       env: { DIFFTWICE_HOME: await stateRoot($), CLAUDE_CODE_SESSION_ID: mySessionId },
     })
+    hasRun = true
     if (![0, 1].includes(result.exitCode)) throw new Error()
     const { checks } = JSON.parse(result.stdout)
     const fields: Record<string, string[]> = {
@@ -3308,7 +3406,8 @@ async function doctor($: EngineInterface) {
         node: `Node ${v.version}`, git: `Git ${v.version ?? d.missing}`,
         ps: `ps · ${d.identity}`,
         codex: `Codex ${v.bin} (${v.found ? v.version ?? '?' : d.missing}) · ${model} · ${v.signedIn == null ? '' : (v.signedIn ? d.signedIn : d.signedOut) + ' · '}${v.listed == null ? d.unknown : v.listed ? d.listed : d.absent}${v.permissions ? ` · ${v.permissions} → --sandbox inherit` : ''}`,
-        agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model} · ${d.unknown}`,
+        // An installed agy proves nothing about its account.
+        agy: `agy ${v.bin} ${v.found ? '' : d.missing} · ${model} · ${d.unchecked}`,
         engine: `${d.engine} · ${setting(v.engine, v.source)} · ${d.sandbox} ${setting(v.sandbox, v.sandboxSource)}${v.sandbox === 'inherit' && v.mode ? ` → ${v.mode}` : ''}`,
         state: `${d.state} · ${v.path} · ${d[v.access as 'writable' | 'creatable' | 'blocked']}`,
         directory: v.branch ? `Git ${v.branch} · ${d.files} · ${v.changed ?? '?'}` : d.outside,
@@ -3316,7 +3415,8 @@ async function doctor($: EngineInterface) {
         language: `${d.language} · ${v.source === 'prompt' ? d.prompt : `${v.language ?? '?'} (${v.source})`}`,
       }
       const parts: string[] = []
-      if (next) {
+      // Without any engine both Codex and the engine row advise the same. Say it once, on the row that decides.
+      if (next && !(next.key === 'noEngine' && id === 'codex' && checks.some(c => c.id === 'engine' && c.next?.key === 'noEngine'))) {
         const hint = locale.doctorHints[next.key as keyof Locale['doctorHints']]
         const args = next.values
         if (typeof hint === 'function') parts.push(hint({ ...v, name: engineName(v) }, args))
@@ -3326,10 +3426,10 @@ async function doctor($: EngineInterface) {
         if (args.models && next.key === 'model') parts.push(...args.models.map((m: string) => `--model ${m}`))
         if (args.efforts && next.key === 'effort') parts.push(...args.efforts.map((level: string) => `--effort ${level}`))
       }
-      return oneLine(`${mark} ${values[id]}` + (next ? d.end + parts.join(' ') : ''))
+      return oneLine(`${mark} ${values[id]}` + (parts.length ? d.end + parts.join(' ') : ''))
     }).join('\n')
   } catch {
-    return `${d.error} · node ${runnerCommand($)} doctor`
+    return await nodeTrouble($, hasRun) || `${d.error} · node ${runnerCommand($)} doctor`
   }
 }
 
@@ -3397,7 +3497,7 @@ function eachText<T>(value: T, edit: (text: string) => string): T {
 // can contain /difftwice too: those values are put into a message unchanged.
 const HELD = '\uE000'
 function calledBy<T>(command: string, value: T): T {
-  if (typeof value === 'string') return value.replace(/\/difftwice(?![\w:-])/g, command) as T
+  if (typeof value === 'string') return value.replace(/(?<!\w)\/difftwice(?![\w:-])/g, command) as T // not in a link
   if (typeof value === 'function') {
     return ((...args: unknown[]) => {
       const made = value(...eachText(args, (text) => text.replaceAll('/difftwice', HELD)))
@@ -3682,7 +3782,7 @@ export const register: Register = (on, options) => {
     const escalations = await read($, escalationsAtom)
     const width = Math.max(1, e.props.bodyColumns ?? e.viewport?.columns ?? 80)
     const demo = await read($, demoAtom)
-    if (demo) return demoPane($, kit, width, demo, list, escalations, e)
+    if (demo) return demoPane($, kit, width, demo, view, list, escalations, e)
     if (e.props.placement === 'widget') {
       const task = view || list[0] || null
       return glance(kit, task, width, escalationFor(task, escalations))
@@ -3757,9 +3857,9 @@ export const register: Register = (on, options) => {
     const { Box, Button, Text } = kit
     const demo = await read($, demoAtom)
     const escalations = await read($, escalationsAtom)
-    if (demo) return demoPane($, kit, e.props.bodyColumns ?? e.viewport?.columns ?? 80, demo,
-      await read($, listAtom), escalations, e, true)
     const view = await focusedView($)
+    if (demo) return demoPane($, kit, e.props.bodyColumns ?? e.viewport?.columns ?? 80, demo, view,
+      await read($, listAtom), escalations, e, true)
     if (!view) return <Box flexDirection="column">
       <Text>{locale.noSessions}</Text>
       <Button key="demo" label={locale.demo.open} onPress={() => startDemo($)} />

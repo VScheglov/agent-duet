@@ -11,7 +11,8 @@ export const ru: Locale = {
     chip: 'Демо',
     open: 'Попробовать /difftwice demo',
     leave: 'Выйти из демо',
-    notice: 'Встроенный пример. Ничего не отправляется в Claude или Codex.',
+    notice: 'Демо работает на учебных данных и не обращается к моделям.',
+    real: (task: string) => `Настоящая задача: ${task}`,
     choose: 'Выбери вариант мышью или нажми 1 или 2. Если цифры попадают в строку ввода, сначала щёлкни по панели.',
     exit: 'Введи /difftwice, чтобы выйти из демо и следить за настоящим ревью.',
     empty: 'Пустой CSV вызывает сбой parse_rows()',
@@ -32,13 +33,19 @@ export const ru: Locale = {
     decided: 'C3 · Твоё решение',
     change: 'В реальном ревью Claude изменил бы логику импорта, а Codex проверил бы правку в раунде 4.',
     keep: 'В реальном ревью Claude записал бы твоё решение сохранить старый номер и сообщил бы о нём Codex в раунде 4.',
+    proof: 'Щёлкни или нажми 3: там оба запуска.',
     start: 'Начать настоящее ревью',
     check: 'Проверить настройку',
+    cost: 'Настоящее ревью отправляет код в Codex или agy, может менять файлы и тратит лимиты обеих сторон.',
   },
   doctor: {
     end: '. ',
     identity: 'Данные процесса',
-    error: 'Не удалось запустить диагностику или прочитать результат. Запусти вручную',
+    noNode: 'Claude Code не находит Node.js. Демо работает и без него, а для настоящего ревью нужна версия 22 или новее.\n'
+      + '  1. Выполни в терминале node --version.\n'
+      + '  2. Если там 22 или больше, запусти Claude Code из этого терминала или добавь папку с node в PATH, который видит Claude Code. Если нет, установи Node.js с https://nodejs.org.\n'
+      + '  3. Перезапусти Claude Code и снова введи /difftwice doctor.',
+    error: 'Проверка не завершилась, поэтому о настройке пока ничего не известно. Запусти её в терминале',
     missing: 'не установлен',
     optional: 'не установлен, необязателен',
     sandbox: 'песочница',
@@ -48,6 +55,7 @@ export const ru: Locale = {
     effort: 'усилие',
     listed: 'модель есть в кеше',
     unknown: 'модель не проверена',
+    unchecked: 'вход и модель не проверены',
     absent: 'модели нет в кеше',
     engine: 'Движок по умолчанию',
     state: 'Каталог сессий',
@@ -63,7 +71,7 @@ export const ru: Locale = {
   },
   doctorHints: {
     ps: 'Добавь ps в PATH и разреши чтение группы процесса, времени запуска и команды.',
-    node: 'Установи Node 22 или новее.',
+    node: 'Установи Node.js 22 или новее с https://nodejs.org, перезапусти Claude Code и снова введи /difftwice doctor.',
     git: 'Установи Git для ревью и сборок.',
     codex: 'Установи Codex или задай DIFFTWICE_CODEX_BIN.',
     agy: 'Установи agy или задай DIFFTWICE_AGY_BIN.',
@@ -84,17 +92,22 @@ export const ru: Locale = {
     engine: 'Установи движок или выбери другой через DIFFTWICE_ENGINE.',
     otherEngine: ({ name }, { other }) =>
       `${name} не установлен, зато есть ${other}. Запусти /difftwice:run code --engine ${other}. Чтобы всегда проверял ${other}, задай DIFFTWICE_ENGINE=${other}.`,
-    noEngine: 'Установи Codex или agy. Достаточно одного.',
+    noEngine: 'Установи Codex (https://github.com/openai/codex) или agy от Google (https://antigravity.google/docs/getting-started/). Достаточно одного. Войди в свой аккаунт и снова введи /difftwice doctor.',
     state: 'Задай доступный для записи DIFFTWICE_HOME.',
     visible: 'Git видит каталог сессий. Вынеси DIFFTWICE_HOME за пределы проекта.',
     status: 'Проверь git status.',
-    review: (_, { base }) =>
-      `Попробуй ${base ? `--base ${base} или ` : ''}--kind file --subject <path>. В Claude Code попробуй /difftwice demo.`,
+    review: ({ branch }, { base, file, empty }) => [
+      branch ? 'В Git нет незакоммиченных изменений, поэтому ревью кода здесь нечего проверять.' : 'Для ревью кода нужен репозиторий Git, а эта папка вне его.',
+      base ? `Чтобы проверить коммиты этой ветки, введи /difftwice:run code --base ${base}.` : '',
+      file ? `Чтобы проверить файл, введи /difftwice:run file ${file}.`
+        : empty ? 'Папка пуста. Попробуй /difftwice demo или учебный проект: https://github.com/VScheglov/difftwice/blob/main/docs/guide.ru.md#маленький-проект-для-первого-ревью'
+        : 'Чтобы проверить файл, введи /difftwice:run file <path>, где <path> — путь к существующему файлу.',
+    ].filter(Boolean).join(' '),
     login: 'Выполни codex login в терминале. Если вход настроен через токен или HTTP-заголовки, пропусти этот шаг.',
     readOnly: ({ modeSource }, { update }) =>
       modeSource === 'profile' ? 'Режим задаёт default_permissions в config.toml, и --sandbox его не меняет. Чтобы разрешить запись, укажи там ":workspace". До этого сборка не запустится.'
         : update ? 'Ревьюер может только читать файлы. Прежде чем разрешать запись, обнови Codex. Для сборки нужен Codex 0.169.0 или новее.'
-        : 'Ревьюер может читать проект, но не может запускать проверки, которые пишут файлы. Чтобы разрешить запись, запусти ревью с --sandbox workspace-write. ' + (modeSource === 'none' ? 'Сборка сама попросит доступ на запись.' : 'Для сборки тоже нужен этот флаг: в config.toml задан режим только для чтения.'),
+        : 'Ревьюер может читать проект, но не может запускать проверки, которые пишут файлы. Чтобы разрешить запись, добавь --sandbox workspace-write к команде ревью. ' + (modeSource === 'none' ? 'Сборка сама попросит доступ на запись.' : 'Для сборки тоже нужен этот флаг: в config.toml задан режим только для чтения.'),
     language: 'Задай DIFFTWICE_LANGUAGE равным en, ru или zh.',
   },
   action: {

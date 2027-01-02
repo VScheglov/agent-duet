@@ -20,6 +20,7 @@
 | `hooks/locales/en.ts`, `hooks/locales/ru.ts`, `hooks/locales/zh.ts` | Interface and session-message translations; English defines the set of keys |
 | `sounds/` | Fallback sounds for when the Claude app is unavailable; `node sounds/make.mjs` synthesizes them again |
 | `assets/` | README images; `assets/capture/review.mjs` redraws the README animation and `assets/capture/pane.mjs` the pane images, both from a scripted demo review. `assets/capture/fixes.mjs` draws the chart in the guide |
+| `examples/shipping/` | The practice project from the [guide](guide.md#a-small-project-for-your-first-review). Its bug is deliberate. `tests/example.mjs` goes through the guide's steps on a copy |
 | `tests/` | `run.mjs`: runner and policy; `mod.mjs`: the module on a stand-in for Claude Code's plugin runtime; `pane.test.tsx`: the pane rendered through Claude Code's own plugin test kit |
 | `~/.local/state/difftwice/<id>/` | Sessions: `state.json`, prompts and replies for each round, `report.md`, `ignored/` with ignored files kept by `finish`, optional `claude-usage.json` with Claude's counters by round |
 | `refs/difftwice/<id>/` | Git refs in the reviewed repository keep code and build snapshot trees reachable for recorded rounds and pending attempts |

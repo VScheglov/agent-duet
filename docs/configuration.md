@@ -36,7 +36,13 @@ If your organization manages Claude Code through managed settings, the `Stop` ho
 
 ### Installing
 
-`/plugin install` asks `Add marketplace?`: answer `y` and choose a scope. User scope makes the plugin available in every project.
+`/plugin install` asks `Add marketplace?`. Plugins from a marketplace can run code on your computer, so answer `y` only if you trust it. Then choose a scope:
+
+- **Install for you**: every project of yours.
+- **Install for you, in this repo only**: this project, enough for a trial. To use it in another folder, install it there too.
+- **Install for all collaborators**: the project's shared settings, so everyone who works in it.
+
+The scope decides where the plugin loads. It does not limit what the plugin, Claude or the reviewer can read or change.
 
 In the Claude app, where `/plugin` is not available: click **+** next to the input, then **Plugins**, **Add marketplace** with `VScheglov/difftwice`, and **Add plugin**.
 

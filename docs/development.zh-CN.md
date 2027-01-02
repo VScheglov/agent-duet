@@ -20,6 +20,7 @@
 | `hooks/locales/en.ts`、`hooks/locales/ru.ts`、`hooks/locales/zh.ts` | 界面和会话消息的翻译；英语表定义键的集合 |
 | `sounds/` | 没有 Claude 应用时使用的备用声音；运行 `node sounds/make.mjs` 可重新合成 |
 | `assets/` | README 用的图片；`assets/capture/review.mjs` 重新绘制 README 动画，`assets/capture/pane.mjs` 重新绘制面板图像，两者都基于脚本化的演示审查。`assets/capture/fixes.mjs` 绘制使用指南中的图表 |
+| `examples/shipping/` | [指南](guide.zh-CN.md#用小项目完成第一次审查)中的练习项目，其中的错误是有意保留的。`tests/example.mjs` 会在副本上按指南逐步执行 |
 | `tests/` | `run.mjs`：运行器和策略；`mod.mjs`：在模拟的 Claude Code 插件运行环境中测试模块；`pane.test.tsx`：通过 Claude Code 自带的插件测试工具渲染面板 |
 | `~/.local/state/difftwice/<id>/` | 会话：`state.json`、各轮提示词和回复、`report.md`、存放 `finish` 所保留的被忽略文件的 `ignored/`，有用量数据时还包括记录 Claude 各轮计数的 `claude-usage.json` |
 | `refs/difftwice/<id>/` | 在受审查的 Git 仓库中，这些引用保留 code 和 build 已记录轮次及待完成尝试的快照树 |

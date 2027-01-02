@@ -2061,8 +2061,8 @@ function buildPrompt(st, round, snap, prev, payload, copies, { contextOnly = fal
         throw new UsageError(`nothing to review: the working files match the base, but the staged version differs for ${quotedPaths(paths.slice(0, 10))}${others}. `
           + 'Restore the staged version into the working files with git restore --worktree -- <path>, or commit it and review with --base.' + warning);
       }
-      const hint = st.kind === 'code' && !warning ? ' ' + reviewHint(reviewBase(st.cwd)) : '';
-      throw new UsageError('nothing to review: the subject is empty' + hint + warning);
+      const hint = st.kind === 'code' && !warning ? ' ' + reviewHint(reviewBase(st.cwd), startingPoint(process.cwd())) : '';
+      throw new UsageError(`nothing to review: ${st.kind === 'code' ? 'Git shows no changes here' : 'the subject is empty'}.` + hint + warning);
     }
     return fill(template('round1.md'), {
       DEFAULT_LANGUAGE_RULE: st.language ? '' : '- Write titles, bodies and replies in the natural language of the subject (English if unclear).',
@@ -5285,7 +5285,7 @@ async function initDocSubject(st, o, dir) {
 
 function initCodeSubject(st, o) {
   const top = git(['rev-parse', '--show-toplevel'], { cwd: st.cwd, allowFail: true });
-  if (top.status !== 0) throw new UsageError('not inside a git repository; use --kind file for files outside git');
+  if (top.status !== 0) throw new UsageError(`not inside a git repository; use --kind file for files outside git (in Claude Code, /difftwice:run file ${startingPoint(st.cwd).file ?? '<path>'})`);
   st.cwd = fs.realpathSync(top.stdout.trim());
   let base;
   let target;
@@ -5368,8 +5368,26 @@ function reviewBase(cwd) {
   return null;
 }
 
-function reviewHint(base) {
-  return `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /difftwice demo.`;
+// What a file review could start with in this folder: its README, or nothing in an empty one. A folder where the plugin
+// was installed for this folder alone holds Claude Code's local settings. With nothing else in it, it is still empty.
+function startingPoint(cwd) {
+  try {
+    const isLocalSettings = name => name === '.claude'
+      && fs.readdirSync(path.join(cwd, name)).every(file => file === 'settings.local.json');
+    const names = fs.readdirSync(cwd).filter(name => !['.git', '.DS_Store'].includes(name) && !isLocalSettings(name));
+    const readmes = names.filter(name => /^readme(?:\.(?:md|markdown|rst|txt))?$/i.test(name)
+      && fs.statSync(path.join(cwd, name), { throwIfNoEntry: false })?.isFile());
+    return { file: readmes.find(name => /\.md$/i.test(name)) ?? readmes[0] ?? null, empty: !names.length };
+  } catch { return { file: null, empty: false }; }
+}
+
+// The runner's own flags for a terminal, then the whole command a person types in Claude Code.
+function reviewHint(base, { file, empty }) {
+  const target = file ?? '<path>';
+  const ways = [base && [`--base ${base}`, `/difftwice:run code --base ${base}`],
+    !empty && [`--kind file --subject ${target}`, `/difftwice:run file ${target}`]].filter(Boolean);
+  if (!ways.length) return 'This folder is empty. In Claude Code, try /difftwice demo.';
+  return `Try ${ways.map(way => way[0]).join(' or ')}. In Claude Code, type ${ways.map(way => way[1]).join(' or ')}.`;
 }
 
 function versionOf(bin) {
@@ -5433,7 +5451,9 @@ async function cmdDoctor(o) {
   const catalog = withDefaults(codexCatalog(), setup?.defaults);
   const { values, listed, problem } = settings('codex', catalog, setup?.defaults);
   const cached = !!catalog.models?.length;
-  const key = listed === false ? 'uncachedModel' : !version ? 'version' : !cached ? 'cache' : null;
+  // Codex fills this cache on its first run. Its own defaults need no check, a chosen model or effort does.
+  const chosen = values.modelSource !== 'default' || values.effortSource !== 'default';
+  const key = listed === false ? 'uncachedModel' : !version ? 'version' : !cached && chosen ? 'cache' : null;
   addEngine('codex', codex, { bin: codex ?? CODEX_BIN, version, signedIn, ...values, listed, permissions: catalog.permissions, cached },
     signedIn === false ? { key: 'login', values: {} } : problem, key, key === 'uncachedModel' ? { models: listedModels(catalog.models) } : undefined);
   const alternate = settings('agy');
@@ -5483,7 +5503,8 @@ async function cmdDoctor(o) {
     if (changed === 0) base = reviewBase(cwd);
   }
   const directoryHint = indexOnly ? 'indexOnly' : changed ? null : branch && changed === null ? 'status' : 'review';
-  add('directory', { branch, changed, indexOnly }, directoryHint ? 'warn' : 'ok', directoryHint, { base });
+  add('directory', { branch, changed, indexOnly }, directoryHint ? 'warn' : 'ok', directoryHint,
+    { base, ...(directoryHint === 'review' ? startingPoint(cwd) : {}) });
   const timeoutSource = twiceEnv('TIMEOUT_MIN') != null ? settingName('TIMEOUT_MIN') : 'default';
   try {
     add('timeout', { timeoutMin: startTimeout(), timeoutSource });
@@ -5498,10 +5519,14 @@ async function cmdDoctor(o) {
   if (missingDefault || checks.some(c => c.status === 'fail')) process.exitCode = 1;
 }
 
+const CODEX_SETUP = 'https://github.com/openai/codex';
+const AGY_SETUP = 'https://antigravity.google/docs/getting-started/';
+
 function doctorLine({ id, status, values: v, next }) {
   if (status === 'info') return `info ${id === 'agy' ? 'agy' : 'Codex'} ${v.bin} (not installed, optional)`;
   const selection = `model ${v.model ?? 'default'}, effort ${v.effort ?? 'default'} (model from ${v.modelSource}, effort from ${v.effortSource})`;
-  const cache = !v.cached ? 'cache unavailable, cannot verify model' : v.listed === null ? 'cache present'
+  const cache = !v.cached ? status === 'ok' ? 'model not checked yet' : 'cache unavailable, cannot verify model'
+    : v.listed === null ? 'cache present'
     : v.listed ? 'model in the cache' : 'model not in the cache';
   const value = {
     node: `Node ${v.version}`,
@@ -5517,7 +5542,7 @@ function doctorLine({ id, status, values: v, next }) {
   }[id];
   const args = next?.values ?? {};
   const hint = {
-    node: 'Use Node 22 or later.', git: 'Install Git for reviews and builds.',
+    node: 'Install Node.js 22 or later from https://nodejs.org.', git: 'Install Git for reviews and builds.',
     ps: 'Make ps available in PATH and allow it to read the process group, start time and command.',
     codex: 'Install Codex or set DIFFTWICE_CODEX_BIN.', version: 'Check codex --version.',
     agy: 'Install agy or set DIFFTWICE_AGY_BIN.',
@@ -5531,9 +5556,10 @@ function doctorLine({ id, status, values: v, next }) {
     effort: `Unsupported effort. Choose a valid level${args.efforts?.length ? ' with --effort ' + args.efforts.join(' or --effort ') : ''}.`,
     engine: `Install the selected engine or set DIFFTWICE_ENGINE to codex or agy.${args.other ? ` Try --engine ${args.other}.` : ''}`,
     otherEngine: `${engineName(v)} is not installed, ${args.other} is. Start with /difftwice:run code --engine ${args.other}. To make ${args.other} the default, set DIFFTWICE_ENGINE=${args.other}.`,
-    noEngine: 'Install Codex or agy. One is enough.',
+    // Both the missing Codex and the engine row carry this advice in the JSON. One line of text is enough.
+    noEngine: id === 'engine' && `Install Codex (${CODEX_SETUP}) or agy (${AGY_SETUP}). One is enough. Sign in to it, then run doctor again.`,
     state: 'Set DIFFTWICE_HOME to a writable directory.', visible: 'Git can see this directory. Move DIFFTWICE_HOME outside the project.',
-    review: reviewHint(args.base), status: 'Check git status.',
+    review: next?.key === 'review' && reviewHint(args.base, args), status: 'Check git status.',
     indexOnly: 'The staged version differs but the working files match HEAD. Use git restore --worktree -- <path>, or commit and review with --base.',
     login: 'Run codex login in a terminal. If you sign in with a token or headers, ignore this.',
     readOnly: v.modeSource === 'profile' ? profileAdvice + ' Until then a build is refused.'

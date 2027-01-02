@@ -12,6 +12,8 @@ import { BELOW, boot as bootEngine, compile, lines, nodes } from './mod-engine.m
 import { olderPlugin } from './older-plugin.mjs';
 import { testCommitHook } from './commit-hook.mjs';
 import { testCommitPane } from './commit-pane.mjs';
+import { testDemo } from './demo.mjs';
+import { doctorPaneTests } from './doctor.mjs';
 import { failureCases, rerunCases, reviewReceipt } from './verification.mjs';
 import { resultFacts, resultText } from '../scripts/result.mjs';
 import { assertRunnerCommands } from './answers.mjs';
@@ -2075,12 +2077,12 @@ await test('/difftwice accepts whole lines copied from every README, including t
 
     const opened = await run('');
     assert.equal(await run('demo          # Try a decision without spending tokens'), opened);
-    assert.ok(byKey(await engine.render('Pane'), 'pick-codex-C3'));
+    assert.ok(byKey(await engine.render('Pane'), 'demo-pick-codex-C3'));
     assert.equal(await run('#comment demo'), opened);
     assert.ok(byKey(await engine.render('Pane'), 'demo'));
     const calls = engine.procs.length;
     assert.notEqual(await run('doctor        # Check your setup'), usage);
-    assert.deepEqual(engine.procs.slice(calls), [`node ${TWICE} doctor --json`]);
+    assert.equal(engine.procs[calls], `node ${TWICE} doctor --json`);
     await run('sound on # text');
     assert.equal(engine.stored.get('prefs').sound, true);
     await run('sound off\t#mute on');
@@ -2212,7 +2214,7 @@ await test('only the demo scrolls to the start, on open and after a choice, even
     await engine.hotkey(await pane(), '1');
     assert.match(paneText(await pane()), /Your decision.*0123/);
     await engine.command('difftwice', 'demo');
-    await engine.press(await pane(), 'pick-claude-C3');
+    await engine.press(await pane(), 'demo-pick-claude-C3');
     assert.match(paneText(await pane()), /Your decision.*0456/);
     assert.deepEqual(engine.toasts, []);
     assert.deepEqual(seen, scroll ? Array(4).fill({ in: 'difftwice', to: 'start' }) : []);
@@ -2278,8 +2280,8 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
             ru: /Codex повторил упавший тест, и тот прошёл\./,
             zh: /Codex 重新运行了失败的测试，已通过。/,
           }[language]);
-          const choice = paneText(byKey(first, 'pick-codex-C3'));
-          const other = paneText(byKey(first, 'pick-claude-C3'));
+          const choice = paneText(byKey(first, 'demo-pick-codex-C3'));
+          const other = paneText(byKey(first, 'demo-pick-claude-C3'));
           const order = [chip, 'anna@example.com', choice, other, paneText(byKey(first, 'demo-choose')),
             '020 7946 0123', '020 7946 0456', 'acme/contacts-import', paneText(byKey(first, 'demo-notice')),
             paneText(byKey(first, 'demo-hint')), 'C1 · Claude', 'C2 · Codex'];
@@ -2296,32 +2298,33 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
           assert.match(exit, /\/difftwice,? .*(leave the demo|выйти из демо|退出演示)/);
           assert.match(history, /twice|дважды|两次/);
           for (const key of ['round-limit', 'picks-left', 'send-decisions', 'round-receipt']) assert.equal(byKey(first, key), undefined);
-          assert.ok(byKey(first, 'pick-codex-C3') && byKey(first, 'pick-claude-C3'));
+          assert.ok(byKey(first, 'demo-pick-codex-C3') && byKey(first, 'demo-pick-claude-C3'));
           assert.doesNotMatch(history, /\/difftwice doctor/);
         }
         assert.equal(await engine.render('AbovePrompt'), BELOW);
         assert.equal(await engine.render('SessionMode'), BELOW);
         if (digit === '1' || !rejectRich) await engine.hotkey(pane, digit);
-        else await engine.press(pane, digit === '1' ? 'pick-codex-C3' : 'pick-claude-C3');
+        else await engine.press(pane, digit === '1' ? 'demo-pick-codex-C3' : 'demo-pick-claude-C3');
         const result = await draw();
-        assert.equal(byKey(result, 'pick-codex-C3'), undefined);
-        assert.equal(byKey(result, 'pick-claude-C3'), undefined);
+        assert.equal(byKey(result, 'demo-pick-codex-C3'), undefined);
+        assert.equal(byKey(result, 'demo-pick-claude-C3'), undefined);
         assert.equal(byKey(result, 'send-decisions'), undefined);
         const agent = digit === '1' ? 'Codex' : 'Claude';
-        assert.ok(paneText(result).includes(`${chip} · ${agent} ·`));
         const text = paneText(result);
         assert.equal(lines(byKey(result, 'demo-hint')).length, 1);
         assert.match(text, /C3 · .*020 7946[\s\S]*\/difftwice,? [\s\S]*C1 · Claude[\s\S]*C2 · Codex/);
         assert.match(text, /C1 · .*Claude.*Codex/);
         assert.match(text, /C2 · .*Codex/);
         assert.match(text, new RegExp(`C3 · .*020 7946 ${phone}`));
-        assert.match(text, /\/difftwice:run code[\s\S]*\/difftwice doctor/);
+        // First the setup check, then what a real review sends and costs, and only then the command that does it.
+        assert.match(text, /\/difftwice doctor\n.*(?:sends your code|отправляет код|发送给).*(?:quota|лимиты|额度).*\n.*\/difftwice:run code/);
+        assert.ok(text.indexOf('/difftwice doctor') < text.indexOf('acme/contacts-import'), text);
         const outcome = {
           en: ['Use the phone from the CSV', 'Keep the saved phone'],
           ru: ['Взять новый из CSV', 'Сохранить старый телефон'],
           zh: ['使用 CSV 中的电话', '保留已保存的电话'],
         }[language][digit - 1];
-        const ruling = lines(result).find(line => line.startsWith('C3 ·') && line.includes(`${outcome} · 020 7946 ${phone}`));
+        const ruling = lines(result).find(line => line.startsWith('C3 ·') && line.includes(`${agent} · ${outcome} · 020 7946 ${phone}`));
         assert.ok(ruling, text);
         assert.match(ruling, /Your decision|Твоё решение|你的决定/);
         assert.match(text, /round 4|раунде 4|第 4 轮/);
@@ -2372,7 +2375,7 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
         assert.deepEqual(nodes(pane).map(n => n.props.key).filter(key => taskOrder.includes(key)), taskOrder);
       };
       await checkTask();
-      await engine.press(await draw(), 'pick-codex-C3');
+      await engine.press(await draw(), 'demo-pick-codex-C3');
       await checkTask();
       if (!rejectRich) {
         assert.match(paneText(await engine.render('AbovePrompt')), /C1/);
@@ -2459,7 +2462,7 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
     assert.match(settings, /✗ .*bogus \(DIFFTWICE_SANDBOX\).*inherit.*read-only/);
     assert.doesNotMatch(settings, /BASH_MAX_TIMEOUT_MS/);
     assert.match(settings, /✗ .*abc \(DIFFTWICE_TIMEOUT_MIN\).*0/);
-    assert.match(settings, /--base main.*--kind file --subject <path>[.。].*Claude Code.*\/difftwice demo/);
+    assert.match(settings, /\/difftwice:run code --base main[.。].*\/difftwice:run file <path>/);
     check('engine').next = { key: 'permissions', values: { permissions: 'default_permissions' } };
     Object.assign(check('agy'), { status: 'fail', next: { key: 'agy', values: {} } });
     const missing = await render();
@@ -2481,8 +2484,8 @@ for (const [language, chip, engineLabel] of [['en', 'Demo', 'Default engine'], [
     }[language]), hint);
     assert.equal(hint.match(/--engine agy/g).length, 1);
     Object.assign(check('engine'), { status: 'fail', next: { key: 'noEngine', values: {} } });
-    assert.ok((await render()).includes({ en: 'Install Codex or agy. One is enough.', ru: 'Установи Codex или agy. Достаточно одного.',
-      zh: '请安装 Codex 或 agy，任选其一即可。' }[language]));
+    assert.match(await render(), { en: /Install Codex .* or Google’s agy .*One is enough\./, ru: /Установи Codex .* или agy .*Достаточно одного\./,
+      zh: /请安装 Codex .* 或 Google 的 agy .*任选其一即可。/ }[language]);
     for (const [exitCode, stdout] of [[0, 'broken'], [127, ''], [0, '{"checks":[{"id":"node","status":"ok","values":{}}]}']]) {
       response = { exitCode, stdout, stderr: 'secret' };
       const failure = (await engine.command('difftwice', 'doctor')).text;
@@ -7114,9 +7117,17 @@ for (const [language, locale] of Object.entries(localeTables)) {
           if (bodyColumns === 96) assert.ok(text.replace(/\s+/g, ' ').includes(d.choose), text);
           await engine.hotkey(before, digit);
           const after = firstRows(await pane());
-          assert.ok(after[1].includes(d.chip) && after[1].includes(d[side]), after.join('\n'));
+          assert.ok(after[1].includes(d.decided) && after[1].includes(d[side]), after.join('\n'));
           const result = after.join(' ').replace(/\s+/g, ' ');
-          for (const part of [d.decided, d[side], next]) assert.ok(result.includes(part), result);
+          const proof = `C1 · ${locale.recheckRow.passed(1, 1, 0)}`;
+          assert.ok(rejectRich ? after[2] === proof : after[2].startsWith(`3: [▸ ${proof}]`), after.join('\n'));
+          for (const part of [d.decided, d[side], ...(rejectRich ? [] : [d.proof]), next]) assert.ok(result.includes(part), result);
+          if (!rejectRich) {
+            // Both runs of the repeated check fit there too.
+            await engine.hotkey(await pane(), '3');
+            const runs = firstRows(await pane()).join('\n');
+            assert.match(runs, /IndexError[^]*\(exit 1\)[^]*exit 0/, runs);
+          }
         }
       }
     }
@@ -7247,6 +7258,8 @@ await test('durations and the age of Codex messages use each language’s units 
   }
 });
 
+await doctorPaneTests({ test, languageEngine, localeTables, tmp, baseEnv });
+await testDemo({ test, languageEngine, localeTables, compiled, ago, issue, escalation, repo, elsewhere, waitFor, cells });
 await testCommitPane({ test, languageEngine, ago, paneText, byKey, waitFor, repo, elsewhere, TWICE });
 await testCommitHook({ test, tmp, repo, elsewhere, languageEngine, ago, TWICE, git, twice, scriptCodex, turn, sessionId });
 

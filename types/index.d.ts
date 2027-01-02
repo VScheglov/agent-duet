@@ -12,6 +12,12 @@ export type TwiceEscalation = {
   continuation?: 'pending' | TwiceContinuation
   parkedFirst?: boolean
 }
+// The demo's card. A task started in this window after it opened takes the pane over.
+export type TwiceDemo = TwiceEscalation & {
+  opening: string // this opening: a press or a slow read from an earlier one changes nothing
+  since: number // when it opened
+  known: string[] // the sessions that existed by then
+}
 export type TwiceEngine = 'codex' | 'agy'
 
 export type TwicePrefs = { band: boolean; toasts: boolean; sound: boolean }
@@ -207,7 +213,7 @@ declare module 'claude-code' {
     }
     'difftwice': {
       sessions: TwiceSessions | null
-      demo: TwiceEscalation | null // pane only, never a runner task
+      demo: TwiceDemo | null // pane only, never a runner task
       view: TwiceView | null
       list: TwiceView[] // this Claude session's tasks in play, newest change first
       focus: string // the task picked in the pane's list

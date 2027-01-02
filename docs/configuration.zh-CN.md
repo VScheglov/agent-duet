@@ -36,7 +36,13 @@ claude plugin install difftwice --marketplace VScheglov/difftwice
 
 ### 安装过程
 
-`/plugin install` 会询问 `Add marketplace?`：回答 `y`，然后选择作用范围。选择 user 后，插件可用于所有项目。
+`/plugin install` 会询问 `Add marketplace?`。来自该来源的插件可以在你的计算机上运行代码，因此只有在信任它时才回答 `y`。然后选择作用范围：
+
+- **Install for you**：你的所有项目。
+- **Install for you, in this repo only**：仅限此项目，适合试用。要在其他文件夹中使用，请在那里也安装一次。
+- **Install for all collaborators**：写入项目的共享设置，对所有协作者生效。
+
+作用范围只决定插件在哪里加载，并不限制插件、Claude 或审查引擎可以读取或修改的内容。
 
 在不支持 `/plugin` 的 Claude 应用中：点击输入框旁的 **+**，依次选择 **Plugins**、**Add marketplace**，输入 `VScheglov/difftwice`，再选择 **Add plugin**。
 

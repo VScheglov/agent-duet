@@ -64,7 +64,7 @@ Nobody has rechecked the other 90, which come from other projects. There was no 
 
 ## First run in a minute
 
-Run `/difftwice demo` to try a review at the end of round 3. Choose the phone number from the CSV or keep the saved one. The example needs no second account, uses no tokens and leaves your project untouched. Run `/difftwice doctor` to check your setup.
+Run `/difftwice demo` to try a review at the end of round 3. Choose the phone number from the CSV or keep the saved one, then press `3` to see a failed check pass after its fix. The example uses sample data, makes no model calls and leaves your project untouched. Run `/difftwice doctor` to check your setup.
 
 1. Change something in a git repository, then tell Claude Code:
 
@@ -73,7 +73,7 @@ Run `/difftwice demo` to try a review at the end of round 3. Choose the phone nu
    ```
 
    Plain language works too: “have Codex review this”.
-2. Claude says what goes to the delegate and starts the round in the background. `/difftwice` opens the live pane.
+2. Claude says what goes to the delegate and starts the round in the background. `/difftwice` opens the live pane. If the demo is still open in this window, the pane switches to the review by itself.
 3. If another round is needed, Claude answers the open issues and sends the replies back for review. A deadlock comes to you with both positions and two buttons.
 4. The report lists what changed, what the delegate withdrew and any Medium or Low findings still open after approval.
 
@@ -87,6 +87,55 @@ More to try:
 ```
 
 Every command and option is in [Usage](#usage).
+
+### A small project for your first review
+
+To try a real review without sending your own code, use [examples/shipping](../examples/shipping). It has three short files and one bug that its tests miss.
+
+1. Copy the files. Each run makes a new folder in your home folder and stops at the first error. Read all three files before you go on.
+
+   ```bash
+   dir=$(mktemp -d ~/difftwice-shipping.XXXXXX) && cd "$dir" &&
+   from=https://raw.githubusercontent.com/VScheglov/difftwice/main/examples/shipping &&
+   curl -fsSO --fail-early "$from/{README.md,shipping.js,shipping.test.js}" &&
+   cat README.md shipping.js shipping.test.js
+   ```
+
+2. Create a repository and run the tests. All three pass. Don't commit: a code review covers uncommitted and new files.
+
+   ```bash
+   git init && node --test shipping.test.js
+   ```
+
+3. Start Claude Code in this folder. **Install for you, in this repo only** works only in the folder where you chose it. If that was another one, install the plugin here too.
+
+   ```
+   /plugin install difftwice --marketplace VScheglov/difftwice
+   ```
+
+   Then check your setup.
+
+   ```
+   /difftwice doctor
+   ```
+
+4. Start the review. From here the files go to the reviewer's provider, Claude may edit them, and both agents use quota.
+
+   ```
+   /difftwice:run code
+   ```
+
+5. Open `/difftwice` and follow one finding: the check that failed, Claude's fix and the same check again.
+6. After the approval, see how `/difftwice verify` compares the commit you are preparing. With nothing staged it says so. After `git add README.md shipping.js` it names the missing test file. After `git add shipping.test.js` everything matches. Edit any file, and it reports the change. You don't have to commit.
+
+<details>
+<summary>What is wrong in the code</summary>
+
+The README promises free shipping from $50 after discounts, but `shipping.js` compares with `>` instead of `>=`. So `shippingFee(5000)` and `shippingFee(5200, 200)` return 500 instead of 0. `shippingFee(4999)` and `shippingFee(5001)` are right.
+
+</details>
+
+The models may word the finding differently, take another round or miss it.
 
 ## What you get
 
@@ -130,9 +179,9 @@ You can also ask in plain language: “have Codex review this”, “have agy re
 
 The engine check includes the sandbox mode and its source. The timeout check includes the per-turn limit and its source. Invalid settings and conflicting Codex permissions fail the check. An explicitly chosen engine fails its installation check if it is missing. A missing optional engine gets `info` and leaves the exit code unchanged. For agy, `doctor` checks effort levels and conflicts with a fixed model level offline.
 
-If only agy is installed and you haven’t chosen an engine, Codex gets `info` and the engine check warns. `doctor` exits 1 because `start` without an engine still exits 2. Claude asks before sending your code to Google. To choose agy yourself, run `/difftwice:run code --engine agy`. If neither engine is installed, install either one.
+If only agy is installed and you haven’t chosen an engine, Codex gets `info` and the engine check warns. `doctor` exits 1 because `start` without an engine still exits 2. Claude asks before sending your code to Google. To choose agy yourself, run `/difftwice:run code --engine agy`. If neither engine is installed, the engine line says where to get either one.
 
-`doctor` shows the model and effort and their sources. The default engine uses `DIFFTWICE_*`, then the [older names](configuration.md#environment-variables), then its own settings. For Codex, these include the `.codex/config.toml` of a project you trust. With a populated Codex cache, an unknown model selected through the environment or an incompatible effort fails the check when Codex is the default. When agy is the default, Codex model problems only give warnings. If a model from `config.toml` is missing from the cache, `doctor` warns that it cannot verify the model. You can still start a turn with your provider. Explicit selections through `--model` or the environment must be in the cache when it is populated. `doctor` never runs agy to validate its model. If only the index differs from HEAD, the working files have nothing to review and `doctor` explains how to review the staged version.
+`doctor` shows the model and effort and their sources. The default engine uses `DIFFTWICE_*`, then the [older names](configuration.md#environment-variables), then its own settings. For Codex, these include the `.codex/config.toml` of a project you trust. With a populated Codex cache, an unknown model selected through the environment or an incompatible effort fails the check when Codex is the default. When agy is the default, Codex model problems only give warnings. If a model from `config.toml` is missing from the cache, `doctor` warns that it cannot verify the model. You can still start a turn with your provider. A signed-in Codex that has never run has no cache yet. With its own default model and effort that is no obstacle, and `doctor` says so. Explicit selections through `--model` or the environment must be in the cache when it is populated. `doctor` never runs agy to validate its model. If only the index differs from HEAD, the working files have nothing to review and `doctor` explains how to review the staged version. When nothing is uncommitted, or outside Git, it names what you can review here: the commits of this branch, the README or another file.
 
 **Who runs what.** You talk to Claude, and Claude drives each session through the runner's subcommands: `start`, `reply`, `review`, `retry`, `verify`, `finish`, `discard` and `status`. Where this guide mentions one of them, Claude runs it for you: just ask, for example “retry the interrupted turn” or “finish the build”.
 

@@ -84,7 +84,7 @@ export async function agyTests(test, parent) {
         assert.equal(checks.codex.status, 'fail');
         assert.equal(checks.codex.next.key, 'noEngine');
         assert.equal(checks.engine.next.key, 'noEngine');
-        assert.ok(doctor.out.includes('Install Codex or agy. One is enough.'));
+        assert.match(doctor.out, /Install Codex \(.*\) or agy \(.*\)\. One is enough\./);
       }
       if (codex !== agy) {
         const missing = codex ? 'agy' : 'codex', other = codex ? 'codex' : 'agy';

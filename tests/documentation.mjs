@@ -126,7 +126,18 @@ export function documentation() {
     assert.deepEqual(headings(file).map(h => h[1]), ['##', '##', '##', '##'], file);
     const [intro, start, modes, trust, more] = read(file).split(/^## .+$/m);
     assert.match(modes, /Medium.*Low/);
-    assert.match(start, /\/plugin install[^]*\/difftwice demo[^]*`1`.*`2`.*`\/difftwice`[^]*\/difftwice doctor[^]*\/difftwice:run code/);
+    assert.match(start, /\/plugin install[^]*\/difftwice demo[^]*`1`.*`2`.*`3`.*`\/difftwice`[^]*\/difftwice doctor[^]*\/difftwice:run code/);
+    // Reddit and the link above the animation both land on the install command.
+    const [, jump] = /简体中文(?:<\/a>|<\/b>)<\/p>\s+<p align="center"><a href="#([^"]+)">[^]*?<\/p>\s+<p align="center"><img src="assets\/review/.exec(intro) ?? [];
+    assert.equal(jump, [...anchors(file)][0], `${file}: the demo link stands between the languages and the animation`);
+    // How to install, before the demo. What a real review does with the files, before the first command that starts one.
+    const [install, afterDemo] = start.split('/difftwice demo\n');
+    for (const words of ['`y`', '**Install for you, in this repo only**', '**Install for you**', '**Install for all collaborators**', '`/reload-plugins`']) {
+      assert.ok(install.includes(words), `${file}: ${words}`);
+    }
+    const warned = afterDemo.split('/difftwice:run code\n')[0].split('/difftwice doctor\n')[1];
+    for (const fact of [/Claude (?:can edit your files|может менять твои файлы|可以修改你的文件)/, /provider|провайдеру|提供商/, /permissions allow|позволяют права|权限允许/,
+      /New files.*Git ignores|новые файлы.*Git.*игнорирует|新文件.*Git 忽略/, /quota|лимиты|额度/, /\]\(docs\/guide[^)]*#/]) assert.match(warned, fact, file);
     const animation = read(/src="(assets\/review[^"]*\.svg)"/.exec(intro)[1]);
     assert.match(animation, /exit 1<[^]*exit 0<[^]*\/difftwice demo</, file);
     assert.equal(animation.match(/<g class="scene /g).length, 3, file);
@@ -154,7 +165,35 @@ export function documentation() {
     assert.deepEqual([dots('back') + dots('kept'), dots('back')], total, suffix);
   }
 
+  // The practice project: the guide in every language names the files that are really there, and doctor links to that section.
+  const practice = fs.readdirSync(path.join(root, 'examples/shipping')).sort().join(' ');
+  assert.equal(practice, 'README.md shipping.js shipping.test.js');
+  for (const [suffix, language] of [['', 'en'], ['.ru', 'ru'], ['.zh-CN', 'zh']]) {
+    const guide = read(`docs/guide${suffix}.md`);
+    // tests/example.mjs runs these commands.
+    assert.ok(guide.includes(`"$from/{${practice.replaceAll(' ', ',')}}"`), suffix);
+    // An install for one folder does not reach the new one, and that is where the next step begins.
+    const beforeDoctor = guide.split('](../examples/shipping)')[1].split('/difftwice doctor\n')[0];
+    assert.ok(beforeDoctor.includes('**Install for you, in this repo only**'), suffix);
+    assert.ok(beforeDoctor.includes('\n   /plugin install difftwice --marketplace VScheglov/difftwice\n'), suffix);
+    const links = [...read(`hooks/locales/${language}.ts`).matchAll(/https:\/\/github\.com\/VScheglov\/difftwice\/blob\/main\/([^#'\s]+)#([^'\s]+)/g)];
+    assert.equal(links.length, 1, language);
+    for (const [, page, section] of links) assert.ok(page === `docs/guide${suffix}.md` && anchors(page).has(section), `${page}#${section}`);
+    const [title] = headings('README' + suffix + '.md').map(h => h[2]).slice(0, 1);
+    assert.ok(read('README' + suffix + '.md').split(`## ${title}`)[1].split('/difftwice:run code\n')[0].includes(`(docs/guide${suffix}.md#${links[0][2]})`), suffix);
+  }
+
+  const isSpace = ch => !ch || /\s/.test(ch), isMark = ch => /[\p{P}\p{S}]/u.test(ch);
   for (const file of [...readmes, ...docs, ...files('references'), 'skills/run/SKILL.md', 'SECURITY.md', 'CHANGELOG.md']) {
+    // GitHub prints the asterisks when a mark and a letter meet at the edge of bold text: **Done.**Next. Chinese has no space there.
+    for (const line of markdown(file).replace(/`[^`\n]*`/g, code => 'x'.repeat(code.length)).split('\n')) {
+      for (const { 0: bold, 1: inner, index } of line.matchAll(/\*\*([^*]+)\*\*/g)) {
+        const [before, after] = [line[index - 1], line[index + bold.length]];
+        const opens = !isMark(inner[0]) || isSpace(before) || isMark(before);
+        const closes = !isMark(inner.at(-1)) || isSpace(after) || isMark(after);
+        assert.ok(opens && closes && inner.trim() === inner, `${file}: ${line.slice(Math.max(0, index - 10), index + bold.length + 10)}`);
+      }
+    }
     const links = /\]\(<?([^\s)>]+)|\b(?:src|href)=["']([^"']+)["']|^ *\[[^\]]+\]: +<?([^\s>]+)/gmi;
     for (const [, inline, html, definition] of markdown(file).matchAll(links)) {
       const url = inline ?? html ?? definition;
@@ -162,7 +201,8 @@ export function documentation() {
       const [pathname, fragment] = url.split('#');
       const target = pathname ? path.join(path.dirname(file), decodeURIComponent(pathname.split('?')[0])) : file;
       const message = `${file} -> ${url}`;
-      assert.ok(fs.statSync(path.join(root, target), { throwIfNoEntry: false })?.isFile(), message);
+      const found = fs.statSync(path.join(root, target), { throwIfNoEntry: false });
+      assert.ok(found?.isFile() || (found?.isDirectory() && !fragment), message); // GitHub lists a folder too
       if (fragment) assert.ok(anchors(target).has(decodeURIComponent(fragment)), message);
     }
   }

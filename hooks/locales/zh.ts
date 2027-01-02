@@ -5,7 +5,8 @@ export const zh: Locale = {
     chip: '演示',
     open: '试用 /difftwice demo',
     leave: '退出演示',
-    notice: '内置示例。不会向 Claude 或 Codex 发送任何内容。',
+    notice: '此演示使用示例数据，不调用任何模型。',
+    real: (task: string) => `实际任务：${task}`,
     choose: '点击选项或按 1 或 2。如果数字出现在输入框里，请先点击面板。',
     exit: '输入 /difftwice 退出演示，跟进实际审查。',
     empty: '空 CSV 导致 parse_rows() 崩溃',
@@ -26,13 +27,19 @@ export const zh: Locale = {
     decided: 'C3 · 你的决定',
     change: '在实际审查中，Claude 会修改导入逻辑，Codex 会在第 4 轮复查改动。',
     keep: '在实际审查中，Claude 会记录你保留原号码的决定，并在第 4 轮告知 Codex。',
+    proof: '点击它或按 3 查看两次运行。',
     start: '开始实际审查',
     check: '检查配置',
+    cost: '实际审查会把代码发送给 Codex 或 agy，可能修改文件，并消耗双方的额度。',
   },
   doctor: {
     end: '。',
     identity: '进程标识',
-    error: '无法运行诊断或读取结果。请手动运行',
+    noNode: 'Claude Code 找不到 Node.js。演示不需要它，但实际审查需要 22 或更高版本。\n'
+      + '  1. 在终端运行 node --version。\n'
+      + '  2. 如果版本为 22 或更高，请从该终端启动 Claude Code，或将 node 所在目录加入 Claude Code 使用的 PATH。否则请从 https://nodejs.org 安装 Node.js。\n'
+      + '  3. 重启 Claude Code，再次运行 /difftwice doctor。',
+    error: '检查未能完成，目前还不清楚你的配置情况。请在终端运行',
     missing: '未安装',
     optional: '未安装，可选',
     sandbox: '沙盒',
@@ -42,6 +49,7 @@ export const zh: Locale = {
     effort: '推理强度',
     listed: '缓存中有该模型',
     unknown: '未检查模型',
+    unchecked: '未检查登录和模型',
     absent: '缓存中无该模型',
     engine: '默认引擎',
     state: '状态目录',
@@ -57,7 +65,7 @@ export const zh: Locale = {
   },
   doctorHints: {
     ps: '请将 ps 加入 PATH，并允许它读取进程组、启动时间和命令。',
-    node: '请使用 Node 22 或更高版本。',
+    node: '请从 https://nodejs.org 安装 Node.js 22 或更高版本，重启 Claude Code，再次运行 /difftwice doctor。',
     git: '请安装 Git 以审查和构建。',
     codex: '请安装 Codex 或设置 DIFFTWICE_CODEX_BIN。',
     agy: '请安装 agy 或设置 DIFFTWICE_AGY_BIN。',
@@ -78,17 +86,22 @@ export const zh: Locale = {
     engine: '请安装引擎或用 DIFFTWICE_ENGINE 选择其他引擎。',
     otherEngine: ({ name }, { other }) =>
       `未安装 ${name}，但已安装 ${other}。请运行 /difftwice:run code --engine ${other}。如需始终使用 ${other}，请设置 DIFFTWICE_ENGINE=${other}。`,
-    noEngine: '请安装 Codex 或 agy，任选其一即可。',
+    noEngine: '请安装 Codex (https://github.com/openai/codex) 或 Google 的 agy (https://antigravity.google/docs/getting-started/)，任选其一即可。登录后再次运行 /difftwice doctor。',
     state: '请将 DIFFTWICE_HOME 设为可写目录。',
     visible: 'Git 可见状态目录。请将 DIFFTWICE_HOME 移到项目外。',
     status: '请检查 git status。',
-    review: (_, { base }) =>
-      `请尝试 ${base ? `--base ${base} 或 ` : ''}--kind file --subject <path>。在 Claude Code 中可以试用 /difftwice demo。`,
+    review: ({ branch }, { base, file, empty }) => [
+      branch ? 'Git 中没有未提交的更改，代码审查没有可检查的内容。' : '代码审查需要 Git 仓库，而此文件夹不在仓库中。',
+      base ? `要审查此分支的提交，请输入 /difftwice:run code --base ${base}。` : '',
+      file ? `要审查文件，请输入 /difftwice:run file ${file}。`
+        : empty ? '此文件夹为空。可以试用 /difftwice demo，或使用练习项目：https://github.com/VScheglov/difftwice/blob/main/docs/guide.zh-CN.md#用小项目完成第一次审查'
+        : '要审查文件，请输入 /difftwice:run file <path>，并将 <path> 换成现有文件的路径。',
+    ].filter(Boolean).join(''),
     login: '请在终端运行 codex login。如果你使用令牌或请求头登录，请忽略此提示。',
     readOnly: ({ modeSource }, { update }) =>
       modeSource === 'profile' ? '权限由 config.toml 中的 default_permissions 决定，--sandbox 无法覆盖。要允许写入，请将其设为 ":workspace"。在此之前无法构建。'
         : update ? '审查方只能读取文件。请先更新 Codex 再允许写入。构建需要 Codex 0.169.0 或更高版本。'
-        : '审查方可以读取项目，但无法运行需要写入文件的检查。要允许写入，请加上 --sandbox workspace-write。' + (modeSource === 'none' ? '构建会自行请求写入权限。' : '构建也需要加上该参数，因为 config.toml 中的 sandbox_mode 为只读。'),
+        : '审查方可以读取项目，但无法运行需要写入文件的检查。要允许写入，请在审查命令后加上 --sandbox workspace-write。' + (modeSource === 'none' ? '构建会自行请求写入权限。' : '构建也需要加上该参数，因为 config.toml 中的 sandbox_mode 为只读。'),
     language: '请将 DIFFTWICE_LANGUAGE 设为 en、ru 或 zh。',
   },
   action: {

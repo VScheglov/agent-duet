@@ -190,7 +190,7 @@ export async function story(language, columns) {
     const demo = await E.render('Pane', view);
     const [title, question, buttons] = nodes(demo).find((n) => n.props.key === 'esc-C3').children.filter((n) => n?.type);
     expect(nodes(buttons).filter((n) => n.type === 'Button').length === 2, 'the demo has no two choices');
-    scene('decide', [prompt('/difftwice demo')], { ...demo, children: [title, question, buttons] }, { press: 'pick-claude-C3', note: t.free });
+    scene('decide', [prompt('/difftwice demo')], { ...demo, children: [title, question, buttons] }, { press: 'demo-pick-claude-C3', note: t.free });
     return { ...t, scenes };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

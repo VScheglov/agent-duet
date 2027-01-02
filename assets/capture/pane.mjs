@@ -460,7 +460,7 @@ export async function decisionCard(compiled, tmp, language) {
   const pane = await engine.render('Pane', { surface: 'desktop', bodyColumns: columns, placement: 'dock' });
   const keys = new Set(nodes(pane).map(n => n.props.key));
   const omit = new Set(['leave-demo', 'demo-notice', 'demo-choose', 'demo-hint']);
-  for (const key of [...omit, 'demo-chip', 'pick-codex-C3', 'pick-claude-C3', 'demo-history']) {
+  for (const key of [...omit, 'demo-chip', 'demo-pick-codex-C3', 'demo-pick-claude-C3', 'demo-history']) {
     if (!keys.has(key)) throw new Error(`Missing demo control: ${key}`);
   }
   // Keep the decision and the two closed issues, without the interactive demo controls.

@@ -64,7 +64,7 @@ Claude 尝试修复了 193 个问题。其中 126 个问题的首次修复就被
 
 ## 一分钟上手
 
-运行 `/difftwice demo`，从第 3 轮审查结束时开始体验。你可以选择 CSV 中的电话号码，也可以保留原来的号码。演示无需第二个账号，不消耗令牌，也不会更改项目。用 `/difftwice doctor` 检查配置。
+运行 `/difftwice demo`，从第 3 轮审查结束时开始体验。你可以选择 CSV 中的电话号码，也可以保留原来的号码，然后按 `3` 查看失败的检查如何在修复后通过。演示使用示例数据，不调用任何模型，也不会更改项目。用 `/difftwice doctor` 检查配置。
 
 1. 在一个 git 仓库里做些改动，然后对 Claude Code 说：
 
@@ -73,7 +73,7 @@ Claude 尝试修复了 193 个问题。其中 126 个问题的首次修复就被
    ```
 
    也可以直接说：“让 Codex 审查代码”。
-2. Claude 会说明要交给引擎的内容，并在后台启动这一轮。`/difftwice` 打开实时面板。
+2. Claude 会说明要交给引擎的内容，并在后台启动这一轮。`/difftwice` 打开实时面板。如果此窗口中仍打开着演示，面板会自动切换到这次审查。
 3. 如果还需要下一轮审查，Claude 会逐条回应尚未解决的问题，再把答复发给引擎复核。双方僵持不下时，你会看到双方的意见和两个选项。
 4. 报告会列出所做的改动、引擎撤回的意见，以及审查通过后仍未解决的 Medium 和 Low 级别问题。
 
@@ -87,6 +87,55 @@ Claude 尝试修复了 193 个问题。其中 126 个问题的首次修复就被
 ```
 
 全部命令和选项见[使用](#使用)。
+
+### 用小项目完成第一次审查
+
+想体验真实审查，又不想发送自己的代码，可以使用 [examples/shipping](../examples/shipping)。它只有三个短文件，其中有一个测试没有发现的错误。
+
+1. 复制文件。每次运行都会在主目录下新建一个文件夹，一旦出错就停止。请先读完全部三个文件，再继续下一步。
+
+   ```bash
+   dir=$(mktemp -d ~/difftwice-shipping.XXXXXX) && cd "$dir" &&
+   from=https://raw.githubusercontent.com/VScheglov/difftwice/main/examples/shipping &&
+   curl -fsSO --fail-early "$from/{README.md,shipping.js,shipping.test.js}" &&
+   cat README.md shipping.js shipping.test.js
+   ```
+
+2. 创建仓库并运行测试，三项测试都会通过。先不要提交：代码审查针对未提交的更改和新文件。
+
+   ```bash
+   git init && node --test shipping.test.js
+   ```
+
+3. 在此文件夹中启动 Claude Code。**Install for you, in this repo only** 只在你选择它的那个文件夹中有效。如果当时是另一个文件夹，请在这里也安装一次。
+
+   ```
+   /plugin install difftwice --marketplace VScheglov/difftwice
+   ```
+
+   然后检查配置。
+
+   ```
+   /difftwice doctor
+   ```
+
+4. 开始审查。从这一步起，文件会发送给审查引擎的提供商，Claude 可能修改它们，双方都会消耗额度。
+
+   ```
+   /difftwice:run code
+   ```
+
+5. 打开 `/difftwice`，跟踪一个问题：失败的检查、Claude 的修复，以及同一检查的再次运行。
+6. 通过审查后，看看 `/difftwice verify` 如何比对你准备提交的内容。暂存区为空时，它会如实说明。执行 `git add README.md shipping.js` 后，它会指出缺少的测试文件。再执行 `git add shipping.test.js`，内容就完全一致。修改任意文件，它会报告差异。不必真的提交。
+
+<details>
+<summary>代码中的问题</summary>
+
+README 承诺折扣后满 50 美元免运费，但 `shipping.js` 用的是 `>` 而不是 `>=`。因此 `shippingFee(5000)` 和 `shippingFee(5200, 200)` 返回 500，而不是 0。`shippingFee(4999)` 和 `shippingFee(5001)` 的结果正确。
+
+</details>
+
+模型的描述可能不同，也可能多用一轮，或者没有发现这个问题。
 
 ## 功能一览
 
@@ -130,9 +179,9 @@ Claude 的总量只统计任务等待 Claude 答复期间开始的回合，包�
 
 引擎检查会显示沙盒模式及其来源，超时检查会显示每轮时限及其来源。配置值无效或与 Codex 权限冲突会导致检查失败。未安装明确指定的引擎时检查失败，未安装可选引擎则标记为 `info`，不影响退出码。对于 agy，`doctor` 会离线检查推理强度及其与模型名中固定级别的冲突。
 
-如果只安装了 agy 且你还没有选择引擎，Codex 会标记为 `info`，引擎检查会给出警告。`doctor` 返回 1，因为不指定引擎的 `start` 仍会返回 2。Claude 会先征得你的同意，再将代码发送给 Google。要直接选择 agy，请运行 `/difftwice:run code --engine agy`。如果两个引擎都没装，安装任意一个即可。
+如果只安装了 agy 且你还没有选择引擎，Codex 会标记为 `info`，引擎检查会给出警告。`doctor` 返回 1，因为不指定引擎的 `start` 仍会返回 2。Claude 会先征得你的同意，再将代码发送给 Google。要直接选择 agy，请运行 `/difftwice:run code --engine agy`。如果两个引擎都没装，引擎一行会说明从哪里获取。
 
-`doctor` 会显示模型、推理强度和各自的来源。默认引擎优先使用 `DIFFTWICE_*`，然后是[旧名称](configuration.zh-CN.md#环境变量)，最后是引擎自身的设置。对于 Codex，这也包括受信任项目中的 `.codex/config.toml`。如果默认引擎为 Codex 且缓存非空，环境变量指定的模型不在缓存中或推理强度不兼容都会导致检查失败。默认引擎为 agy 时，Codex 模型的问题只会触发警告。如果缓存中没有 `config.toml` 指定的模型，`doctor` 会提示无法验证该模型。你仍然可以使用自己的提供商启动回合。当缓存非空时，通过 `--model` 或环境变量显式指定的模型必须在缓存中。`doctor` 不会运行 agy 来验证其模型。如果只有暂存区与 HEAD 不同，工作文件就没有可审查的更改。`doctor` 会说明如何审查暂存版本。
+`doctor` 会显示模型、推理强度和各自的来源。默认引擎优先使用 `DIFFTWICE_*`，然后是[旧名称](configuration.zh-CN.md#环境变量)，最后是引擎自身的设置。对于 Codex，这也包括受信任项目中的 `.codex/config.toml`。如果默认引擎为 Codex 且缓存非空，环境变量指定的模型不在缓存中或推理强度不兼容都会导致检查失败。默认引擎为 agy 时，Codex 模型的问题只会触发警告。如果缓存中没有 `config.toml` 指定的模型，`doctor` 会提示无法验证该模型。你仍然可以使用自己的提供商启动回合。已登录但从未运行过的 Codex 还没有缓存。使用它自己的默认模型和推理强度时，这不影响审查，`doctor` 会说明这一点。当缓存非空时，通过 `--model` 或环境变量显式指定的模型必须在缓存中。`doctor` 不会运行 agy 来验证其模型。如果只有暂存区与 HEAD 不同，工作文件就没有可审查的更改。`doctor` 会说明如何审查暂存版本。如果没有未提交的更改，或者不在 Git 仓库中，它会指出这里可以审查什么：此分支的提交、README 或其他文件。
 
 **谁来运行命令。** 你只需与 Claude 对话，Claude 通过运行器的子命令推进会话：`start`、`reply`、`review`、`retry`、`verify`、`finish`、`discard` 和 `status`。本文提到这些子命令时，都由 Claude 替你运行：直接提出要求即可，例如“重试中断的那一轮”或“完成 build”。
 

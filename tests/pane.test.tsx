@@ -114,17 +114,19 @@ const NOW = Date.parse('2026-10-18T17:30:00Z')
 const SURFACES = ['terminal', 'desktop', 'mobile'] as const
 
 async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], files: Record<string, string>,
-  { stored = {}, bodyColumns = 44, placement = 'dock', toasts, paneCalls, beforeRead }: {
+  { stored = {}, bodyColumns = 44, placement = 'dock', toasts, paneCalls, beforeRead, polls }: {
     stored?: Record<string, unknown>; bodyColumns?: number; placement?: 'dock' | 'inline' | 'widget'; toasts?: string[]; paneCalls?: string[]
     beforeRead?: (path: string) => Promise<void>
+    polls?: { next?: () => Promise<void> } // lets a test wait for the pane's next read of the ledgers
   } = {}) {
   mock.env(on, { DIFFTWICE_HOME: STATE_ROOT, HOME: '/nonexistent' })
   mock.store(on, stored)
   const clock = mock.clock(on, { now: NOW })
   const at = (path: string) => path.startsWith(STATE_ROOT + '/') ? files[path.slice(STATE_ROOT.length + 1)] : undefined
-  const dirs = [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
+  if (polls) polls.next = async () => { await clock.advance(2000) }
+  const dirs = () => [...new Set(Object.keys(files).map((path) => path.slice(0, path.indexOf('/'))))]
   on('fs.list', ($, e) => {
-    if (e.path === STATE_ROOT) return { value: dirs.map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) }
+    if (e.path === STATE_ROOT) return { value: dirs().map((name) => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })) }
     const prefix = e.path.slice(STATE_ROOT.length + 1) + '/'
     return { value: Object.keys(files).filter(name => name.startsWith(prefix)).map(name => ({
       name: name.slice(prefix.length), kind: 'file' as const, size: files[name]!.length, mtimeMs: NOW - 5000, isLink: false,
@@ -134,7 +136,7 @@ async function paneOver($: Engine, on: On, surface: typeof SURFACES[number], fil
     if (e.path.endsWith('/scripts/difftwice.mjs')) {
       return { value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false, realPath: '/plugin/scripts/difftwice.mjs' } }
     }
-    if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages` || dirs.some(dir => e.path === `${STATE_ROOT}/${dir}`)) {
+    if (e.path === STATE_ROOT || e.path === `${STATE_ROOT}/.pane-languages` || dirs().some(dir => e.path === `${STATE_ROOT}/${dir}`)) {
       return { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } }
     }
     const file = at(e.path)
@@ -1361,6 +1363,38 @@ for (const language of LANGUAGES) {
       await ui.unmount()
     })
 
+    test(`a review started over the demo takes the pane on ${surface} in ${language}`, { options: { language } }, async ($, on) => {
+      const submissions: string[] = []
+      on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
+      on('prompt.suggest', () => ({ isShown: true }))
+      const files: Record<string, string> = {}
+      const polls: { next?: () => Promise<void> } = {}
+      const ui = await paneOver($, on, surface, files, { polls })
+      await ui.press({ key: 'demo' })
+      await ui.press({ key: 'demo-pick-codex-C3' })
+      await polls.next!()
+      expect(await ui.find({ key: 'leave-demo' })).toBeDefined()
+      const started = { ...JSON.parse(STATE), id: '20991231-000009-abcd', owner: 'claude-me', createdAt: new Date(NOW + 3000).toISOString(), updatedAt: new Date(NOW + 3000).toISOString() }
+      files['20991231-000009-abcd/state.json'] = JSON.stringify(started)
+      await polls.next!()
+      expect(await ui.find({ key: 'leave-demo' })).toBeUndefined()
+      expect(await ui.find({ key: 'demo-proof' })).toBeUndefined()
+      const shown = (await ui.findAll({ type: 'Text' })).map(node => node.text).join(' ')
+      expect(shown).not.toContain('acme/contacts-import')
+      expect(shown).toContain('importer/parse_rows.py')
+      // It holds the pane no longer than any other task: once it is done, the next one leads, here with its failure.
+      files['20991231-000009-abcd/state.json'] = JSON.stringify({ ...started, phase: 'done', issues: {}, decision: { action: 'done', reason: '', issues: [] }, updatedAt: new Date(NOW + 5000).toISOString() })
+      await polls.next!()
+      expect(await ui.find({ key: 'failure' })).toBeUndefined()
+      const later = new Date(NOW + 7000).toISOString()
+      files['20991231-000010-abcd/state.json'] = JSON.stringify({ ...started, id: '20991231-000010-abcd', createdAt: later, updatedAt: later, phase: 'codex-failed', pending: { round: 2, startedAt: later, error: 'the engine stopped' } })
+      await polls.next!()
+      expect((await ui.find({ key: 'failure' }))?.text).toContain('the engine stopped')
+      expect((await ui.find({ key: 'task-20991231-000010-abcd' }))?.text).toMatch(/^▸/)
+      expect(submissions).toHaveLength(0)
+      await ui.unmount()
+    })
+
     test(`local demo at 44 columns on ${surface} in ${language}`, { options: { language } }, async ($, on) => {
       const submissions: string[] = []
       on('prompt.submit', ($, event) => { submissions.push(event.text); return { text: event.text } })
@@ -1377,19 +1411,26 @@ for (const language of LANGUAGES) {
       expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
       expect(await ui.find({ type: 'Text', text: /Demo|Демо|演示/ })).toMatchObject({ props: { color: 'inverseText' } })
       expect(await ui.find({ type: 'Text', text: /anna@example.com/ })).toBeDefined()
-      expect(await ui.find({ key: 'pick-codex-C3' })).toMatchObject({ props: { hotkey: '1' } })
-      expect(await ui.find({ key: 'pick-claude-C3' })).toMatchObject({ props: { hotkey: '2' } })
+      expect(await ui.find({ key: 'demo-pick-codex-C3' })).toMatchObject({ props: { hotkey: '1' } })
+      expect(await ui.find({ key: 'demo-pick-claude-C3' })).toMatchObject({ props: { hotkey: '2' } })
       for (const [key, side, phone] of [
-        ['pick-claude-C3', /· Claude ·/, /C3 .*020 7946 0456/],
-        ['pick-codex-C3', /· Codex ·/, /C3 .*020 7946 0123/],
+        ['demo-pick-claude-C3', /· Claude ·/, /C3 .*020 7946 0456/],
+        ['demo-pick-codex-C3', /· Codex ·/, /C3 .*020 7946 0123/],
       ] as const) {
-        if (key === 'pick-codex-C3') await ui.press({ key: 'demo' })
+        if (key === 'demo-pick-codex-C3') await ui.press({ key: 'demo' })
         await ui.press({ key })
         expect(await ui.find({ type: 'Text', text: side })).toBeDefined()
         expect(await ui.find({ key: 'send-decisions' })).toBeUndefined()
         const receipt = await ui.find({ type: 'Text', text: phone })
         expect(receipt).toBeDefined()
-        expect(await ui.find({ type: 'Text', text: /\/difftwice doctor/ })).toBeDefined()
+        const after = await labels()
+        expect(after).toMatch(/\/difftwice doctor[\s\S]*\/difftwice:run code/)
+        // The recheck stands beside the result, one press away.
+        expect((await ui.find({ key: 'demo-proof' }))?.text).toMatch(/C1 · .*(?:failed → passed|упала → прошла|失败 → 通过)/)
+        await ui.press({ key: 'demo-proof' })
+        expect((await ui.find({ key: 'demo-proof-runs' }))?.text).toMatch(/IndexError[\s\S]*\(exit 1\)[\s\S]*exit 0/)
+        await ui.press({ key: 'demo-proof' })
+        expect(await ui.find({ key: 'demo-proof-runs' })).toBeUndefined()
         expect(await ui.find({ type: 'Text', text: /failed → passed|упала → прошла|失败 → 通过/ }))
           .toMatchObject({ props: { dimColor: true, wrap: 'wrap' } })
         await ui.press({ key: 'fold-:demo::C1' })

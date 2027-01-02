@@ -17,7 +17,9 @@ import { safeguardTests } from './safeguards.mjs';
 import { snapshotTests } from './snapshots.mjs';
 import { commitTests } from './commits.mjs';
 import { severityTests } from './severity.mjs';
+import { doctorTests } from './doctor.mjs';
 import { documentation } from './documentation.mjs';
+import { exampleTests } from './example.mjs';
 import { compatibilityTests } from './compatibility.mjs';
 import { parseAnswer, renderAnswer } from '../scripts/answers.mjs';
 import { answerTests, assertRunnerCommands } from './answers.mjs';
@@ -426,6 +428,8 @@ await test('ref write and cleanup failures warn without failing the review or di
 await compatibilityTests(test, tmp);
 await matchingTests(test, tmp);
 await normalizationTests(test, tmp);
+await doctorTests(test, { tmp, twice, scriptCodex, turn });
+await exampleTests(test, { tmp, twice, scriptCodex, sessionId, issue });
 
 fs.mkdirSync(repo);
 git(['init', '-q']);
@@ -553,7 +557,7 @@ await test('doctor checks both engines and the review scope without writing stat
   git(['add', '.'], cwd);
   commit('base', cwd);
   assert.equal(check().directory.next.values.base, null);
-  assert.match(twice(['doctor'], { cwd, env }).out, /--subject <path>\. In Claude Code, try \/difftwice demo\./);
+  assert.match(twice(['doctor'], { cwd, env }).out, /--subject <path>\. In Claude Code, type \/difftwice:run file <path>\./);
   fs.appendFileSync(cache, ' ');
   git(['add', '.'], cwd);
   git(['restore', '--source=HEAD', '--worktree', 'models_cache.json'], cwd);
@@ -576,7 +580,7 @@ await test('doctor checks both engines and the review scope without writing stat
   git(['update-ref', 'refs/remotes/origin/trunk', 'main'], cwd);
   git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk'], cwd);
   assert.equal(check().directory.next.values.base, 'origin/trunk');
-  assert.match(twice(['start', '--kind', 'code'], { cwd, env }).err, /--base origin\/trunk.*--kind file.*\/difftwice demo/);
+  assert.match(twice(['start', '--kind', 'code'], { cwd, env }).err, /--base origin\/trunk.*--kind file.*\/difftwice:run code --base origin\/trunk/);
   const legacy = path.join(root, 'codex-duet');
   const entries = path.join(legacy, '.pane-languages');
   fs.mkdirSync(entries, { recursive: true });

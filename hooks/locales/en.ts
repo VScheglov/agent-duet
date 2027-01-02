@@ -6,7 +6,8 @@ export const en = {
     chip: 'Demo',
     open: 'Try /difftwice demo',
     leave: 'Leave demo',
-    notice: 'Built-in example. Nothing is sent to Claude or Codex.',
+    notice: 'This demo uses sample data and makes no model calls.',
+    real: (task: string) => `Real task: ${task}`,
     choose: 'Click a choice or press 1 or 2. If the keys go to the prompt, click the pane first.',
     exit: 'Type /difftwice to leave the demo and follow a real review.',
     empty: 'Empty CSV crashes parse_rows()',
@@ -27,13 +28,19 @@ export const en = {
     decided: 'C3 · Your decision',
     change: 'In a real review, Claude would update the importer and Codex would check the change in round 4.',
     keep: 'In a real review, Claude would record your decision to keep the saved number and tell Codex in round 4.',
+    proof: 'Click it or press 3 to see both runs.',
     start: 'Start a real review',
     check: 'Check setup',
+    cost: 'A real review sends your code to Codex or agy, can change files and uses quota on both sides.',
   },
   doctor: {
     end: '. ',
     identity: 'Process identity',
-    error: 'Could not run or read diagnostics. Run manually',
+    noNode: 'Claude Code cannot find Node.js. The demo works without it, a real review needs version 22 or later.\n'
+      + '  1. In a terminal, run node --version.\n'
+      + '  2. If it shows 22 or later, start Claude Code from that terminal, or add the folder of node to the PATH that Claude Code uses. Otherwise install Node.js from https://nodejs.org.\n'
+      + '  3. Restart Claude Code and run /difftwice doctor again.',
+    error: 'The setup check did not finish, so nothing is known about your setup yet. Run it in a terminal',
     missing: 'not installed',
     optional: 'not installed, optional',
     sandbox: 'sandbox',
@@ -43,6 +50,7 @@ export const en = {
     effort: 'effort',
     listed: 'model in cache',
     unknown: 'model not checked',
+    unchecked: 'sign-in and model not checked',
     absent: 'model not in cache',
     engine: 'Default engine',
     state: 'State directory',
@@ -58,7 +66,7 @@ export const en = {
   },
   doctorHints: {
     ps: 'Make ps available in PATH and allow it to read the process group, start time and command.',
-    node: 'Use Node 22 or later.',
+    node: 'Install Node.js 22 or later from https://nodejs.org, restart Claude Code and run /difftwice doctor again.',
     git: 'Install Git for reviews and builds.',
     codex: 'Install Codex or set DIFFTWICE_CODEX_BIN.',
     agy: 'Install agy or set DIFFTWICE_AGY_BIN.',
@@ -79,17 +87,22 @@ export const en = {
     engine: 'Install the engine or select another with DIFFTWICE_ENGINE.',
     otherEngine: ({ name }: { name: string }, { other }: { other: string }) =>
       `${name} is not installed, but ${other} is. Start with /difftwice:run code --engine ${other}. To use ${other} every time, set DIFFTWICE_ENGINE=${other}.`,
-    noEngine: 'Install Codex or agy. One is enough.',
+    noEngine: 'Install Codex (https://github.com/openai/codex) or Google’s agy (https://antigravity.google/docs/getting-started/). One is enough. Sign in to it, then run /difftwice doctor again.',
     state: 'Set DIFFTWICE_HOME to a writable directory.',
     visible: 'Git sees the state directory. Move DIFFTWICE_HOME outside the project.',
     status: 'Check git status.',
-    review: (_: unknown, { base }: { base?: string }) =>
-      `Try ${base ? `--base ${base} or ` : ''}--kind file --subject <path>. In Claude Code, try /difftwice demo.`,
+    review: ({ branch }: { branch: string | null }, { base, file, empty }: { base?: string; file?: string; empty?: boolean }) => [
+      branch ? 'Git shows no uncommitted changes, so a code review has nothing to check.' : 'A code review needs a Git repository, and this folder is not in one.',
+      base ? `To review the commits of this branch, type /difftwice:run code --base ${base}.` : '',
+      file ? `To review a file, type /difftwice:run file ${file}.`
+        : empty ? 'This folder is empty. Try /difftwice demo or the practice project: https://github.com/VScheglov/difftwice/blob/main/docs/guide.md#a-small-project-for-your-first-review'
+        : 'To review a file, type /difftwice:run file <path> with the path of an existing file.',
+    ].filter(Boolean).join(' '),
     login: 'Run codex login in a terminal. If you sign in with a token or headers, ignore this.',
     readOnly: ({ modeSource }: { modeSource: string }, { update }: { update?: boolean }) =>
       modeSource === 'profile' ? 'default_permissions in config.toml sets read-only access, and --sandbox cannot override it. To allow writes, set it to ":workspace". Until then a build is refused.'
         : update ? 'The reviewer can only read files. Update Codex before allowing writes. A build needs Codex 0.169.0 or later.'
-        : 'A review can read this project but cannot run checks that write files. To allow writes, start with --sandbox workspace-write. ' + (modeSource === 'none' ? 'A build asks for write access itself.' : 'A build needs that flag too, because sandbox_mode in config.toml is read-only.'),
+        : 'A review can read this project but cannot run checks that write files. To allow writes, add --sandbox workspace-write to the review command. ' + (modeSource === 'none' ? 'A build asks for write access itself.' : 'A build needs that flag too, because sandbox_mode in config.toml is read-only.'),
     language: 'Set DIFFTWICE_LANGUAGE to en, ru or zh.',
   },
   action: {

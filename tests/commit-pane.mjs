@@ -530,6 +530,51 @@ export async function testCommitPane({ test, languageEngine, ago, paneText, byKe
     compared(await command(), sid);
   });
 
+  await test('after the demo /difftwice verify keeps to the checkout of this window, until the other review is picked by hand', async () => {
+    const { same, place, noneHere, nearby, press } = words.en;
+    for (const leave of ['by itself', 'by hand']) {
+      const calls = [];
+      const { engine, write, sid, stateHome } = await languageEngine({ language: 'en' }, {}, undefined, {
+        onProcess(argv) {
+          if (argv[2] !== 'verify') return;
+          calls.push(argv[argv.indexOf('--session') + 1]);
+          return response();
+        },
+      });
+      const linked = path.join(stateHome, '.topic'), topic = '20991231-223457-abcd';
+      fs.mkdirSync(linked);
+      fs.writeFileSync(path.join(linked, '.git'), `gitdir: ${repo}/.git/worktrees/topic\n`);
+      engine.setCwd(linked);
+      const draw = () => engine.render('Pane');
+      const command = async () => (await engine.command('difftwice', 'verify')).text;
+      const approved = (id, cwd) => write({ ...done(), cwd, createdAt: ago(id === topic ? -1_000 : 0), updatedAt: ago(0), approval: { ...approval, at: ago(0) } }, id);
+      await engine.command('difftwice', 'demo');
+      if (leave === 'by hand') await engine.command('difftwice');
+      // This window starts with the main checkout, although it sits in the linked one.
+      approved(sid, repo);
+      await engine.tick();
+      assert.equal(byKey(await draw(), 'leave-demo'), undefined, leave);
+      const only = await command();
+      includes(only, noneHere, nearby, repo, press);
+      assert.deepEqual(calls, [], `${leave}: nobody picked the other checkout`);
+      await engine.press(await draw(), 'verify');
+      includes(paneText(await draw()).replaceAll('\n', ''), place, repo);
+      assert.deepEqual(calls.splice(0), [sid], 'the button compares the review on the screen');
+
+      approved(topic, linked);
+      await engine.tick();
+      const own = await command();
+      includes(own, same);
+      assert.ok(!own.includes(place), `${leave}: ${own}`);
+      assert.deepEqual(calls.splice(0), [topic]);
+
+      await engine.press(await draw(), `task-${sid}`);
+      const away = await command();
+      assert.ok(away.startsWith(place) && away.includes(repo), `${leave}: ${away}`);
+      assert.deepEqual(calls.splice(0), [sid], 'a pick in the list is a choice');
+    }
+  });
+
   await test('a recent warning never replaces the next completed review in the same folder', async () => {
     const { engine, write, sid } = await languageEngine({ language: 'en' });
     write({ ...done(other), createdAt: ago(180_000) });
