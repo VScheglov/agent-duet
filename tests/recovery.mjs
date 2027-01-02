@@ -361,6 +361,38 @@ export async function recoveryTests(test) {
     assert.equal(states()[0].phase, 'awaiting-review');
   });
 
+  // On macOS lsof can hang on a process that waits for a network drive, and then no signal ends it. The hook below makes
+  // a signal to lsof do nothing, however the runner starts it. Linux reads /proc instead.
+  if (process.platform !== 'linux') await scenario('a build goes on when lsof hangs and cannot be killed', ({ dir, cwd, run, script, env, states }) => {
+    prepareBuild(cwd);
+    write(script, [implemented]);
+    const pids = path.join(dir, 'lsof.pids');
+    fs.writeFileSync(path.join(dir, 'lsof'), `#!/bin/sh\necho $$ >> '${pids}'\nexec sleep 30\n`, { mode: 0o755 });
+    const hook = path.join(dir, 'unkillable.mjs');
+    fs.writeFileSync(hook, `import child from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { spawnSync, ChildProcess: { prototype } } = child;
+      const { kill } = prototype;
+      child.spawnSync = (command, args, options) => spawnSync(command, args, command === 'lsof' ? { ...options, timeout: 0 } : options);
+      prototype.kill = function (signal) { return this.spawnfile === 'lsof' || kill.call(this, signal); };
+      syncBuiltinESMExports();`);
+    env.PATH = dir + path.delimiter + env.PATH;
+    env.NODE_OPTIONS = '--import=' + new URL('file://' + hook).href;
+    const began = Date.now();
+    const result = run(...build);
+    const took = Date.now() - began;
+    const stuck = fs.readFileSync(pids, 'utf8').trim().split('\n').map(Number);
+    try {
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(took < 20_000, `the runner waited ${took} ms for lsof`);
+      assert.ok(stuck.some(pid => !gone(pid)), 'the runner left before lsof did');
+      assert.match(result.stdout, /^Warning: could not list processes in the worktree\.$/m);
+      assert.equal(states()[0].phase, 'awaiting-review');
+    } finally {
+      for (const pid of stuck) if (!gone(pid)) process.kill(pid, 'SIGKILL');
+    }
+  });
+
   for (const mode of ['live runner', 'orphaned leader', 'orphaned delegate exits', 'missing leader']) {
     await scenario(`build writer: ${mode}`, async ({ dir, cwd, env, script, start, run, calls, states, ledger }) => {
       if (process.env.DIFFTWICE_TEST_PORTABLE !== '1') delete env.DIFFTWICE_TEST_PORTABLE;

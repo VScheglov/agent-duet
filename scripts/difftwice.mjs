@@ -745,8 +745,26 @@ function groupError(pgid, reason) {
     + (members.join('\n') || '  cannot list processes; check ps'));
 }
 
+// While some process waits for a network drive that does not answer, lsof can hang on it in the kernel, and no signal
+// ends it. spawnSync would wait for it past any timeout. So leave it behind: it exits once the drive answers again.
+function lsof(args) {
+  return new Promise(resolve => {
+    const child = spawn('lsof', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      child.stdout.destroy();
+      child.unref();
+      resolve(null);
+    }, 2000);
+    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk; });
+    child.on('error', () => { clearTimeout(timer); resolve(null); });
+    child.on('close', code => { clearTimeout(timer); resolve([0, 1].includes(code) ? out : null); });
+  });
+}
+
 // A cwd is evidence of a possible writer, never authority to signal it.
-function worktreeProcesses(worktree) {
+async function worktreeProcesses(worktree) {
   const found = new Map();
   const uid = process.getuid();
   const options = { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 };
@@ -766,10 +784,10 @@ function worktreeProcesses(worktree) {
     }
     if (!readable) return null;
   } else {
-    const list = spawnSync('lsof', ['-a', '-d', 'cwd', '-u', String(uid), '-Fpcn'], options);
-    if (list.error || ![0, 1].includes(list.status) || !/^p\d+$/m.test(list.stdout) || !/^n\//m.test(list.stdout)) return null;
+    const list = await lsof(['-a', '-d', 'cwd', '-u', String(uid), '-Fpcn']);
+    if (!list || !/^p\d+$/m.test(list) || !/^n\//m.test(list)) return null;
     let pid, name;
-    for (const field of list.stdout.split('\n')) {
+    for (const field of list.split('\n')) {
       if (field[0] === 'p') { pid = Number(field.slice(1)); name = ''; }
       if (field[0] === 'c') name = field.slice(1);
       if (field[0] === 'n' && pid > 0 && inside(field.slice(1))) found.set(pid, name);
@@ -793,11 +811,11 @@ async function worktreeWarnings(st) {
   if (st.kind !== 'build') return [];
   const unavailable = ['Warning: could not list processes in the worktree.'];
   try {
-    const first = worktreeProcesses(st.subject.worktree);
+    const first = await worktreeProcesses(st.subject.worktree);
     if (!first) return unavailable;
     if (!first.size) return [];
     await sleep(500);
-    const second = worktreeProcesses(st.subject.worktree);
+    const second = await worktreeProcesses(st.subject.worktree);
     if (!second) return unavailable;
     const lines = [];
     for (const [pid, name] of second) {
