@@ -2,6 +2,35 @@
 
 Notable changes to DiffTwice, newest first. It was called agent-duet before 0.25.0 and codex-duet before 0.13.0; older entries keep the names of their time. The version is the one in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json).
 
+## 0.25.2 (2027-01-02)
+
+### Changed
+
+- **A review started over the demo takes the pane.** Start a review, build or audit from the window where `/difftwice demo` is open, and the pane shows that task by itself. After that it follows your tasks as usual. An older task, another window's task or a refused start does not close the demo. If a task was already running when you opened the demo, the first row names it and opens it.
+- **The demo shows the repeated check at once.** After either choice the result includes `C1 · check failed → passed`, and `3` opens both runs of that check. The next steps begin with `/difftwice doctor` and say what a real review sends, changes and uses.
+- **`/difftwice doctor` gives whole commands for this folder.** When nothing is uncommitted, it offers the commits of this branch, the README or another file, and in an empty folder the demo and the practice project. When Claude Code cannot find Node.js, it explains how to install it or fix `PATH`. With no reviewer installed, the advice appears once and links to both.
+- **A Codex that has never run is not a warning.** Once you are signed in, its default model and effort need no cache. A model or effort you chose is still questioned.
+- **The README says more before the first real command:** what the marketplace question and the installation scopes mean, who can change your files, where the code goes and whose quota it uses.
+
+### Added
+
+- **[A small project for your first review](docs/guide.md#a-small-project-for-your-first-review).** Three short files with one bug let you try a real review without sending your own code. The commands that copy them make a new folder every time.
+
+### Fixed
+
+- **A build no longer hangs when a network drive stops responding.** At the end of a round the runner looks for programs that still work in the build's folder. On macOS this check could wait forever for a program stuck on a network drive, and the result of the round never appeared. Now it gives up after two seconds, says that it could not list the processes, and shows the result.
+
+### Verified
+
+- **The first steps from the README** in real Claude Code windows on macOS, on 2.1.356 and on 2.1.326, the oldest supported version: the demo, `doctor` and the start of a review, with and without Node.js. On 2.1.356 this version was also installed into an empty profile, and a 0.25.1 profile was updated to it. Its finished review still opened and matched the approved files. The answers of Claude and Codex were scripted.
+- **What comes after the demo**, in the same kind of windows: two reviews in a row, Stop, a failed round, `verify` in two worktrees of one repository, and the practice project when the plugin had been installed for another folder only.
+
+### Not verified
+
+- On Linux only the automated tests ran, not a real window.
+- In its present form, the practice project has been reviewed only by a scripted Codex.
+- The fix for network drives was tested with a stand-in for `lsof` that cannot be stopped. A real drive caused the hang only before the fix.
+
 ## 0.25.1 (2026-12-28)
 
 ### Changed
